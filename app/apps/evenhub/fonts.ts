@@ -9,6 +9,7 @@ import { getTerminusFont, TERMINUS_SIZES } from "../../graphics/bdffont";
 import { TtfFont } from "../../graphics/ttf-font";
 import { listInstalledFonts } from "../../graphics/installed-fonts";
 import { wrapText } from "../../graphics/textwrap";
+import { containsRtl, paragraphDirection, shapeArabic, toVisualOrder } from "../../graphics/rtl-text";
 import type { GrayImage, UiFont } from "../../graphics/image";
 import {
   describeFontFamilies,
@@ -25,8 +26,17 @@ export type EvenHubTextFace = {
   measureLine(text: string): number;
   wrap(text: string, maxWidth: number): string[];
   drawText(image: GrayImage, x: number, y: number, text: string, value?: number): void;
+  /** A wrapped line's direction, for aligning it; absent means every line is left to right. */
+  lineDirection?(line: string): "ltr" | "rtl";
 };
 
+/**
+ * Installed TTF/OTF and Terminus faces. Text with right-to-left characters
+ * (Persian, Arabic, Hebrew) is shaped into joined letter forms before it is
+ * measured or wrapped, and each wrapped line is reordered for drawing (see
+ * graphics/rtl-text.ts). That needs a font with the Arabic Presentation Forms
+ * blocks. Other text is drawn as before.
+ */
 class UiFontFace implements EvenHubTextFace {
   constructor(private readonly font: UiFont) {}
 
@@ -35,17 +45,35 @@ class UiFontFace implements EvenHubTextFace {
   }
 
   measureLine(text: string): number {
-    return this.font.measureText(text);
+    return this.font.measureText(shapeArabic(text).replace(RLM_PATTERN, ""));
   }
 
   wrap(text: string, maxWidth: number): string[] {
-    return wrapText(this.font, text, maxWidth);
+    if (!containsRtl(text)) return wrapText(this.font, text, maxWidth);
+    // Lines keep their paragraph's direction even when the line itself starts with a Latin word.
+    const lines: string[] = [];
+    for (const paragraph of text.replace(/\r/g, "").split("\n")) {
+      const marker = paragraphDirection(paragraph) === "rtl" ? RLM : "";
+      for (const line of wrapText(this.font, shapeArabic(paragraph), maxWidth)) lines.push(line && marker + line);
+    }
+    return lines;
+  }
+
+  lineDirection(line: string): "ltr" | "rtl" {
+    return containsRtl(line) ? paragraphDirection(line) : "ltr";
   }
 
   drawText(image: GrayImage, x: number, y: number, text: string, value = 255): void {
-    this.font.drawText(image, x, y, text, value);
+    const visual = containsRtl(text)
+      ? text.split("\n").map((line) => toVisualOrder(shapeArabic(line)).replace(RLM_PATTERN, "")).join("\n")
+      : text;
+    this.font.drawText(image, x, y, visual, value);
   }
 }
+
+/** RIGHT-TO-LEFT MARK: carries a wrapped line's paragraph direction from wrap() to drawing. */
+const RLM = "\u200f";
+const RLM_PATTERN = /\u200f/g;
 
 const STOCK_KEY = "stock";
 const TERMINUS_KEY_PREFIX = "terminus:";
