@@ -24,7 +24,8 @@ function harness(glasses = 'g2') {
   const load = loader({}, {
     './onboarding-fonts': { onboardingFont: font },
     '../../ui/dashboard-settings': settings,
-    '../../ui/shell/geometry': { MIN_WINDOW_HEIGHT: 288, SIDEBAR_WIDTH: 64, SWITCHER_ROW_HEIGHT: 36, TOP_BAR_HEIGHT: 28,
+    '../../ui/shell/geometry': { MIN_WINDOW_HEIGHT: 288, SIDEBAR_WIDTH: 64, TOP_BAR_HEIGHT: 28,
+      switcherSingleRowHeight: () => (glasses === 'rayneo-io' ? 28 : 36),
       screenWidth: () => screen.width, screenHeight: () => screen.height },
   });
   return { settings, screen, load };
