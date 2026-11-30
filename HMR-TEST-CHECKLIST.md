@@ -113,3 +113,12 @@ build, hardware, feature state, and observed result for each live run.
   until the Q25 was unlocked. Both temples reconnected and acknowledged
   frames after an explicit disconnect/connect and after an app relaunch,
   using the saved pairing.
+- The Calendar event highlight and Calculator tab underline hot-reloaded
+  on the Q25 and Rev 45 G2. With synthetic events, Calendar retained its
+  selected event and scroll position and could select the next event.
+- Calculator’s keyboard draft stayed on the G2 during the first swap, but
+  the Q25 editor cleared when the phone page was recreated. The editor now
+  reads the draft from the active shell session. On retest, both displays
+  retained `48+13`, and sending from the Q25 returned `61` on the G2.
+  Both temples acknowledged the tested updates without reconnecting
+  during each swap.

@@ -212,6 +212,7 @@ export class IosPreviewController {
       voiceInputEnabled: true,
       onKeyboardInputChanged: session => this.onKeyboardInputChanged(session ? {
         targets: session.targets,
+        get draftText() { return session.draftText },
         setText: text => { if (this.active && !this.glassesLocked) session.setText(text) },
         send: () => { if (this.active && !this.glassesLocked) session.send() },
         sendTo: id => { if (this.active && !this.glassesLocked) session.sendTo(id) },
