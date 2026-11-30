@@ -10,6 +10,7 @@ import { liveHeadPitchFooter } from "../../g2/head-angle";
 import { headUpControlsAvailable } from "../../native/glasses-controls";
 import { Menu } from "../../ui/menu-core";
 import { LIST_ROW_TEXT_INSET, lineStep, listRowHeight } from "../../ui/metrics";
+import { appViewportSize } from "../../ui/shell/geometry";
 import { createInProcessWindow, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import type { Viewport } from "../../ui/viewport";
@@ -20,6 +21,7 @@ import {
   glanceboardEnabledSetting,
   glanceDepthSetting,
   glanceLayout,
+  glanceLayoutSelectable,
   glanceLayoutSetting,
   glanceShowLinesSetting,
   glanceAngleSetting,
@@ -31,7 +33,7 @@ import {
   glanceTapDurationSetting,
   type GlanceSlotChoice,
 } from "./glanceboard-settings";
-import { resolveGlanceRegions, slotDividers } from "./layout";
+import { QUADRANT_LAYOUT, resolveGlanceRegions, slotDividers } from "./layout";
 import { type GlanceWidgetDefinition } from "./widget";
 import { findGlanceWidget, glanceWidgetSpans } from "./widgets";
 
@@ -323,18 +325,23 @@ function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
 }
 
 /**
- * Settings, in four sections: Layout (the slot grid), Trigger (the sleep
- * gestures that show the board, and for how long), Display (slot lines,
- * widget font, stereo depth) and Cards (a row per widget on the board, for
- * its own settings; left out while the board is empty).
+ * Settings, in four sections: Layout (the slot grid; left out on glasses
+ * whose screen fits only one), Trigger (the sleep gestures that show the
+ * board, and for how long), Display (slot lines, widget font, stereo depth)
+ * and Cards (a row per widget on the board, for its own settings; left out
+ * while the board is empty).
  */
 function openGlanceSettings(ctx: LayerContext): void {
   const items = (): MenuItem[] => {
     const cards = widgetSettingsMenuItems();
     return [
-      menuHeadingItem("Layout"),
-      // The layout decides which slots (and so which widgets) are on the board.
-      enumSettingMenuItem(glanceLayoutSetting, { onChange: () => layer.setItems(items()) }),
+      ...(glanceLayoutSelectable()
+        ? [
+          menuHeadingItem("Layout"),
+          // The layout decides which slots (and so which widgets) are on the board.
+          enumSettingMenuItem(glanceLayoutSetting, { onChange: () => layer.setItems(items()) }),
+        ]
+        : []),
 
       menuHeadingItem("Trigger"),
       enumSettingMenuItem(glanceTapDurationSetting),
@@ -419,7 +426,24 @@ class GlancePreviewLayer implements Layer {
 
 export function createGlanceboardAppWindow(options: InProcessAppOptions): InProcessWindow {
   let previewVisible = false;
-  const heightMode = () => previewVisible && glanceLayoutSetting.get() === "2x3" ? "max" as const : "medium" as const;
+  // Settings and the contents picker stay in the default viewport (576x288
+  // on the G2, a quadrant board's size); only the live preview of a taller
+  // board needs the taller window.
+  const heightMode = () => previewVisible && glanceLayout().height > QUADRANT_LAYOUT.height ? "max" as const : "medium" as const;
+  // And where even that window's content is smaller than the board (a
+  // RayNeo iO's, which is the size of its screen), the live preview takes
+  // the whole panel, as the board itself does. Measured against the window
+  // any app gets (no app id), since the answer changes this app's own.
+  const previewNeedsPanel = () => {
+    if (!previewVisible) return false;
+    const layout = glanceLayout();
+    const content = appViewportSize(heightMode());
+    return layout.width > content.width || layout.height > content.height;
+  };
+  const applyWindowSize = () => {
+    app.setHeightMode(heightMode());
+    app.setImmersive(previewNeedsPanel());
+  };
   const app = createInProcessWindow({
     appId: "glanceboard",
     windowId: GLANCEBOARD_WINDOW_ID,
@@ -427,15 +451,13 @@ export function createGlanceboardAppWindow(options: InProcessAppOptions): InProc
     iconLetter: "Gb",
     icon: "eye",
     closeable: true,
-    // Settings and the contents picker stay in the default 576x288 viewport;
-    // only the live six-slot preview needs the taller window.
     heightMode: heightMode(),
     actions: options.actions,
     // Not wrapped in YieldAtRootLayer: the home page routes double-click
     // itself (preview focus -> menu focus, menu focus -> sidebar).
     baseLayer: new GlanceboardHomeLayer((visible) => {
       previewVisible = visible;
-      app.setHeightMode(heightMode());
+      applyWindowSize();
     }),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
@@ -446,6 +468,6 @@ export function createGlanceboardAppWindow(options: InProcessAppOptions): InProc
       options.onClosed();
     },
   });
-  const unsubscribeSettings = onAnySettingChanged(() => app.setHeightMode(heightMode()));
+  const unsubscribeSettings = onAnySettingChanged(applyWindowSize);
   return app;
 }

@@ -7,12 +7,12 @@
  * the board's render loop; the controller feeds it sleep-time input and the
  * wake barrier, and takes the compositor back to blank when the board hides.
  */
-import { GrayImage, G2_LENS_HEIGHT, G2_LENS_WIDTH } from "../graphics/image";
+import { GrayImage } from "../graphics/image";
 import { prepareFrameDraws } from "../graphics/glyph-wire";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../graphics/plane";
 import * as frameTimings from "../native/frame-timings";
 import { type DisplayTarget } from "../native/preview-display";
-import { minWindowTop, type ScreenRect } from "../ui/shell/geometry";
+import { minWindowTop, screenHeight, screenWidth, type ScreenRect } from "../ui/shell/geometry";
 import { beginRenderPass, endRenderPass } from "../util/render-freshness";
 import { type GlanceBoardInstance, type GlanceboardProvider } from "../apps/app-definition";
 import { GLANCE_HIDDEN, glanceEventForGesture, reduceGlance, type GlanceEvent, type GlanceState } from "./glance-state";
@@ -52,6 +52,8 @@ export class GlanceHost {
   private shown = false;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
   private configuredFor: GlanceDisplay | null = null;
+  /** The screen the surface was sized to; another pair of glasses' may differ. */
+  private configuredSize: { width: number; height: number } | null = null;
   /** Last depth given to the surface; null forces the next render to set it. */
   private configuredDepth: number | null = null;
   /** Serializes show/hide against each other and against in-flight renders. */
@@ -159,17 +161,24 @@ export class GlanceHost {
   }
 
   private async configureSurface(display: GlanceDisplay): Promise<void> {
+    const size = { width: screenWidth(), height: screenHeight() };
     await display.configureSurface(GLANCE_SURFACE_ID, {
       x: 0,
       y: 0,
-      width: G2_LENS_WIDTH,
-      height: G2_LENS_HEIGHT,
+      ...size,
       zOrder: GLANCE_SURFACE_Z_ORDER,
       transparency: "opaque",
     });
     await display.setSurfaceVisible(GLANCE_SURFACE_ID, false);
     this.configuredDepth = null;
     this.configuredFor = display;
+    this.configuredSize = size;
+  }
+
+  /** Whether the surface is set up on `display` at the current screen's size. */
+  private surfaceConfigured(display: GlanceDisplay): boolean {
+    return this.configuredFor === display
+      && this.configuredSize?.width === screenWidth() && this.configuredSize.height === screenHeight();
   }
 
   private async show(frameId: number): Promise<void> {
@@ -186,7 +195,7 @@ export class GlanceHost {
       frameTimings.finishFrame(frameId, "glanceboard unavailable");
       return;
     }
-    if (this.configuredFor !== display) await this.configureSurface(display);
+    if (!this.surfaceConfigured(display)) await this.configureSurface(display);
     if (!this.board) {
       this.board = provider.createBoard(() => this.requestRender());
       this.board.start();
@@ -251,11 +260,12 @@ export class GlanceHost {
       const frame = frameTimings.span(frameId, "paint", () =>
         frameTimings.runWithFrame(frameId, () => {
           const boardImage = board.paint();
-          const full = new GrayImage(G2_LENS_WIDTH, G2_LENS_HEIGHT, 0);
+          const full = new GrayImage(screenWidth(), screenHeight(), 0);
           // Centred horizontally in the panel, in the standard window band
-          // vertically (Display > Vertical position).
-          const x = Math.max(0, ((G2_LENS_WIDTH - boardImage.width) / 2) | 0);
-          const y = Math.max(0, Math.min(G2_LENS_HEIGHT - boardImage.height, minWindowTop()));
+          // vertically (Display > Vertical position), as far as the board
+          // fits under it.
+          const x = Math.max(0, ((full.width - boardImage.width) / 2) | 0);
+          const y = Math.max(0, Math.min(full.height - boardImage.height, minWindowTop()));
           boardImage.composeInto(full, x, y);
           this.boardRect = { x, y, width: boardImage.width, height: boardImage.height };
           return full;

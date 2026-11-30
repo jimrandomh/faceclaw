@@ -6,7 +6,7 @@ import { GrayImage, grayToNibble } from "../../graphics/image";
 import { type Plane } from "../../graphics/plane";
 import { renderIcon, type IconName } from "../../graphics/icons";
 import { InputEvent } from "../../ui/gestures";
-import { IconGrid, ICON_GRID_ICON_SIZE, iconGridRowHeight } from "../../ui/icon-grid";
+import { IconGrid, iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
 import { MenuLayer, type MenuItem } from "../../ui/menu";
 import { menuAnimationDurationMs, nextAnimationToken } from "../../ui/menu-animation-pref";
@@ -83,11 +83,12 @@ function appCell(app: LauncherAppEntry): LauncherAppCell {
 }
 
 function describeEntry(entry: LauncherGridEntry) {
+  const size = iconGridIconSize();
   return {
     label: entry.label,
     icon: entry.kind === "app"
-      ? entry.renderIcon?.(ICON_GRID_ICON_SIZE) ?? renderIcon(entry.icon, ICON_GRID_ICON_SIZE)
-      : renderIcon("folder-filled", ICON_GRID_ICON_SIZE),
+      ? entry.renderIcon?.(size) ?? renderIcon(entry.icon, size)
+      : renderIcon("folder-filled", size),
   };
 }
 

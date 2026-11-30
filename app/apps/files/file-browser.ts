@@ -4,7 +4,7 @@ import { GrayImage, type UiFont } from "../../graphics/image";
 import { renderIcon, type IconName } from "../../graphics/icons";
 import { type MenuItem } from "../../ui/menu";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
-import { IconGrid, ICON_GRID_ICON_SIZE } from "../../ui/icon-grid";
+import { IconGrid, iconGridIconSize } from "../../ui/icon-grid";
 import { centeredTextY, tightRowHeight } from "../../ui/metrics";
 import { ConfigSettingEnum } from "../../ui/dashboard-settings";
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
@@ -435,22 +435,22 @@ function itemValue(item: BrowserItem, selected: boolean): number {
 }
 
 function gridIcon(item: EntryItem): GrayImage | null {
-  const icon = renderIcon(item.icon, ICON_GRID_ICON_SIZE);
-  return icon && !item.supported ? dimmedIcon(item.icon, icon) : icon;
+  const icon = renderIcon(item.icon, iconGridIconSize());
+  return icon && !item.supported ? dimmedIcon(icon) : icon;
 }
 
 // Unsupported files draw their grid icon at half brightness; rendered once
-// per icon name and cached (all grid icons share one size).
-const dimmedIconCache = new Map<IconName, GrayImage>();
+// per rendered icon (renderIcon keeps one per name and size) and cached.
+const dimmedIconCache = new Map<GrayImage, GrayImage>();
 
-function dimmedIcon(name: IconName, icon: GrayImage): GrayImage {
-  const cached = dimmedIconCache.get(name);
+function dimmedIcon(icon: GrayImage): GrayImage {
+  const cached = dimmedIconCache.get(icon);
   if (cached) return cached;
   const dimmed = new GrayImage(icon.width, icon.height, 0);
   for (let i = 0; i < icon.pixels.length; i++) {
     dimmed.pixels[i] = icon.pixels[i]! >> 1;
   }
-  dimmedIconCache.set(name, dimmed);
+  dimmedIconCache.set(icon, dimmed);
   return dimmed;
 }
 

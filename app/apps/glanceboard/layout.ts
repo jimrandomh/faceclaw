@@ -1,3 +1,5 @@
+import { RAYNEO_IO_HEIGHT, RAYNEO_IO_WIDTH } from "../../graphics/image";
+
 /**
  * Board geometry. A layout names its slots and places them on the board;
  * the Glanceboard app's slot pickers and the board renderer are both driven
@@ -13,35 +15,96 @@ export type GlanceLayout = {
   id: string;
   width: number;
   height: number;
+  /**
+   * Rows and columns left between neighbouring slots for the line that
+   * divides them. With none, the line takes the first row or column of the
+   * slot after it.
+   */
+  gap: number;
+  /** Distance each widget keeps between its card's edges and its content. */
+  padding: number;
   slots: readonly { label: string; rect: GlanceSlotRect }[];
 };
 
+/** Padding of a card with room to spare, and of one on a screen without. */
+const CARD_PADDING = 8;
+const COMPACT_CARD_PADDING = 4;
+
+/** Thickness of the line between slots, where a layout keeps room for it. */
+const DIVIDER_THICKNESS = 1;
+
+const COLUMN_LABELS = ["left", "right"] as const;
+
+/**
+ * A grid of equal slots, two to a row: a row per name in `rowLabels`, top
+ * first, `gap` apart.
+ */
+function gridLayout(options: {
+  id: string;
+  slotWidth: number;
+  slotHeight: number;
+  gap: number;
+  padding: number;
+  rowLabels: readonly string[];
+}): GlanceLayout {
+  const { id, slotWidth, slotHeight, gap, padding, rowLabels } = options;
+  return {
+    id,
+    width: COLUMN_LABELS.length * slotWidth + (COLUMN_LABELS.length - 1) * gap,
+    height: rowLabels.length * slotHeight + (rowLabels.length - 1) * gap,
+    gap,
+    padding,
+    slots: rowLabels.flatMap((row, rowIndex) => COLUMN_LABELS.map((column, columnIndex) => ({
+      label: `${row} ${column}`,
+      rect: { x: columnIndex * (slotWidth + gap), y: rowIndex * (slotHeight + gap), width: slotWidth, height: slotHeight },
+    }))),
+  };
+}
+
+const G2_SLOT = { slotWidth: GLANCEBOARD_WIDTH / 2, slotHeight: GLANCEBOARD_HEIGHT / 2, gap: 0, padding: CARD_PADDING };
+
 /** The first layout: four equal quadrants, each 288x144. */
-export const QUADRANT_LAYOUT: GlanceLayout = {
-  id: "quadrants",
-  width: GLANCEBOARD_WIDTH,
-  height: GLANCEBOARD_HEIGHT,
-  slots: [
-    { label: "Top left", rect: { x: 0, y: 0, width: 288, height: 144 } },
-    { label: "Top right", rect: { x: 288, y: 0, width: 288, height: 144 } },
-    { label: "Bottom left", rect: { x: 0, y: 144, width: 288, height: 144 } },
-    { label: "Bottom right", rect: { x: 288, y: 144, width: 288, height: 144 } },
-  ],
-};
+export const QUADRANT_LAYOUT: GlanceLayout = gridLayout({ id: "quadrants", ...G2_SLOT, rowLabels: ["Top", "Bottom"] });
 
 /** Six 288x144 slots: the same first two rows, plus a third at the bottom. */
-export const SIX_SLOT_LAYOUT: GlanceLayout = {
-  id: "six-slots",
-  width: GLANCEBOARD_WIDTH,
-  height: 432,
-  slots: [
-    ...QUADRANT_LAYOUT.slots.slice(0, 2),
-    { label: "Middle left", rect: { x: 0, y: 144, width: 288, height: 144 } },
-    { label: "Middle right", rect: { x: 288, y: 144, width: 288, height: 144 } },
-    { label: "Bottom left", rect: { x: 0, y: 288, width: 288, height: 144 } },
-    { label: "Bottom right", rect: { x: 288, y: 288, width: 288, height: 144 } },
-  ],
-};
+export const SIX_SLOT_LAYOUT: GlanceLayout = gridLayout({ id: "six-slots", ...G2_SLOT, rowLabels: ["Top", "Middle", "Bottom"] });
+
+/** Half of a screen dimension, once the line between the halves has its pixel, rounded down. */
+function halfBesideDivider(extent: number): number {
+  return Math.floor((extent - DIVIDER_THICKNESS) / 2);
+}
+
+/**
+ * The RayNeo iO's quadrants: its 540x220 screen in quarters of 269x109, with
+ * the lines between them in a pixel of their own. The screen is too short
+ * for a third row.
+ */
+export const RAYNEO_IO_QUADRANT_LAYOUT: GlanceLayout = gridLayout({
+  id: "rayneo-io-quadrants",
+  slotWidth: halfBesideDivider(RAYNEO_IO_WIDTH),
+  slotHeight: halfBesideDivider(RAYNEO_IO_HEIGHT),
+  gap: DIVIDER_THICKNESS,
+  padding: COMPACT_CARD_PADDING,
+  rowLabels: ["Top", "Bottom"],
+});
+
+/**
+ * The grid layouts. They keep their slots' choices under the same settings,
+ * so the first four survive a change of row count or of glasses.
+ */
+export const GRID_LAYOUTS: readonly GlanceLayout[] = [QUADRANT_LAYOUT, SIX_SLOT_LAYOUT, RAYNEO_IO_QUADRANT_LAYOUT];
+
+/** Values of the Layout setting (glanceboard-settings.ts glanceLayoutSetting). */
+export type GlanceLayoutChoice = "2x2" | "2x3";
+
+/**
+ * The board's layout: the Layout setting's on glasses with room for three
+ * rows, and the RayNeo iO's quadrants there.
+ */
+export function glanceLayoutFor(choice: string, rayNeoIo: boolean): GlanceLayout {
+  if (rayNeoIo) return RAYNEO_IO_QUADRANT_LAYOUT;
+  return choice === "2x3" ? SIX_SLOT_LAYOUT : QUADRANT_LAYOUT;
+}
 
 /** Whether two slots stack vertically with matching width (one region if merged). */
 export function slotsVerticallyAdjacent(layout: GlanceLayout, a: number, b: number): boolean {
@@ -49,7 +112,7 @@ export function slotsVerticallyAdjacent(layout: GlanceLayout, a: number, b: numb
   const second = layout.slots[b]?.rect;
   if (!first || !second || a === b) return false;
   if (first.x !== second.x || first.width !== second.width) return false;
-  return first.y + first.height === second.y || second.y + second.height === first.y;
+  return first.y + first.height + layout.gap === second.y || second.y + second.height + layout.gap === first.y;
 }
 
 /** A painted area of the board: one slot, or two vertically adjacent slots merged. */
@@ -103,20 +166,26 @@ export function resolveGlanceRegions(
 export type GlanceDivider = { x0: number; y0: number; x1: number; y1: number };
 
 /**
- * The hairlines between slots: every slot's left edge (when not at the
- * board's left) and top edge (when not at the top), except the top edge of
- * the lower slot of a merged double-height region, which is that region's
- * interior. Shared by the board painter and the config app's preview.
+ * The hairlines between slots: one along every slot's left edge (when not at
+ * the board's left) and top edge (when not at the top), except the top edge
+ * of the lower slot of a merged double-height region, which is that region's
+ * interior. A line is in the layout's gap before the slot, where it has one,
+ * and runs back through the gap at its start, so the lines of neighbouring
+ * slots meet; without a gap it is the slot's own first column or row. Shared
+ * by the board painter and the config app's preview.
  */
 export function slotDividers(layout: GlanceLayout, regions: readonly GlanceRegion[]): GlanceDivider[] {
+  const { gap } = layout;
   const dividers: GlanceDivider[] = [];
   layout.slots.forEach(({ rect }, index) => {
-    if (rect.x > 0) dividers.push({ x0: rect.x, y0: rect.y, x1: rect.x, y1: rect.y + rect.height - 1 });
+    const lineX = rect.x - gap;
+    const lineY = rect.y - gap;
+    if (rect.x > 0) dividers.push({ x0: lineX, y0: rect.y > 0 ? lineY : rect.y, x1: lineX, y1: rect.y + rect.height - 1 });
     if (rect.y === 0) return;
     const interior = regions.some(
       (region) => region.slots.length > 1 && region.slots.includes(index) && region.rect.y < rect.y,
     );
-    if (!interior) dividers.push({ x0: rect.x, y0: rect.y, x1: rect.x + rect.width - 1, y1: rect.y });
+    if (!interior) dividers.push({ x0: rect.x > 0 ? lineX : rect.x, y0: lineY, x1: rect.x + rect.width - 1, y1: lineY });
   });
   return dividers;
 }

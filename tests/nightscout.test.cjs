@@ -58,7 +58,8 @@ class Image {
 }
 const font = { measureText: text => text.length * 6, lineHeight: 12, hasGlyph: () => true };
 
-function paintWidget(smallHeight, largeHeight, height = 144, measurements = {}) {
+// A G2 card (288 wide, 8px of padding) unless `card` says otherwise.
+function paintWidget(smallHeight, largeHeight, height = 144, measurements = {}, card = { width: 288, padding: 8 }) {
   const { GrayImage } = require('../.test-build/app/graphics/image.js');
   const textDraws = [];
   const small = {
@@ -91,9 +92,9 @@ function paintWidget(smallHeight, largeHeight, height = 144, measurements = {}) 
       },
     },
   }, { Date: { now: () => now } });
-  const image = new GrayImage(288, height);
-  new NightscoutWidget().paint(image);
-  return { image, warnings: textDraws.filter(draw => draw.value === 1) };
+  const image = new GrayImage(card.width, height);
+  new NightscoutWidget().paint(image, { padding: card.padding });
+  return { image, textDraws, warnings: textDraws.filter(draw => draw.value === 1) };
 }
 
 test('glanceboard keeps fitting warnings in the readout and flows the rest over the graph', () => {
@@ -116,6 +117,25 @@ test('glanceboard wraps only when a warning exceeds the bottom margin', () => {
   assert.equal(paintWidget(12, 24, 103).warnings[0].x, 112);
   assert.ok(paintWidget(21, 30, 240).warnings.every(draw => draw.x === 8));
   assert.equal(paintWidget(21, 30, 144, healthy).warnings.length, 0);
+});
+
+test('on a RayNeo iO\'s 269x109 card the readout fits under its name, and gives the name up before a line', () => {
+  const io = { width: 269, padding: 4 };
+  const lines = (draws) => draws.filter(draw => draw.x === io.padding).map(draw => draw.text);
+  // The iO's default font: everything, each line a step under the last.
+  const fits = paintWidget(14, 26, 109, healthy, io).textDraws;
+  assert.deepEqual(lines(fits), ['Nightscout', '100', '+0 ', '1h ago', 'IOB 1.00']);
+  assert.ok(fits.every(draw => draw.y >= io.padding && draw.y + (draw.text === '100' ? 26 : 14) <= 109 - 2));
+  // The largest font allowed: no room for the name, but all of the readout.
+  const large = paintWidget(21, 30, 109, healthy, io).textDraws;
+  assert.deepEqual(lines(large), ['100', '+0 ', '1h ago', 'IOB 1.00']);
+  assert.equal(large.find(draw => draw.text === '100').y, io.padding);
+  assert.ok(large.every(draw => draw.y + (draw.text === '100' ? 30 : 21) <= 109 - 2));
+  // Shorter still, the readout's last lines go rather than run off the card.
+  assert.deepEqual(lines(paintWidget(21, 30, 90, healthy, io).textDraws), ['100', '+0 ', '1h ago']);
+  // The graph takes what is left of the card's width, inside its padding.
+  const graph = paintWidget(14, 26, 109, healthy, io).textDraws.find(draw => draw.text === 'graph label');
+  assert.deepEqual([graph.x + 2, graph.y], [4 + 96 + 4, 4]);
 });
 
 test('overflow warning backgrounds cover graph pixels and deferred graph labels', () => {

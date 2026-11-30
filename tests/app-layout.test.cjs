@@ -348,6 +348,46 @@ test('on a RayNeo iO the chrome paints the screen\'s size, its strip and row wit
   }
 });
 
+test('on a RayNeo iO the switcher\'s icons are three quarters of a G2\'s, wherever the switcher is', () => {
+  const IO = { width: 540, height: 220 }, G2 = { width: 640, height: 480 };
+  // The sizes the switcher asks its windows' icons for, and the layer it painted them with.
+  const painted = (screen, position, windows) => {
+    const g = geometry(screen);
+    g.settings.appSwitcherPositionSetting.value = position;
+    const layer = chromeLayer(g, { windows });
+    const sizes = new Set();
+    for (const window of layer.state.windows) {
+      window.drawIcon = (image, x, y, size) => { sizes.add(size); image.fillRect(x, y, size, size, 120); };
+    }
+    layer.state.focus = 'sidebar';
+    layer.chrome.paint();
+    return { ...layer, sizes: [...sizes] };
+  };
+  for (const position of ['left', 'right', 'bottom', 'popup']) {
+    assert.deepEqual(painted(G2, position, 3).sizes, [32], `G2 ${position}`);
+    assert.deepEqual(painted(IO, position, 3).sizes, [24], `iO ${position}`);
+  }
+  // A G2's strip holds six 32px icons, then goes to two columns of 28px ones that fill it.
+  assert.deepEqual(painted(G2, 'left', 6).sizes, [32]);
+  const g2Two = painted(G2, 'left', 7);
+  assert.deepEqual(g2Two.sizes, [28]);
+  assert.deepEqual({ ...g2Two.sidebarContentSpan(6) }, { left: 28, right: 64 });
+  assert.deepEqual({ ...g2Two.sidebarContentSpan(7) }, { left: 0, right: 64 });
+  // An iO's shorter strip holds five of its icons, and two columns of the same size fit beside each other.
+  assert.deepEqual(painted(IO, 'left', 5).sizes, [24]);
+  const ioTwo = painted(IO, 'left', 10);
+  assert.deepEqual(ioTwo.sizes, [24]);
+  assert.deepEqual({ ...ioTwo.sidebarContentSpan(5) }, { left: 36, right: 64 });
+  assert.deepEqual({ ...ioTwo.sidebarContentSpan(6) }, { left: 8, right: 64 });
+  const right = painted(IO, 'right', 10);
+  assert.deepEqual({ ...right.sidebarContentSpan(10) }, { left: 476, right: 532 });
+  // A bottom row's slots are an icon and its spacing apart, so the iO's 476px row holds as many as a G2's 576px.
+  assert.equal(painted(G2, 'bottom', 1).planBottomBar(576, 20, []).windowColumns, 14);
+  assert.equal(painted(IO, 'bottom', 1).planBottomBar(476, 20, []).windowColumns, 14);
+  // The row keeps its height either way.
+  assert.equal(painted(IO, 'bottom', 1).planBottomBar(476, 3, []).height, 36);
+});
+
 test('each window edge is labelled by whether a border line runs along it, with padding only there', () => {
   const g = geometry();
   // top, right, bottom, left: B = a border line right outside it, o = nothing.
@@ -540,6 +580,7 @@ function chromeLayer(g, { notifications = 0, phoneBattery = null, windows = 1, t
   const settings = { get: () => 'always' };
   const modules = {
     '../../graphics/shell-scene': shellScene, '../../graphics/image': graphics,
+    '../../graphics/screen-size': { isRayNeoIoConfigured: () => g.screen.width === graphics.RAYNEO_IO_WIDTH },
     '../../graphics/display-list': displayList, '../../graphics/ui-fonts': { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font },
     '../../graphics/textwrap': require('../.test-build/app/graphics/textwrap.js'),
     '../../graphics/battery': require('../.test-build/app/graphics/battery.js'),
@@ -572,7 +613,8 @@ function chromeLayer(g, { notifications = 0, phoneBattery = null, windows = 1, t
   };
   let heightChanges = 0;
   const chrome = new context.exports.ShellChromeLayer(() => state, () => heightChanges++);
-  return { chrome, state, requested, measuredText, planBottomBar: context.exports.planBottomBar, heightChanges: () => heightChanges };
+  return { chrome, state, requested, measuredText, planBottomBar: context.exports.planBottomBar,
+    sidebarContentSpan: context.exports.sidebarContentSpan, heightChanges: () => heightChanges };
 }
 const notification = (key) => ({ kind: 'notification', key });
 const keysOf = (items) => Array.from(items, (item) => item.key);

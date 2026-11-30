@@ -48,7 +48,7 @@ function load(file, deps) {
   return exports;
 }
 
-function loadIconGrid({ lastInputWasWatch = false } = {}) {
+function loadIconGrid({ lastInputWasWatch = false, rayNeoIo = false } = {}) {
   const font = stubFont();
   const state = { replayable: true };
   const common = {
@@ -69,6 +69,7 @@ function loadIconGrid({ lastInputWasWatch = false } = {}) {
   });
   const grid = load('app/ui/icon-grid.ts', {
     ...common,
+    '../graphics/screen-size': { isRayNeoIoConfigured: () => rayNeoIo },
     '../graphics/draw-expression': build('graphics/draw-expression'),
     '../graphics/display-list': build('graphics/display-list'),
     // Registration is native; any draws are replayable unless a test says not.
@@ -89,18 +90,18 @@ const ring = (type) => ({ type });
 const watch = (type) => ({ type, source: 'watch' });
 const BOX = { x: 0, y: 10, width: 500, height: 180 };
 
-function makeGrid({ items = Array.from({ length: 12 }, (_, i) => `item${i}`), isWide, onActivate, onBack, watchLast } = {}) {
-  const { IconGrid, state } = loadIconGrid({ lastInputWasWatch: watchLast });
+function makeGrid({ items = Array.from({ length: 12 }, (_, i) => `item${i}`), isWide, onActivate, onBack, watchLast, rayNeoIo, icon = ICON } = {}) {
+  const { IconGrid, state, ...exported } = loadIconGrid({ lastInputWasWatch: watchLast, rayNeoIo });
   const log = { activated: [], backs: 0 };
   const data = { items };
   const grid = new IconGrid({
     items: () => data.items,
     isWide,
-    describe: (item) => ({ label: item, icon: ICON }),
+    describe: (item) => ({ label: item, icon }),
     onActivate: onActivate ?? ((item, index) => { log.activated.push({ item, index }); }),
     onBack: onBack ?? (() => { log.backs++; return false; }),
   });
-  return { grid, log, data, state };
+  return { grid, log, data, state, ...exported };
 }
 
 function withClock(now, fn) {
@@ -186,6 +187,29 @@ test('rows keep their content height instead of stretching, and the next row pee
   assert.ok(image.pixels[(peekTop + 15) * 500 + 60] > 0, 'the peeking icon shows');
   for (let y = 190; y < 200; y++) for (let x = 0; x < 500; x++) assert.equal(image.pixels[y * 500 + x], 0, `nothing below the box at (${x}, ${y})`);
   assert.equal(animation(image), undefined, 'a first paint does not animate');
+});
+
+test('on a RayNeo iO the cells take smaller icons, and the rows close up to them', () => {
+  const g2 = makeGrid();
+  assert.equal(g2.iconGridIconSize(), 44);
+  assert.equal(g2.iconGridRowHeight({ lineHeight: LINE_HEIGHT }), ROW_H);
+
+  const ioIcon = new GrayImage(32, 32);
+  ioIcon.fillRect(8, 8, 16, 16, 200);
+  const io = makeGrid({ rayNeoIo: true, icon: ioIcon, items: Array.from({ length: 15 }, (_, i) => `item${i}`) });
+  assert.equal(io.iconGridIconSize(), 32);
+  // icon 32 + label gap 2 + line 21 + 8 breathing room.
+  const rowH = 63;
+  assert.equal(io.iconGridRowHeight({ lineHeight: LINE_HEIGHT }), rowH);
+  const image = paint(io.grid, 1000);
+  const iconYs = [...new Set(image.draws.filter((d) => d.kind === 'image' && !d.presentation).map((d) => d.y))];
+  assert.deepEqual(iconYs, [14, 14 + rowH], 'rows at the smaller pitch');
+  // Each label right under its icon: the icon's 32 rows and the gap below the block's top.
+  const glyphYs = [...new Set(image.draws.filter((d) => d.kind === 'glyph').map((d) => d.y))];
+  assert.deepEqual(glyphYs, [14 + 32 + 2, 14 + 32 + 2 + rowH]);
+  // And a cell's centre, which the folder panel opens out of, is its icon's.
+  assert.equal(io.grid.iconCenter(0).y, 14 + 16);
+  assert.equal(g2.grid.iconCenter(0), null, 'not painted yet');
 });
 
 test('the pitch only changes with the font, not with how many rows fit', () => {

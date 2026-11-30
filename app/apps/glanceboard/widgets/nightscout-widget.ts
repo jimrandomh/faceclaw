@@ -13,19 +13,27 @@ import {
   isNightscoutPointStale,
 } from "../../nightscout/nightscout";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
+const TITLE = "Nightscout";
 /** Width of the readout column left of the graph. */
 const READOUT_WIDTH = 96;
+/** Rows between the glucose value and the lines under it. */
+const VALUE_GAP = 2;
+/** Columns between the glucose value and its units. */
+const UNITS_GAP = 4;
+/** A row fits while its glyph line clears this margin above the bottom edge. */
+const BOTTOM_MARGIN = 2;
 
 /**
  * Current glucose (struck through once older than the app's staleness
  * limit) with delta, trend, age and IOB beside the Nightscout app's 2-hour
  * graph, plus any of cannula age, reservoir, pump battery and loop age that
- * breach the limits in Nightscout settings, inverted as the app shows them. The bridge polls on its own for the whole session, so the
- * widget only subscribes; a minute tick keeps the age and staleness moving
- * during a stalled fetch.
+ * breach the limits in Nightscout settings, inverted as the app shows them.
+ * On a card too short for all of the readout, the card's name goes first,
+ * then the readout's last lines. The bridge polls on its own for the whole
+ * session, so the widget only subscribes; a minute tick keeps the age and
+ * staleness moving during a stalled fetch.
  */
 export class NightscoutWidget implements GlanceWidget {
   private state: NightscoutState = nightscoutBridge.snapshot();
@@ -47,54 +55,68 @@ export class NightscoutWidget implements GlanceWidget {
     this.tick = null;
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
     const small = glanceFont.small();
     const large = glanceFont.large();
     const state = this.state;
     const nowMs = Date.now();
     const step = lineStep(small);
-    image.drawText(small, PAD, PAD, "Nightscout", 150);
+    const drawTitle = () => image.drawText(small, pad, pad, TITLE, 150);
 
     if (!isNightscoutSettingsConfigured() || state.configurationMissing) {
-      image.drawText(small, PAD, PAD + step + 4, "Not configured", 140);
-      image.drawText(small, PAD, PAD + 2 * step + 4, "Set the site URL in the Nightscout app", 100);
+      drawTitle();
+      image.drawText(small, pad, pad + step + 4, "Not configured", 140);
+      image.drawText(small, pad, pad + 2 * step + 4, "Set the site URL in the Nightscout app", 100);
       return;
     }
     const latest = state.latest;
     if (!state.available || !latest) {
-      image.drawText(small, PAD, PAD + step + 4, "No data", 140);
-      image.drawText(small, PAD, PAD + 2 * step + 4, truncateText(small, state.status, image.width - 2 * PAD), 100);
+      drawTitle();
+      image.drawText(small, pad, pad + step + 4, "No data", 140);
+      image.drawText(small, pad, pad + 2 * step + 4, truncateText(small, state.status, image.width - 2 * pad), 100);
       return;
     }
 
-    // Readout column: big value, units, then delta + trend, age and IOB.
+    // Readout column: big value, units, then delta + trend, age and IOB, a
+    // line each.
+    const deltaText = `${formatDelta(state.delta)} `;
+    const readoutLines: ((y: number) => void)[] = [
+      (y) => {
+        image.drawText(small, pad, y, deltaText, 180);
+        drawDirectionIndicator(image, small, pad + small.measureText(deltaText), y, state.direction, 180);
+      },
+      (y) => image.drawText(small, pad, y, `${formatAgeShortFromTimestamp(latest.timestampMs, nowMs)} ago`, 130),
+      (y) => image.drawText(small, pad, y, `IOB ${state.iob === null ? "--" : state.iob.toFixed(2)}`, 160),
+    ];
+    const readoutHeight = large.lineHeight + VALUE_GAP + (readoutLines.length - 1) * step + small.lineHeight;
+    const titled = pad + step + readoutHeight <= image.height - BOTTOM_MARGIN;
+    if (titled) drawTitle();
+
     const glucoseText = `${latest.sgv}`;
-    const glucoseY = PAD + step;
+    const glucoseY = titled ? pad + step : pad;
     const glucoseWidth = large.measureText(glucoseText);
-    image.drawText(large, PAD, glucoseY, glucoseText, 230);
+    image.drawText(large, pad, glucoseY, glucoseText, 230);
     if (isNightscoutPointStale(latest, nowMs)) {
       // Same rule as the app: older than NIGHTSCOUT_STALE_MS (15 min) gets a
       // line through the digits at mid-height.
-      drawNightscoutValueStrikeThrough(image, PAD, glucoseY + (large.lineHeight >> 1), glucoseWidth);
+      drawNightscoutValueStrikeThrough(image, pad, glucoseY + (large.lineHeight >> 1), glucoseWidth);
     }
-    const unitsX = PAD + glucoseWidth + 4;
-    if (unitsX + small.measureText(state.units) <= PAD + READOUT_WIDTH) {
+    const unitsX = pad + glucoseWidth + UNITS_GAP;
+    if (unitsX + small.measureText(state.units) <= pad + READOUT_WIDTH) {
       image.drawText(small, unitsX, glucoseY + large.lineHeight - small.lineHeight, state.units, 140);
     }
-    let y = glucoseY + large.lineHeight + 2;
-    const deltaText = `${formatDelta(state.delta)} `;
-    image.drawText(small, PAD, y, deltaText, 180);
-    drawDirectionIndicator(image, small, PAD + small.measureText(deltaText), y, state.direction, 180);
-    y += step;
-    image.drawText(small, PAD, y, `${formatAgeShortFromTimestamp(latest.timestampMs, nowMs)} ago`, 130);
-    y += step;
-    image.drawText(small, PAD, y, `IOB ${state.iob === null ? "--" : state.iob.toFixed(2)}`, 160);
-    y += step;
+    let y = glucoseY + large.lineHeight + VALUE_GAP;
+    for (const drawLine of readoutLines) {
+      if (y + small.lineHeight > image.height - BOTTOM_MARGIN) break;
+      drawLine(y);
+      y += step;
+    }
 
-    const graphX = PAD + READOUT_WIDTH + PAD;
+    const graphX = pad + READOUT_WIDTH + pad;
     drawNightscoutGraph(
       image,
-      { x: graphX, y: PAD, width: image.width - graphX - PAD, height: image.height - 2 * PAD },
+      { x: graphX, y: pad, width: image.width - graphX - pad, height: image.height - 2 * pad },
       state,
       nowMs,
       small,
@@ -108,15 +130,15 @@ export class NightscoutWidget implements GlanceWidget {
     if (alerts.cartridge) warnings.push(`Reservoir ${state.reservoirUnits === null ? "--" : Math.round(state.reservoirUnits)}U`);
     if (alerts.battery) warnings.push(`Battery ${state.batteryVoltage === null ? "--" : state.batteryVoltage.toFixed(2)}V`);
     if (alerts.loop) warnings.push(`Loop ${formatAgeShortFromTimestamp(state.loopTimestampMs, nowMs)}`);
-    let warningX = PAD;
+    let warningX = pad;
     for (const warning of warnings) {
-      if (y + small.lineHeight > image.height - 2) {
+      if (warningX === pad && y + small.lineHeight > image.height - BOTTOM_MARGIN) {
         warningX = graphX;
-        y = PAD;
+        y = pad;
       }
       const text = truncateText(small, warning, READOUT_WIDTH - 4);
       const width = Math.ceil(small.measureText(text)) + 4;
-      if (warningX === PAD) {
+      if (warningX === pad) {
         image.fillRect(warningX - 2, y - 1, width, small.lineHeight + 2, 230);
       } else {
         // Graph labels are deferred glyphs: a deferred opaque background

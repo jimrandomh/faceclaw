@@ -180,7 +180,7 @@ test('Calendar and Glanceboard show permission, loading, error and event states 
   const widget = new f.CalendarWidget(), layer = new f.CalendarLayer(() => requests++);
   let viewport = bordered(300, 288);
   const ctx = { stack: { getBaseSize: () => viewport } };
-  const paintWidget = () => { const image = new f.Image(); widget.paint(image); return image.text.join(' '); };
+  const paintWidget = () => { const image = new f.Image(); widget.paint(image, { padding: 8 }); return image.text.join(' '); };
   widget.start(() => renders++); widget.start(() => renders++); assert.equal(f.timers.size, 1);
   f.permission(false); assert.match(layer.paint(ctx).text.join(' '), /Grant calendar permission/);
   assert.match(paintWidget(), /permission needed/);
@@ -222,7 +222,7 @@ test('Calendar and Glanceboard list an event carried over from an earlier day un
   const app = layer.paint(ctx).text;
   assert.deepEqual(app.slice(app.indexOf('Today  Wed 18 Nov')), ['Today  Wed 18 Nov', 'All day  Office', 'Mon 16 – Wed 18 Nov',
     'Until 02:00  Late shift', 'Tue 17 – Wed 18 Nov', 'Tomorrow  Thu 19 Nov', '09:00  Meeting']);
-  const image = new f.Image(); widget.paint(image);
+  const image = new f.Image(); widget.paint(image, { padding: 8 });
   assert.deepEqual(image.text, ['Office', 'All day, Mon 16 – Wed 18 Nov', 'Until 02:00', 'Late shift',
     'Tomorrow  Thu 19 Nov', '09:00', 'Meeting']);
 });

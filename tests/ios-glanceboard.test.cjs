@@ -46,7 +46,7 @@ function fixture() {
   const { GlanceHost } = load('app/g2/glance-host.ts', {
     '../graphics/image': images, '../graphics/plane': planes,
     '../graphics/glyph-wire': { prepareFrameDraws: () => null }, '../native/frame-timings': timings,
-    '../ui/shell/geometry': { minWindowTop: () => 48 },
+    '../ui/shell/geometry': { minWindowTop: () => 48, screenWidth: () => 640, screenHeight: () => 480 },
     '../util/render-freshness': { beginRenderPass() {}, endRenderPass: () => false },
     './glance-state': require('../.test-build/app/g2/glance-state.js'),
   }, clock);

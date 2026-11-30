@@ -80,6 +80,63 @@ test("2x3 adds a bottom row without moving or resizing the first four slots", ()
   ]);
 });
 
+test("a RayNeo iO's quadrants are quarters of its 540x220 screen, a pixel apart for the lines between them", () => {
+  const { RAYNEO_IO_QUADRANT_LAYOUT: io, dividerLines, slotDividers } = require("../.test-build/app/apps/glanceboard/layout.js");
+  // (540 - 1) / 2 and (220 - 1) / 2, rounded down; the board fits the screen.
+  assert.deepEqual(io.slots.map((slot) => [slot.label, slot.rect]), [
+    ["Top left", { x: 0, y: 0, width: 269, height: 109 }],
+    ["Top right", { x: 270, y: 0, width: 269, height: 109 }],
+    ["Bottom left", { x: 0, y: 110, width: 269, height: 109 }],
+    ["Bottom right", { x: 270, y: 110, width: 269, height: 109 }],
+  ]);
+  assert.deepEqual([io.width, io.height, io.gap], [539, 219, 1]);
+  assert.ok(io.width <= 540 && io.height <= 220);
+  // The same slots, in the same order, as the G2's quadrants, whose settings it shares.
+  assert.deepEqual(io.slots.map((slot) => slot.label), QUADRANT_LAYOUT.slots.map((slot) => slot.label));
+  assert.ok(io.padding < QUADRANT_LAYOUT.padding);
+
+  // The lines take the gap, never a slot's pixels, and cross in it.
+  const regions = resolveGlanceRegions(io, ["music", "compass", "nightscout", "health"], spans);
+  assert.deepEqual(dividerLines(io, regions), [
+    { x0: 269, y0: 0, x1: 269, y1: 218, originX: 269, originY: 109 },
+    { x0: 0, y0: 109, x1: 538, y1: 109, originX: 269, originY: 109 },
+  ]);
+  for (const line of slotDividers(io, regions)) {
+    for (const { rect } of io.slots) {
+      const apart = line.x1 < rect.x || line.x0 >= rect.x + rect.width || line.y1 < rect.y || line.y0 >= rect.y + rect.height;
+      assert.ok(apart, `line ${JSON.stringify(line)} crosses slot ${JSON.stringify(rect)}`);
+    }
+  }
+
+  // Slots stack across the gap, and a tall widget's region takes the gap's row with them.
+  assert.equal(slotsVerticallyAdjacent(io, 0, 2), true);
+  assert.equal(slotsVerticallyAdjacent(io, 1, 3), true);
+  assert.equal(slotsVerticallyAdjacent(io, 0, 1), false);
+  assert.equal(slotsVerticallyAdjacent(io, 0, 3), false);
+  const tall = resolveGlanceRegions(io, ["terminal", "music", "terminal", "none"], spans);
+  assert.deepEqual(tall, [
+    { choice: "terminal", rect: { x: 0, y: 0, width: 269, height: 219 }, slots: [0, 2] },
+    { choice: "music", rect: { x: 270, y: 0, width: 269, height: 109 }, slots: [1] },
+  ]);
+  assert.deepEqual(dividerLines(io, tall), [
+    { x0: 269, y0: 0, x1: 269, y1: 218, originX: 269, originY: 109 },
+    { x0: 269, y0: 109, x1: 538, y1: 109, originX: 269, originY: 109 },
+  ]);
+});
+
+test("the layout follows the glasses: the Layout setting's on a G2, the one that fits on a RayNeo iO", () => {
+  const { glanceLayoutFor, GRID_LAYOUTS, RAYNEO_IO_QUADRANT_LAYOUT, SIX_SLOT_LAYOUT } = require("../.test-build/app/apps/glanceboard/layout.js");
+  assert.equal(glanceLayoutFor("2x2", false), QUADRANT_LAYOUT);
+  assert.equal(glanceLayoutFor("2x3", false), SIX_SLOT_LAYOUT);
+  assert.equal(glanceLayoutFor("2x2", true), RAYNEO_IO_QUADRANT_LAYOUT);
+  assert.equal(glanceLayoutFor("2x3", true), RAYNEO_IO_QUADRANT_LAYOUT);
+  assert.deepEqual([...GRID_LAYOUTS], [QUADRANT_LAYOUT, SIX_SLOT_LAYOUT, RAYNEO_IO_QUADRANT_LAYOUT]);
+  // The G2's layouts keep their lines on the slots' own first pixels.
+  assert.deepEqual([QUADRANT_LAYOUT.gap, SIX_SLOT_LAYOUT.gap], [0, 0]);
+  assert.deepEqual(SIX_SLOT_LAYOUT.slots.map((slot) => slot.label),
+    ["Top left", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom right"]);
+});
+
 test("divider lines join across slots and grow from the point nearest the board's centre", () => {
   const { dividerLines, SIX_SLOT_LAYOUT } = require("../.test-build/app/apps/glanceboard/layout.js");
   const quadrants = resolveGlanceRegions(QUADRANT_LAYOUT, ["music", "compass", "nightscout", "health"], spans);

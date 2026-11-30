@@ -3,6 +3,7 @@ import { DrawOp, type AnimatedListClip, type DisplayList, type ListCall, type Li
 import { encodeReplayDraws } from "../graphics/glyph-wire";
 import { GrayImage, type UiFont } from "../graphics/image";
 import { slidingCoordinate } from "../graphics/menu-scroll-list";
+import { isRayNeoIoConfigured } from "../graphics/screen-size";
 import { getDefaultSmallFont } from "../graphics/ui-fonts";
 import { truncateText } from "../graphics/textwrap";
 import { clamp } from "../util/numeric-util";
@@ -15,13 +16,23 @@ import { MenuScrollMotion, scrollOffsetExpression, type MenuScrollAnimation } fr
 import { iconGridMinRowHeight } from "./metrics";
 import { shell } from "./shell/shell";
 
-/** Size of the square each grid cell reserves for its icon; render icons at this size. */
-export const ICON_GRID_ICON_SIZE = 44;
+/**
+ * Side of a grid cell's icon square: on the G2, and on a RayNeo iO, where
+ * icons are about three quarters the size, as its default font is
+ * (ui-fonts.ts defaultUiFontSize).
+ */
+const ICON_SIZE = 44;
+const RAYNEO_IO_ICON_SIZE = 32;
 const LABEL_GAP = 2;
+
+/** Size of the square each grid cell reserves for its icon on the paired glasses; render icons at this size. */
+export function iconGridIconSize(): number {
+  return isRayNeoIoConfigured() ? RAYNEO_IO_ICON_SIZE : ICON_SIZE;
+}
 
 /** The height of a grid row in `font`, for a host sizing itself to a number of rows. */
 export function iconGridRowHeight(font: UiFont): number {
-  return iconGridMinRowHeight(font, ICON_GRID_ICON_SIZE, LABEL_GAP);
+  return iconGridMinRowHeight(font, iconGridIconSize(), LABEL_GAP);
 }
 const DEFAULT_COLUMNS = 5;
 const DEFAULT_LABEL_VALUE = 210;
@@ -38,7 +49,7 @@ export type IconGridCell = {
   /**
    * Icon for a grid cell (ignored for wide rows). Drawn as a deferred image,
    * so it must be long-lived and never mutated: a memoized render, not a
-   * scratch buffer. Icons smaller than ICON_GRID_ICON_SIZE are centered in
+   * scratch buffer. Icons smaller than iconGridIconSize() are centered in
    * the square.
    */
   icon?: GrayImage | null;
@@ -288,7 +299,7 @@ export class IconGrid<T> {
     const col = index - row.firstIndex;
     return {
       x: Math.round(layout.box.x + col * layout.colW + layout.colW / 2),
-      y: Math.round(rowTop(layout, rowIndex) + iconBlockOffset(layout.rowH, font) + ICON_GRID_ICON_SIZE / 2),
+      y: Math.round(rowTop(layout, rowIndex) + iconBlockOffset(layout.rowH, font) + iconGridIconSize() / 2),
     };
   }
 
@@ -404,16 +415,17 @@ export class IconGrid<T> {
       return;
     }
     const blockTop = y + iconBlockOffset(rowH, font);
+    const iconSize = iconGridIconSize();
     for (let col = 0; col < row.items.length; col++) {
       const cell = this.options.describe(row.items[col]!, rowSelected && this.mode === "item" && col === this.selectedCol);
       const centerX = x0 + col * colW + colW / 2;
       if (cell.icon) {
         const icon = cell.icon;
         target.drawImage(icon, Math.round(centerX - icon.width / 2),
-          Math.round(blockTop + Math.max(0, (ICON_GRID_ICON_SIZE - icon.height) / 2)));
+          Math.round(blockTop + Math.max(0, (iconSize - icon.height) / 2)));
       }
       const label = truncateText(font, cell.label, colW - 8);
-      target.drawText(font, Math.round(centerX - font.measureText(label) / 2), Math.round(blockTop + ICON_GRID_ICON_SIZE + LABEL_GAP),
+      target.drawText(font, Math.round(centerX - font.measureText(label) / 2), Math.round(blockTop + iconSize + LABEL_GAP),
         label, cell.labelValue ?? DEFAULT_LABEL_VALUE);
     }
   }
@@ -703,7 +715,7 @@ function rowLength<T>(row: GridRow<T>): number {
 
 /** The top of a cell's icon and label block, relative to its row's top. */
 function iconBlockOffset(rowH: number, font: UiFont): number {
-  return Math.max(2, (rowH - ICON_GRID_ICON_SIZE - font.lineHeight - LABEL_GAP) / 2);
+  return Math.max(2, (rowH - iconGridIconSize() - font.lineHeight - LABEL_GAP) / 2);
 }
 
 /** The display level of a highlight's gray8 fill or stroke. */

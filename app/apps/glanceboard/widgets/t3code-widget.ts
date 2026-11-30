@@ -6,9 +6,8 @@ import { loadEnvironments } from "../../t3code/t3-environments";
 import { glanceSummary, T3_GLANCE_STATE_KEY, type T3GlanceRow, type T3GlanceSnapshot } from "../../t3code/t3-glance";
 import { formatAge, threadMarker } from "../../t3code/t3-model";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
 /** A row fits while its glyph line clears this margin above the bottom edge. */
 const BOTTOM_MARGIN = 2;
 const MINUTE_MS = 60_000;
@@ -44,19 +43,20 @@ export class T3CodeWidget implements GlanceWidget {
     this.tick = null;
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
     const font = glanceFont.small();
     const step = lineStep(font);
-    const textWidth = image.width - 2 * PAD;
+    const textWidth = image.width - 2 * pad;
     const snapshot = this.snapshot;
-    let y = PAD;
+    let y = pad;
 
     const title = "T3 Code";
-    image.drawText(font, PAD, y, title, 150);
+    image.drawText(font, pad, y, title, 150);
     const summary = snapshot ? glanceSummary(snapshot) : "";
     if (summary) {
       const text = truncateText(font, summary, textWidth - font.measureText(title) - 12);
-      image.drawText(font, image.width - PAD - font.measureText(text), y, text, snapshot!.needsYou ? 230 : 140);
+      image.drawText(font, image.width - pad - font.measureText(text), y, text, snapshot!.needsYou ? 230 : 140);
     }
     y += step;
 
@@ -66,7 +66,7 @@ export class T3CodeWidget implements GlanceWidget {
         ? "Pair a computer in the T3 Code app"
         : snapshot.status || (!snapshot.rows.length ? "No active threads" : "");
     if (message) {
-      image.drawText(font, PAD, y, truncateText(font, message, textWidth), 120);
+      image.drawText(font, pad, y, truncateText(font, message, textWidth), 120);
       return;
     }
 
@@ -78,11 +78,11 @@ export class T3CodeWidget implements GlanceWidget {
     const nowMs = Date.now();
     const markerWidth = font.measureText("W") + 7;
     for (const row of shown) {
-      paintRow(image, font, row, PAD, y, textWidth, markerWidth, nowMs);
+      paintRow(image, font, row, pad, y, textWidth, markerWidth, nowMs);
       y += step;
     }
     if (hidden > 0) {
-      image.drawText(font, PAD + markerWidth, y, `+${rows.length + snapshot!.more - shown.length} more`, 110);
+      image.drawText(font, pad + markerWidth, y, `+${rows.length + snapshot!.more - shown.length} more`, 110);
     }
   }
 }

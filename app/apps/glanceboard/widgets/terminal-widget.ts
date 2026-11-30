@@ -10,10 +10,8 @@ import {
   type TerminalSessionsSnapshot,
 } from "../../terminal/session-list";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
-const GUTTER_X = PAD;
 /** A row fits while its glyph line clears this margin above the bottom edge. */
 const BOTTOM_MARGIN = 2;
 
@@ -89,18 +87,19 @@ export class TerminalWidget implements GlanceWidget {
     }
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
     const font = glanceFont.small();
     const step = lineStep(font);
-    const textWidth = image.width - 2 * PAD;
+    const textWidth = image.width - 2 * pad;
     const snapshot = this.snapshot;
     const nowMs = Date.now();
-    let y = PAD;
-    image.drawText(font, PAD, y, "Terminal", 150);
+    let y = pad;
+    image.drawText(font, pad, y, "Terminal", 150);
     y += step;
 
     if (!snapshot) {
-      image.drawText(font, PAD, y, "Open the Terminal app to connect", 120);
+      image.drawText(font, pad, y, "Open the Terminal app to connect", 120);
       return;
     }
     const hosts = snapshot.hosts;
@@ -111,7 +110,7 @@ export class TerminalWidget implements GlanceWidget {
         : !hosts.length
           ? snapshot.status
           : "No live sessions";
-      image.drawText(font, PAD, y, truncateText(font, text, textWidth), 120);
+      image.drawText(font, pad, y, truncateText(font, text, textWidth), 120);
       return;
     }
 
@@ -122,7 +121,7 @@ export class TerminalWidget implements GlanceWidget {
     for (const host of hosts) {
       if (multiHost) {
         if (!fits(y)) return;
-        image.drawText(font, PAD, y, truncateText(font, host.name, textWidth), 110);
+        image.drawText(font, pad, y, truncateText(font, host.name, textWidth), 110);
         y += step;
       }
       const rows = host.sessions
@@ -131,9 +130,9 @@ export class TerminalWidget implements GlanceWidget {
       for (const row of rows) {
         if (!fits(y)) return;
         drawSessionRow(image, font, {
-          x: GUTTER_X,
+          x: pad,
           y,
-          width: image.width - GUTTER_X - PAD,
+          width: textWidth,
           label: row.label,
           openGlyph: row.openGlyph,
           active: isSessionRowActive(row, nowMs),

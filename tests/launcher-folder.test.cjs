@@ -105,7 +105,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../graphics/glyph-wire': glyphWire, '../graphics/glyph-wire': glyphWire,
     '../../native/settings-store': store, '../native/settings-store': store,
     '../../ui/shell/shell': shell, './shell/shell': shell,
-    '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480 },
+    '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480, isRayNeoIoConfigured: () => false },
     '../native/frame-timings': { spanCurrent: (_name, fn) => fn() },
     '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },

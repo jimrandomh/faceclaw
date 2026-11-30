@@ -142,6 +142,7 @@ test('unselected sidebar icons retain -2 depth through shell cropping, including
   const shellScene=require('../.test-build/app/graphics/shell-scene.js');
   const {ShellChromeLayer}=load('app/ui/shell/chrome-layer.ts',{
     '../../graphics/shell-scene':shellScene,'../../graphics/image':graphics,'../../graphics/display-list':require('../.test-build/app/graphics/display-list.js'),
+    '../../graphics/screen-size':{isRayNeoIoConfigured:()=>false},
     '../../graphics/ui-fonts':{getDefaultSmallFont:()=>font,getDefaultMediumFont:()=>font},
     '../../graphics/textwrap':{},'./ambient-cards':{},'../../graphics/battery':{},
     '../../native/notification-icons':{},'../../native/notification-types':require('../.test-build/app/native/notification-types.js'),'../../native/phone-battery':{},'../../util/render-freshness':{},

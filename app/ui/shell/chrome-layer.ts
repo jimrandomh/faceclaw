@@ -2,6 +2,7 @@ import { shellCrop } from "../../graphics/shell-scene";
 import type { Plane } from "../../graphics/plane";
 import { DrawOp, type ListCall, type ListClip } from "../../graphics/display-list";
 import { GrayImage, grayToNibble } from "../../graphics/image";
+import { isRayNeoIoConfigured } from "../../graphics/screen-size";
 import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { truncateText } from "../../graphics/textwrap";
 import { activeAmbientCards } from "./ambient-cards";
@@ -56,6 +57,9 @@ import {
   type WindowHeightMode,
 } from "./geometry";
 
+/** Margin between a switcher icon and each side of its slot, which a selection fills (see SwitcherCell). */
+const CELL_MARGIN = 2;
+
 /**
  * Sidebar icon layout (the app switcher on the left or right edge) comes in
  * two variants. Few enough windows for a single column keeps the roomy 36px
@@ -68,8 +72,39 @@ import {
  * fit beside the status bar, in a second row (see planBottomBar).
  */
 type SidebarVariant = { columns: number; columnWidth: number; iconSize: number };
-const ONE_COLUMN: SidebarVariant = { columns: 1, columnWidth: 36, iconSize: 32 };
-const TWO_COLUMN: SidebarVariant = { columns: 2, columnWidth: 32, iconSize: 28 };
+
+/** A sidebar variant of `columns` slots of `iconSize` icons, each with its margins. */
+function sidebarColumns(columns: number, iconSize: number): SidebarVariant {
+  return { columns, columnWidth: iconSize + 2 * CELL_MARGIN, iconSize };
+}
+
+/** The switcher's icons on one kind of glasses: a sidebar's two variants, and a bottom row's or popup's size. */
+type SwitcherIcons = { oneColumn: SidebarVariant; twoColumn: SidebarVariant; rowIconSize: number };
+
+const G2_ICONS: SwitcherIcons = {
+  oneColumn: sidebarColumns(1, 32),
+  twoColumn: sidebarColumns(2, 28),
+  // One tall tab's worth of row, the icon inset by its margins all round.
+  rowIconSize: SWITCHER_ROW_HEIGHT - 2 * CELL_MARGIN,
+};
+
+/**
+ * A RayNeo iO's icons are three quarters the size, as its default font is
+ * (graphics/ui-fonts.ts defaultUiFontSize). Two columns of their slots fit
+ * the sidebar as they are, so its second variant has no need of smaller
+ * ones. The strips themselves keep their size (geometry.ts SIDEBAR_WIDTH,
+ * SWITCHER_ROW_HEIGHT), so a bottom row's icons sit centred in its height.
+ */
+const RAYNEO_IO_ICON_SIZE = 24;
+const RAYNEO_IO_ICONS: SwitcherIcons = {
+  oneColumn: sidebarColumns(1, RAYNEO_IO_ICON_SIZE),
+  twoColumn: sidebarColumns(2, RAYNEO_IO_ICON_SIZE),
+  rowIconSize: RAYNEO_IO_ICON_SIZE,
+};
+
+function switcherIcons(): SwitcherIcons {
+  return isRayNeoIoConfigured() ? RAYNEO_IO_ICONS : G2_ICONS;
+}
 
 const ICON_SPACING = 8;
 /** Icon list top/bottom margins within the sidebar band, below the top bar (and a bottom row's end margins). */
@@ -79,9 +114,15 @@ function listHeight(appId?: string): number {
   return minWindowHeight(appId) - TOP_BAR_HEIGHT - 2 * LIST_MARGIN;
 }
 
-/** Bottom-row icons: one tall tab's worth of row, the icon inset 2px all round. */
-const ROW_ICON_SIZE = SWITCHER_ROW_HEIGHT - 4;
-const ROW_STEP = ROW_ICON_SIZE + ICON_SPACING;
+/** Size of a bottom row's icons (and a popup's). */
+function rowIconSize(): number {
+  return switcherIcons().rowIconSize;
+}
+
+/** Distance from one bottom-row icon to the next. */
+function rowStep(): number {
+  return rowIconSize() + ICON_SPACING;
+}
 
 // The status bar in the switcher row (geometry.ts statusInSwitcherRow) keeps
 // the top bar's layout, so every element sits as it does there: its 28 rows
@@ -110,9 +151,16 @@ const NOTIFICATIONS_GAP = 8;
 // foreground window's content, holding a row of window icons above the
 // selected window's title. Each icon sits in a square cell, which the
 // selection fills white (the popup only shows while it has focus).
-const POPUP_ICON_SIZE = ROW_ICON_SIZE;
-const POPUP_CELL = POPUP_ICON_SIZE + 12;
-const POPUP_STEP = POPUP_CELL + 4;
+const POPUP_CELL_MARGIN = 6;
+const POPUP_CELL_GAP = 4;
+/** Side of a popup icon's cell: a bottom row's icon with its margin all round. */
+function popupCell(): number {
+  return rowIconSize() + 2 * POPUP_CELL_MARGIN;
+}
+/** Distance from one popup cell to the next. */
+function popupStep(): number {
+  return popupCell() + POPUP_CELL_GAP;
+}
 const POPUP_PADDING = 12;
 // Room at each end of the icons for a scroll chevron, once they scroll.
 const POPUP_CHEVRON_ROOM = 12;
@@ -136,7 +184,8 @@ function rowsPerColumn(variant: SidebarVariant): number {
 }
 
 function sidebarVariant(windowCount: number): SidebarVariant {
-  return windowCount > rowsPerColumn(ONE_COLUMN) ? TWO_COLUMN : ONE_COLUMN;
+  const { oneColumn, twoColumn } = switcherIcons();
+  return windowCount > rowsPerColumn(oneColumn) ? twoColumn : oneColumn;
 }
 
 /**
@@ -202,15 +251,17 @@ function switcherLayout(windowCount: number, heightMode: WindowHeightMode, appId
       : windowBorder() !== "all" ? row.x
       : row.x + LIST_MARGIN - 2;
     const divided = switcherRowDivider(appId);
+    const iconSize = rowIconSize();
+    const step = rowStep();
     return {
       position,
-      iconSize: ROW_ICON_SIZE,
+      iconSize,
       visibleCount: columns * windowRows,
       cell: (slot) => {
         const line = (slot / columns) | 0;
         return {
-          x: first + (slot % columns) * ROW_STEP, y: row.y + line * SWITCHER_ROW_HEIGHT,
-          width: ROW_ICON_SIZE + 4, height: SWITCHER_ROW_HEIGHT, atSeparator: divided && line === 0,
+          x: first + (slot % columns) * step, y: row.y + line * SWITCHER_ROW_HEIGHT,
+          width: iconSize + 2 * CELL_MARGIN, height: SWITCHER_ROW_HEIGHT, atSeparator: divided && line === 0,
         };
       },
     };
@@ -228,9 +279,9 @@ function switcherLayout(windowCount: number, heightMode: WindowHeightMode, appId
       const column = (slot / rows) | 0;
       return {
         x: columnLeft(variant, column, position),
-        y: listTop + (slot % rows) * (variant.iconSize + ICON_SPACING) - 2,
+        y: listTop + (slot % rows) * (variant.iconSize + ICON_SPACING) - CELL_MARGIN,
         width: variant.columnWidth,
-        height: variant.iconSize + 4,
+        height: variant.iconSize + 2 * CELL_MARGIN,
         atSeparator: column === 0,
       };
     },
@@ -313,12 +364,12 @@ export function planBottomBar<T extends RowStatusSize>(width: number, windowCoun
 
 /** Width `columns` window slots take in the bottom switcher, with its end margins. */
 function rowWindowsWidth(columns: number): number {
-  return columns > 0 ? 2 * LIST_MARGIN + columns * ROW_STEP - ICON_SPACING : 0;
+  return columns > 0 ? 2 * LIST_MARGIN + columns * rowStep() - ICON_SPACING : 0;
 }
 
 /** How many window slots fit across `width` of the bottom switcher. */
 function rowWindowColumns(width: number): number {
-  return Math.max(0, ((width - 2 * LIST_MARGIN + ICON_SPACING) / ROW_STEP) | 0);
+  return Math.max(0, ((width - 2 * LIST_MARGIN + ICON_SPACING) / rowStep()) | 0);
 }
 
 /** Space between two neighbouring status items, as the top bar spaces them. */
@@ -368,12 +419,13 @@ function splitStatusRows<T extends RowStatusSize>(items: T[]): T[][] {
 function popupLayout(windowCount: number, state: ShellChromeState): SwitcherLayout & { box: Rect; titleTop: number } {
   const area = switcherRect(state.foregroundHeightMode, state.foregroundAppId);
   const room = area.width - 2 * (POPUP_MARGIN + POPUP_PADDING);
-  const fits = (width: number) => Math.max(1, ((width + POPUP_STEP - POPUP_CELL) / POPUP_STEP) | 0);
+  const cellSize = popupCell(), step = popupStep();
+  const fits = (width: number) => Math.max(1, ((width + POPUP_CELL_GAP) / step) | 0);
   const scrolls = windowCount > fits(room);
   const visibleCount = scrolls ? fits(room - 2 * POPUP_CHEVRON_ROOM) : Math.max(1, windowCount);
-  const iconsWidth = visibleCount * POPUP_STEP - (POPUP_STEP - POPUP_CELL);
+  const iconsWidth = visibleCount * step - POPUP_CELL_GAP;
   const width = 2 * POPUP_PADDING + Math.max(iconsWidth + (scrolls ? 2 * POPUP_CHEVRON_ROOM : 0), POPUP_MIN_WIDTH - 2 * POPUP_PADDING);
-  const height = 2 * POPUP_PADDING + POPUP_CELL + POPUP_TITLE_GAP + getDefaultMediumFont().lineHeight;
+  const height = 2 * POPUP_PADDING + cellSize + POPUP_TITLE_GAP + getDefaultMediumFont().lineHeight;
   const box = {
     x: area.x + ((area.width - width) >> 1),
     y: area.y + Math.max(0, (area.height - height) >> 1),
@@ -383,11 +435,11 @@ function popupLayout(windowCount: number, state: ShellChromeState): SwitcherLayo
   const iconsLeft = box.x + ((width - iconsWidth) >> 1), cellTop = box.y + POPUP_PADDING;
   return {
     position: "popup",
-    iconSize: POPUP_ICON_SIZE,
+    iconSize: rowIconSize(),
     visibleCount,
-    cell: (slot) => ({ x: iconsLeft + slot * POPUP_STEP, y: cellTop, width: POPUP_CELL, height: POPUP_CELL, atSeparator: false }),
+    cell: (slot) => ({ x: iconsLeft + slot * step, y: cellTop, width: cellSize, height: cellSize, atSeparator: false }),
     box,
-    titleTop: cellTop + POPUP_CELL + POPUP_TITLE_GAP,
+    titleTop: cellTop + cellSize + POPUP_TITLE_GAP,
   };
 }
 
@@ -967,24 +1019,24 @@ export class ShellChromeLayer implements Layer {
     const count = state.windows.length;
     const layout = popupLayout(count, state);
     this.scrollRow = scrollToKeepSelectionVisible(this.scrollRow, state.selectedIndex, layout.visibleCount, count);
-    const { box } = layout;
+    const { box, iconSize } = layout;
     image.fillRect(box.x, box.y, box.width, box.height, SHELL_OPAQUE_BLACK);
     image.drawRect(box.x, box.y, box.width, box.height, POPUP_BORDER_VALUE);
     const lastVisible = Math.min(count, this.scrollRow + layout.visibleCount);
     for (let index = this.scrollRow; index < lastVisible; index++) {
       const window = state.windows[index]!;
       const cell = layout.cell(index - this.scrollRow);
-      const x = cell.x + ((cell.width - POPUP_ICON_SIZE) >> 1);
-      const y = cell.y + ((cell.height - POPUP_ICON_SIZE) >> 1);
+      const x = cell.x + ((cell.width - iconSize) >> 1);
+      const y = cell.y + ((cell.height - iconSize) >> 1);
       const selected = index === state.selectedIndex;
       if (selected) image.fillRoundedRect(cell.x, cell.y, cell.width, cell.height, 255, TAB_RADIUS);
       // As in the sidebar: unselected icons are resources of their own, so
       // moving the selection resends only the box.
-      const icon = selected ? image : new GrayImage(POPUP_ICON_SIZE, POPUP_ICON_SIZE + 1);
+      const icon = selected ? image : new GrayImage(iconSize, iconSize + 1);
       const iconX = selected ? x : 0, iconY = selected ? y : 1;
-      window.drawIcon(icon, iconX, iconY, POPUP_ICON_SIZE, selected);
+      window.drawIcon(icon, iconX, iconY, iconSize, selected);
       if (window.attention) {
-        icon.drawImage(attentionDot(selected ? SHELL_OPAQUE_BLACK : 255), iconX + POPUP_ICON_SIZE - 7, iconY - 1);
+        icon.drawImage(attentionDot(selected ? SHELL_OPAQUE_BLACK : 255), iconX + iconSize - 7, iconY - 1);
       }
       if (!selected) image.drawDepthImage(icon, x, y - 1, -2);
     }

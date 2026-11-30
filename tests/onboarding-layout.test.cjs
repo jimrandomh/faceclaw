@@ -175,7 +175,7 @@ test('the text size page offers 12 to 18px, starts on the recommended 16px, and 
   assert.equal(menu.selectedItem, 15);
 });
 
-test('on a RayNeo iO the text size page recommends and starts on 14px, its default', () => {
+test('on a RayNeo iO the text size page recommends and starts on 12px, its default, the smallest offered', () => {
   const menu = { selected: null, items: [], setItems(items, index) { this.items = items; this.selected = index; },
     get selectedItem() { return this.items[this.selected] ?? null; }, paint(image, box) { this.box = box; } };
   let menuOptions;
@@ -183,8 +183,8 @@ test('on a RayNeo iO the text size page recommends and starts on 14px, its defau
     './onboarding-fonts': { onboardingFont: font },
     '../../graphics/installed-fonts': { installedFontPath: (file) => `/fonts/${file}` },
     '../../graphics/ttf-font': { TtfFont: { load: () => font('detail') } },
-    '../../graphics/ui-fonts': { defaultUiFontSize: () => 14, fontSelectionLabel: () => 'Terminus', getDefaultSmallFont: () => font('detail'),
-      getUiFontSelection: () => ({ kind: 'ttf', file: 'Roboto-Light.ttf', size: 14 }), setUiFontSelection: () => assert.fail('nothing to save'),
+    '../../graphics/ui-fonts': { defaultUiFontSize: () => 12, fontSelectionLabel: () => 'Terminus', getDefaultSmallFont: () => font('detail'),
+      getUiFontSelection: () => ({ kind: 'ttf', file: 'Roboto-Light.ttf', size: 12 }), setUiFontSelection: () => assert.fail('nothing to save'),
       uiFontSizeAllowed: () => true },
     '../../ui/font-picker': { FONT_SIZE_CHOICES: [8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 24] },
     '../../ui/menu-core': { Menu: class { constructor(options) { menuOptions = options; return menu; } } },
@@ -193,13 +193,14 @@ test('on a RayNeo iO the text size page recommends and starts on 14px, its defau
   const { TextSizePage } = load('app/apps/onboarding/text-size-page.ts');
   const page = new TextSizePage();
   page.enter();
-  assert.equal(menu.selectedItem, 14);
+  assert.equal(menu.selectedItem, 12);
+  assert.equal(menu.items[0], 12);
   const notes = menu.items.filter((size) => {
     const row = recorder(200, 32);
     menuOptions.draw({ image: row, item: size, x: 0, y: 0, width: 200, height: 32, selected: false });
     return row.calls.some((call) => call.text === 'Recommended');
   });
-  assert.deepEqual(notes, [14]);
+  assert.deepEqual(notes, [12]);
   // Taking the default leaves the size unset, so it keeps following the glasses.
   page.handleInput({ type: 'click' }, { next: () => {} });
 });

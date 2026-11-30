@@ -21,7 +21,9 @@ function harness() {
   const values = new Map();
   const listeners = new Set();
   const live = new Set();
-  const glasses = { haveCompass: true };
+  const glasses = { haveCompass: true, rayNeoIo: false };
+  // What each painted widget was told about its card, by widget id.
+  const painted = new Map();
   class Setting {
     constructor(options) { Object.assign(this, options); }
     get() {
@@ -38,10 +40,12 @@ function harness() {
   const widgets = {
     glanceWidgetSpans: (choice) => choice === 'calendar' || choice === 'terminal',
     findGlanceWidget: (choice) => ({ create: () => ({
-      start() { live.add(choice); }, stop() { live.delete(choice); }, paint() {},
+      start() { live.add(choice); }, stop() { live.delete(choice); },
+      paint(image, card) { painted.set(choice, { width: image.width, height: image.height, ...card }); },
     }) }),
   };
   const settings = load('app/apps/glanceboard/glanceboard-settings.ts', {
+    '../../graphics/screen-size': { isRayNeoIoConfigured: () => glasses.rayNeoIo },
     '../../ui/dashboard-settings': config, './layout': layout, './widgets': widgets,
   });
   class GrayImage {
@@ -56,7 +60,7 @@ function harness() {
     './divider-list': require('../.test-build/app/apps/glanceboard/divider-list.js'),
     './glanceboard-settings': settings, './layout': layout, './widgets': widgets,
   });
-  return { settings, GlanceBoard, values, listeners, live, glasses, notify: () => [...listeners].forEach((listener) => listener()) };
+  return { settings, GlanceBoard, values, listeners, live, glasses, painted, notify: () => [...listeners].forEach((listener) => listener()) };
 }
 
 test('layout defaults to 2x2; expanding preserves stored slots and remembers the extra row', () => {
@@ -141,5 +145,49 @@ test('a live board drops the compass widget when the paired glasses have no comp
   h.glasses.haveCompass = false;
   h.notify();
   assert.ok(!h.live.has('compass'));
+  board.stop();
+});
+
+test('a RayNeo iO has its own quadrants whatever the Layout setting says, over the same slot choices', () => {
+  const h = harness();
+  const s = h.settings;
+  h.values.set('glanceboard.quadrants.slot.0', 'nightscout');
+  s.glanceLayoutSetting.set('2x3');
+  s.glanceSlotSettings()[5].set('health');
+  assert.equal(s.glanceLayoutSelectable(), true);
+
+  h.glasses.rayNeoIo = true;
+  assert.equal(s.glanceLayoutSelectable(), false);
+  assert.equal(s.glanceLayout(), layout.RAYNEO_IO_QUADRANT_LAYOUT);
+  assert.deepEqual(Array.from(s.glanceSlotSettings(), (slot) => slot.get()), ['nightscout', 'calendar', 'music', 'calendar']);
+  // A choice made on the iO is the G2 board's too, and the hidden third row is remembered.
+  s.glanceSlotSettings()[2].set('terminal');
+  assert.equal(h.values.get('glanceboard.quadrants.slot.2'), 'terminal');
+  h.glasses.rayNeoIo = false;
+  assert.deepEqual(Array.from(s.glanceSlotSettings(), (slot) => slot.get()),
+    ['nightscout', 'calendar', 'terminal', 'calendar', 'none', 'health']);
+});
+
+test('a board hands each widget its region\'s size and its layout\'s padding, and follows the glasses', () => {
+  const h = harness();
+  let renders = 0;
+  const board = new h.GlanceBoard(() => renders++);
+  board.start();
+  const g2 = board.paint();
+  assert.deepEqual([g2.width, g2.height], [576, 288]);
+  assert.deepEqual(h.painted.get('system-card'), { width: 288, height: 144, padding: 8 });
+  // Calendar fills both right slots: one double-height card.
+  assert.deepEqual(h.painted.get('calendar'), { width: 288, height: 288, padding: 8 });
+
+  // Pairing a RayNeo iO: the board is its screen's quarters, less the lines between them.
+  h.glasses.rayNeoIo = true;
+  const before = renders;
+  h.notify();
+  assert.equal(renders, before + 1);
+  const io = board.paint();
+  assert.deepEqual([io.width, io.height], [539, 219]);
+  assert.deepEqual(h.painted.get('system-card'), { width: 269, height: 109, padding: 4 });
+  assert.deepEqual(h.painted.get('music'), { width: 269, height: 109, padding: 4 });
+  assert.deepEqual(h.painted.get('calendar'), { width: 269, height: 219, padding: 4 });
   board.stop();
 });

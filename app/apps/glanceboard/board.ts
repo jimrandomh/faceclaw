@@ -84,6 +84,8 @@ export class GlanceBoard {
       const kept = previous.get(key);
       if (kept) {
         previous.delete(key);
+        // Its slots may be elsewhere, or another size, in a new layout.
+        kept.region = region;
         next.push(kept);
         continue;
       }
@@ -108,7 +110,7 @@ export class GlanceBoard {
       const { rect } = live.region;
       const canvas = new GrayImage(rect.width, rect.height, 0);
       try {
-        live.widget.paint(canvas);
+        live.widget.paint(canvas, { padding: this.layout.padding });
       } catch (error) {
         console.warn(`glanceboard widget ${live.region.choice} paint failed`, error);
       }

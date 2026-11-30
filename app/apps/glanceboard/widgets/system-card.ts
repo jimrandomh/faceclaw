@@ -38,9 +38,8 @@ import { lineStep } from "../../../ui/metrics";
 import { drawWeatherReading, measureWeatherReading, weatherReading } from "../../weather/weather-icons";
 import { weatherShowOnSystemCardSetting } from "../../weather/weather-settings";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
 const NOTIFICATION_ICON_GAP = 4;
 const BATTERY_ITEM_GAP = 12;
 const BATTERY_LABEL_VALUE = 150;
@@ -222,12 +221,13 @@ export class SystemCardWidget implements GlanceWidget {
     }, untilNextMinute);
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
     const large = glanceFont.large();
     const medium = glanceFont.medium();
     const small = glanceFont.small();
     const now = new Date();
     const { width, height } = image;
+    const pad = card.padding;
 
     // Unflipped, the time and date run down the left from the top, the
     // batteries and then the weather stack down the right edge, and the
@@ -248,10 +248,10 @@ export class SystemCardWidget implements GlanceWidget {
     // Last, so it comes and goes without moving the others.
     if (voiceControlBridge.recording) sideBlocks.push(RECORDING_BLOCK);
     const side: Rect[] = [];
-    let sideOffset = PAD;
+    let sideOffset = pad;
     for (const block of sideBlocks) {
       const rect = {
-        x: placeX(width - PAD - block.width, block.width),
+        x: placeX(width - pad - block.width, block.width),
         y: placeY(sideOffset, block.height),
         width: block.width,
         height: block.height,
@@ -263,8 +263,8 @@ export class SystemCardWidget implements GlanceWidget {
     // Text in the main column stops short of whichever side blocks share its
     // rows, and hugs the card's outer edge.
     const span = (top: number, bottom: number): Span => {
-      let left = PAD;
-      let right = width - PAD;
+      let left = pad;
+      let right = width - pad;
       for (const rect of side) {
         if (rect.y >= bottom || rect.y + rect.height <= top) continue;
         if (flipX) left = Math.max(left, rect.x + rect.width + BATTERY_ITEM_GAP);
@@ -283,12 +283,12 @@ export class SystemCardWidget implements GlanceWidget {
     // The time drops to the medium font when the large one would run into a side block.
     let timeFont = large;
     if (showTime) {
-      const top = placeY(PAD, clockHeight(large));
+      const top = placeY(pad, clockHeight(large));
       const { left, right } = span(top, top + large.lineHeight);
       if (large.measureText(timeText) > right - left) timeFont = medium;
     }
     const clockSize = clockHeight(timeFont);
-    let y = placeY(PAD, clockSize);
+    let y = placeY(pad, clockSize);
     if (showTime) {
       image.drawText(timeFont, lineX(span(y, y + timeFont.lineHeight), timeFont.measureText(timeText)), y, timeText, 230);
       y += timeFont.lineHeight + CLOCK_LINE_GAP;
@@ -298,8 +298,8 @@ export class SystemCardWidget implements GlanceWidget {
     }
 
     const showNotifications = systemCardShowNotificationsSetting.get();
-    const bandTop = clockSize > 0 ? PAD + clockSize + TIMERS_GAP : PAD;
-    const bandBottom = height - PAD - (showNotifications ? NOTIFICATION_ICON_SIZE + TIMERS_GAP : 0);
+    const bandTop = clockSize > 0 ? pad + clockSize + TIMERS_GAP : pad;
+    const bandBottom = height - pad - (showNotifications ? NOTIFICATION_ICON_SIZE + TIMERS_GAP : 0);
     drawTimers(image, small, {
       top: placeY(bandTop, bandBottom - bandTop),
       height: bandBottom - bandTop,
@@ -309,13 +309,13 @@ export class SystemCardWidget implements GlanceWidget {
     }, now.getTime());
 
     // Notification icons, as many as fit, the first nearest the main column's edge.
-    const maxIcons = Math.max(0, ((width - 2 * PAD + NOTIFICATION_ICON_GAP) / (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP)) | 0);
+    const maxIcons = Math.max(0, ((width - 2 * pad + NOTIFICATION_ICON_GAP) / (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP)) | 0);
     if (showNotifications && maxIcons > 0) {
       const { icons, stale } = readActiveNotificationIcons(maxIcons, renderPassAllowsStaleData());
       if (stale) noteStaleDataUsed();
-      const iconY = placeY(height - PAD - NOTIFICATION_ICON_SIZE, NOTIFICATION_ICON_SIZE);
+      const iconY = placeY(height - pad - NOTIFICATION_ICON_SIZE, NOTIFICATION_ICON_SIZE);
       for (let index = 0; index < icons.length; index++) {
-        image.drawImage(icons[index]!, placeX(PAD + index * (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP), NOTIFICATION_ICON_SIZE), iconY);
+        image.drawImage(icons[index]!, placeX(pad + index * (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP), NOTIFICATION_ICON_SIZE), iconY);
       }
     }
   }

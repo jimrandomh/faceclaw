@@ -73,12 +73,17 @@ export function parseFontSelection(raw: string): UiFontSelection | null {
   return null;
 }
 
+/** The default UI font's size, and the RayNeo iO's, whose 540x220 screen fits fewer rows. */
+const DEFAULT_UI_FONT_SIZE = 16;
+const RAYNEO_IO_DEFAULT_UI_FONT_SIZE = 12;
+
 /**
- * The default UI font's size, which onboarding recommends: 16, or 14 on the
- * RayNeo iO, whose 540x220 screen fits fewer rows.
+ * The default UI font's size on the paired glasses, which onboarding
+ * recommends. App icons shrink in the same proportion on a RayNeo iO
+ * (ui/icon-grid.ts, ui/shell/chrome-layer.ts).
  */
 export function defaultUiFontSize(): number {
-  return isRayNeoIoConfigured() ? 14 : 16;
+  return isRayNeoIoConfigured() ? RAYNEO_IO_DEFAULT_UI_FONT_SIZE : DEFAULT_UI_FONT_SIZE;
 }
 
 /** Default UI font when the user has never picked one: Roboto Light at the default size. */

@@ -6,9 +6,8 @@ import { lineStep } from "../../../ui/metrics";
 import { dayHeaderLabel, eventTimeLabel, formatEventTime } from "../../calendar/calendar";
 import { endTimeLabel, listingDayMs, spanLabel, spansDays } from "../../calendar/event-days";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
 /** A row fits while its glyph line clears this margin above the bottom edge. */
 const BOTTOM_MARGIN = 2;
 const MINUTE_MS = 60_000;
@@ -38,16 +37,17 @@ export class CalendarWidget implements GlanceWidget {
     this.unsubscribe = null;
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
     const small = glanceFont.small();
     const medium = glanceFont.medium();
     const step = lineStep(small);
-    const textWidth = image.width - 2 * PAD;
+    const textWidth = image.width - 2 * pad;
 
     if (!hasCalendarPermission()) {
-      image.drawText(small, PAD, PAD, "Calendar", 150);
-      image.drawText(small, PAD, PAD + step + 4, "Calendar permission needed", 140);
-      image.drawText(small, PAD, PAD + 2 * step + 4, "Open the Calendar app to grant it", 100);
+      image.drawText(small, pad, pad, "Calendar", 150);
+      image.drawText(small, pad, pad + step + 4, "Calendar permission needed", 140);
+      image.drawText(small, pad, pad + 2 * step + 4, "Open the Calendar app to grant it", 100);
       return;
     }
     const nowMs = Date.now();
@@ -55,20 +55,20 @@ export class CalendarWidget implements GlanceWidget {
     // so the list can include an event that began earlier and is still on.
     const events = readUpcomingEvents().filter((event) => event.endMs > nowMs);
     if (!events.length) {
-      image.drawText(small, PAD, PAD, "Calendar", 150);
+      image.drawText(small, pad, pad, "Calendar", 150);
       const state = getCalendarReadState();
-      image.drawText(small, PAD, PAD + step + 4, state === "loading" ? "Loading calendar..."
+      image.drawText(small, pad, pad + step + 4, state === "loading" ? "Loading calendar..."
         : state === "error" ? "Calendar unavailable" : "No upcoming events", 140);
       return;
     }
 
     // Headline: the current or next event, with its day when it is not today.
     const next = events[0]!;
-    let y = PAD;
+    let y = pad;
     const headline = truncateText(medium, next.title || "(untitled)", textWidth);
-    image.drawText(medium, PAD, y, headline, 230);
+    image.drawText(medium, pad, y, headline, 230);
     y += medium.lineHeight + 2;
-    image.drawText(small, PAD, y, truncateText(small, headlineDetail(next, nowMs), textWidth), 170);
+    image.drawText(small, pad, y, truncateText(small, headlineDetail(next, nowMs), textWidth), 170);
     y += step + 6;
 
     // The rest, grouped by day. A day header only where the day changes from
@@ -84,11 +84,11 @@ export class CalendarWidget implements GlanceWidget {
       // its line height to fit above the bottom margin.
       if (y + (needsHeader ? step : 0) + small.lineHeight > image.height - BOTTOM_MARGIN) break;
       if (needsHeader) {
-        image.drawText(small, PAD, y, truncateText(small, dayHeaderLabel(listedMs), textWidth), 120);
+        image.drawText(small, pad, y, truncateText(small, dayHeaderLabel(listedMs), textWidth), 120);
         y += step;
         previousDayKey = dayKey;
       }
-      drawEventLine(image, small, PAD, y, textWidth, event, nowMs, 190);
+      drawEventLine(image, small, pad, y, textWidth, event, nowMs, 190);
       y += step;
     }
   }
