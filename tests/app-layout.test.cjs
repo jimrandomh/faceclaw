@@ -18,10 +18,13 @@ function geometry(screen = { width: 640, height: 480 }) {
     statusBarVisibilitySetting: 'always', windowBorderSetting: 'all',
   }).map(([name, value]) => [name, { value, get() { return this.value; } }]));
   const context = { exports: {}, require: (name) => {
-    if (name === '../../graphics/screen-size') return { screenWidth: () => screen.width, screenHeight: () => screen.height };
+    if (name === '../../graphics/screen-size') {
+      return { screenWidth: () => screen.width, screenHeight: () => screen.height, isRayNeoIoConfigured: () => screen.width === 540 };
+    }
     if (name === '../viewport') return require('../.test-build/app/ui/viewport.js');
     assert.equal(name, '../dashboard-settings');
-    return settings;
+    // The settings geometry reads, and the band's height, which it takes from there.
+    return { ...settings, BAND_WINDOW_HEIGHT: 288 };
   } };
   vm.runInNewContext(js(read('app/ui/shell/geometry.ts')), context);
   const rect = (mode, appId) => ({ ...context.exports.appViewportRect(mode, appId) });
@@ -225,7 +228,7 @@ test('a popup app switcher centres 576-wide windows, whose edges the status bar 
 test('a bottom app switcher centres 576-wide windows and hangs one tall tab under them', () => {
   const g = geometry();
   g.settings.appSwitcherPositionSetting.value = 'bottom';
-  assert.equal(g.SWITCHER_ROW_HEIGHT, 36);
+  assert.equal(g.switcherSingleRowHeight(), 36);
   assert.deepEqual(g.rect('max', 'terminal'), { x: 32, y: 28, width: 576, height: 416 });
   assert.deepEqual({ ...g.switcherRect('max', 'terminal') }, { x: 32, y: 444, width: 576, height: 36 });
   // Band and row share the slack: no gap under a band shorter than the screen.
@@ -293,13 +296,13 @@ test('on a RayNeo iO\'s 540x220 screen windows take every row under the bar, bes
   }
   assert.equal(g.isOnSwitcherEdge(500, 10, 'min'), true);
   assert.equal(g.screenCenterInViewportX(), 270);
-  // A bottom row: the window centred above it, its sides room for the deepest shift.
+  // A bottom row, 28 rows here: the window centred above it, its sides room for the deepest shift.
   g.settings.appSwitcherPositionSetting.value = 'bottom';
   g.settings.displayLayoutSetting.value = 'band-middle';
-  assert.deepEqual(g.rect('min'), { x: 32, y: 28, width: 476, height: 156 });
-  assert.deepEqual({ ...g.switcherRect('min') }, { x: 32, y: 184, width: 476, height: 36 });
+  assert.deepEqual(g.rect('min'), { x: 32, y: 28, width: 476, height: 164 });
+  assert.deepEqual({ ...g.switcherRect('min') }, { x: 32, y: 192, width: 476, height: 28 });
   g.settings.displayLayoutSetting.value = 'fullscreen';
-  assert.deepEqual(g.rect('min'), { x: 0, y: 28, width: 540, height: 156 });
+  assert.deepEqual(g.rect('min'), { x: 0, y: 28, width: 540, height: 164 });
   // The phone mirror shows the whole screen, at its 27:11.
   g.settings.displayLayoutSetting.value = 'band-middle';
   for (const position of ['left', 'bottom', 'popup']) {
@@ -384,8 +387,90 @@ test('on a RayNeo iO the switcher\'s icons are three quarters of a G2\'s, wherev
   // A bottom row's slots are an icon and its spacing apart, so the iO's 476px row holds as many as a G2's 576px.
   assert.equal(painted(G2, 'bottom', 1).planBottomBar(576, 20, []).windowColumns, 14);
   assert.equal(painted(IO, 'bottom', 1).planBottomBar(476, 20, []).windowColumns, 14);
-  // The row keeps its height either way.
-  assert.equal(painted(IO, 'bottom', 1).planBottomBar(476, 3, []).height, 36);
+  // And the row is one of those icons and its margins tall.
+  assert.equal(painted(G2, 'bottom', 1).planBottomBar(576, 3, []).height, 36);
+  assert.equal(painted(IO, 'bottom', 1).planBottomBar(476, 3, []).height, 28);
+});
+
+test('on a RayNeo iO a bottom switcher row is 28 rows, and holds the status bar and its 19px notification icons', () => {
+  const g = geometry({ width: 540, height: 220 });
+  g.settings.appSwitcherPositionSetting.value = 'bottom';
+  g.settings.statusBarPositionSetting.value = 'bottom';
+  assert.equal(g.switcherSingleRowHeight(), 28);
+  assert.equal(geometry().switcherSingleRowHeight(), 36, 'a G2 row is unchanged');
+  // Before anything has laid the row out, it is one row of this screen's.
+  assert.equal(g.switcherRowHeight(), 28);
+  const tray = new graphics.GrayImage(30, 24, 180);
+  const { chrome, heightChanges } = chromeLayer(g, { notifications: 2, windows: 3, phoneBattery: 80, trayIcons: [{ ownerId: 'w', icon: tray }] });
+  const parts = chrome.paintParts();
+  const [row, status] = parts;
+  // One row holds it all, so nothing moves the windows: they have the 191 rows over it, under the frame's top.
+  assert.equal(heightChanges(), 0);
+  assert.equal(g.switcherRowHeight(), 28);
+  assert.deepEqual(g.rect('min'), { x: 32, y: 1, width: 476, height: 191 });
+  assert.deepEqual({ ...g.switcherRect('min') }, { x: 32, y: 192, width: 476, height: 28 });
+  // Right to left from the row's end (x=508), as on a G2: the clock (56px), the battery block
+  // (46px) 16px before it, the 30px widget 10px before that, then two 19px notification icons
+  // 4px apart, 8px clear of the widget. The top bar's 28-row layout starts right under the
+  // row's separator line (y=192), which leaves it the 27 rows it uses.
+  const top = 192 + 1;
+  const clockX = 508 - 56, batteryLeft = clockX - 16 - 46, trayLeft = batteryLeft - 40, iconsLeft = trayLeft - 8 - 2 * (IO_ICON + 4) + 4;
+  assert.deepEqual([status.x, status.y, status.image.width, status.image.height], [iconsLeft - 2, top, 508 - iconsLeft + 2, 27]);
+  const at = (p, x, y) => p.image.withDrawsBaked().pixels[(y - p.y) * p.image.width + x - p.x];
+  // Each item centred in the layout's rows: a notification icon in rows 4..22, the 24px widget in 2..25.
+  const iconTop = top + ((28 - IO_ICON) >> 1);
+  assert.deepEqual([at(status, iconsLeft, iconTop - 1), at(status, iconsLeft, iconTop), at(status, iconsLeft + IO_ICON - 1, iconTop + IO_ICON - 1),
+    at(status, iconsLeft, iconTop + IO_ICON)], [1, 200, 200, 1]);
+  assert.deepEqual([at(status, iconsLeft + IO_ICON, iconTop + 5), at(status, iconsLeft + IO_ICON + 4, iconTop + 5)], [1, 200], 'the second icon, 4px on');
+  assert.deepEqual([at(status, trayLeft, top + 1), at(status, trayLeft, top + 2), at(status, trayLeft, top + 25), at(status, trayLeft, top + 26)], [1, 180, 180, 1]);
+  assert.deepEqual([at(status, clockX, top + 8 + 2), at(status, batteryLeft, top + 8 + 2)], [210, 150]);
+  // The windows' 24px icons, 2px in from their cells' sides and the row's edges.
+  assert.deepEqual([at(row, 31 + 2, 192 + 2), at(row, 31 + 2 + 23, 192 + 2 + 23)], [120, 120]);
+  assert.notEqual(at(row, 31 + 2 + 24, 192 + 2 + 12), 120, 'the icon is 24px wide');
+  assert.deepEqual([chrome.windowIndexAt(40, 205, 3), chrome.windowIndexAt(31 + 32 + 10, 205, 3)], [0, 1]);
+  for (const part of parts) {
+    assert.ok(part.x >= 0 && part.y >= 0 && part.x + part.image.width <= 540 && part.y + part.image.height <= 220, `part ${part.shellKey}`);
+  }
+  shellScene.encodeShellScene(parts, g.uiDepth());
+
+  // More notifications than a row holds beside the windows: the status bar takes a second
+  // row of its own, a top bar's height under the first.
+  const crowded = chromeLayer(g, { notifications: 14, windows: 3, phoneBattery: 80 });
+  const crowdedParts = crowded.chrome.paintParts();
+  assert.equal(g.switcherRowHeight(), 28 + 28);
+  assert.equal(crowded.heightChanges(), 1);
+  assert.deepEqual(g.rect('min'), { x: 32, y: 1, width: 476, height: 163 });
+  for (const part of crowdedParts) {
+    assert.ok(part.y >= 0 && part.y + part.image.height <= 220, `crowded part ${part.shellKey}`);
+  }
+});
+
+test('on a RayNeo iO the top bar centres 19px notification icons, and a selected status item\'s box fits the item', () => {
+  const g = geometry({ width: 540, height: 220 });
+  g.settings.appSwitcherPositionSetting.value = 'left';
+  const tray = new graphics.GrayImage(30, 24, 180);
+  const { chrome, state } = chromeLayer(g, { notifications: 2, trayIcons: [{ ownerId: 'w', icon: tray }] });
+  const at = (p, x, y) => p.image.withDrawsBaked().pixels[(y - p.y) * p.image.width + x - p.x];
+  const topBar = () => chrome.paintParts().find((part) => part.y === 0 && part.image.width > 64);
+  // After the clock (10px in from the strip, 56px, 16px clear): icons in rows 4..22 of the bar's 28, 23px apart.
+  const iconsLeft = 64 + 10 + 56 + 16;
+  let bar = topBar();
+  assert.deepEqual([at(bar, iconsLeft, 3), at(bar, iconsLeft, 4), at(bar, iconsLeft + 18, 22), at(bar, iconsLeft, 23)], [1, 200, 200, 1]);
+  assert.deepEqual([at(bar, iconsLeft + 19, 10), at(bar, iconsLeft + 23, 10)], [1, 200]);
+  assert.deepEqual(keysOf(chrome.statusItems()), ['n0', 'n1', 'w']);
+  // A selected notification: its box clears the icon by a row above and below (rows 3..23), 2px either side.
+  Object.assign(state, { selectedIndex: -1, selectedStatusItem: notification('n0'), focus: 'sidebar' });
+  bar = topBar();
+  assert.deepEqual([at(bar, iconsLeft + 9, 2), at(bar, iconsLeft + 9, 3), at(bar, iconsLeft + 9, 23), at(bar, iconsLeft + 9, 24)], [1, 255, 255, 1]);
+  assert.deepEqual([at(bar, iconsLeft - 2, 13), at(bar, iconsLeft + 20, 13), at(bar, iconsLeft + 21, 13)], [255, 255, 1]);
+  // A selected widget is taller than a notification icon here, so its box is the widget's height and a row either way (rows 1..26).
+  state.selectedStatusItem = { kind: 'widget', key: 'w' };
+  bar = topBar();
+  const trayLeft = 540 - 30 - 10;
+  assert.deepEqual([at(bar, trayLeft + 15, 0), at(bar, trayLeft + 15, 1), at(bar, trayLeft + 15, 26)], [1, 255, 255]);
+  assert.deepEqual({ ...chrome.statusItemAt(trayLeft + 5, 2) }, { kind: 'widget', key: 'w' });
+  assert.deepEqual({ ...chrome.statusItemAt(iconsLeft + 5, 5) }, { kind: 'notification', key: 'n0' });
+  assert.equal(chrome.statusItemAt(iconsLeft + 5, 2), null, 'above a notification\'s box');
 });
 
 test('each window edge is labelled by whether a border line runs along it, with padding only there', () => {
@@ -570,17 +655,21 @@ const graphics = require('../.test-build/app/graphics/image.js');
 const shellScene = require('../.test-build/app/graphics/shell-scene.js');
 const displayList = require('../.test-build/app/graphics/display-list.js');
 const notificationTypes = require('../.test-build/app/native/notification-types.js');
+// A G2's notification icons, and a RayNeo iO's.
 const ICON = notificationTypes.NOTIFICATION_ICON_SIZE;
+const IO_ICON = notificationTypes.RAYNEO_IO_NOTIFICATION_ICON_SIZE;
 function chromeLayer(g, { notifications = 0, phoneBattery = null, windows = 1, trayIcons = [], glassesModel = 'G2' } = {}) {
   const measuredText = [];
   const font = { lineHeight: 12, ascent: 10, measureText: (text) => { measuredText.push(text); return text.length * 4; },
     drawText: (image, x, y, text, value) => { for (let i = 0; i < text.length; i++) image.fillRect(x + i * 4, y + 2, 2, 6, value); } };
   let nextKey = 100;
   const requested = [];
+  const rayNeoIo = () => g.screen.width === graphics.RAYNEO_IO_WIDTH;
+  const iconSize = () => (rayNeoIo() ? IO_ICON : ICON);
   const settings = { get: () => 'always' };
   const modules = {
     '../../graphics/shell-scene': shellScene, '../../graphics/image': graphics,
-    '../../graphics/screen-size': { isRayNeoIoConfigured: () => g.screen.width === graphics.RAYNEO_IO_WIDTH },
+    '../../graphics/screen-size': { isRayNeoIoConfigured: rayNeoIo },
     '../../graphics/display-list': displayList, '../../graphics/ui-fonts': { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font },
     '../../graphics/textwrap': require('../.test-build/app/graphics/textwrap.js'),
     '../../graphics/battery': require('../.test-build/app/graphics/battery.js'),
@@ -588,10 +677,10 @@ function chromeLayer(g, { notifications = 0, phoneBattery = null, windows = 1, t
     '../../native/notification-icons': { ALL_NOTIFICATIONS: 0x7fffffff, readActiveNotificationIcons: (max) => {
       requested.push(max);
       const count = Math.min(max, notifications);
-      return { icons: Array.from({ length: count }, () => new graphics.GrayImage(ICON, ICON, 200)),
+      return { icons: Array.from({ length: count }, () => new graphics.GrayImage(iconSize(), iconSize(), 200)),
         keys: Array.from({ length: count }, (_, index) => `n${index}`), stale: false };
     } },
-    '../../native/notification-types': notificationTypes,
+    '../../native/notification-icon-size': { notificationIconSize: iconSize },
     '../../native/phone-battery': { readPhoneBatteryState: () => ({ battery: phoneBattery, charging: false }) },
     '../../util/render-freshness': { renderPassAllowsStaleData: () => false },
     '../dashboard-settings': { batteryDisplayModeSetting: { get: () => 'icon' }, phoneBatteryVisibilitySetting: settings,
@@ -1207,10 +1296,14 @@ test('Navigate resize preserves its active route and window, and remeasures an o
   const window = { windowId: 'test', viewportWidth: 640, viewportHeight: 452, viewport: bordered(640, 452),
     menu: { resize: (size) => { menuSize = size; } }, lastSubmittedFingerprint: 'old' };
   const route = { destination: 'Home' };
+  let mapResets = 0, mapRefreshes = 0;
   const resize = resizeHandler('app/apps/navigate/navigate-app.worker.ts', {
     window, route, phase: 'navigating', render: () => { paints++; }, sameViewport,
-  });
+    resetMapState: () => { mapResets++; }, maybeRefreshMap: () => { mapRefreshes++; },
+  }, ['MAP_SIZE', 'mapPaneSize', 'mapDimensions']);
   resize(bordered(576, 260));
+  // The map pane beside the guidance panel is 260 square in either window: the map shown is kept.
+  assert.deepEqual([mapResets, mapRefreshes], [0, 0]);
   assert.equal(window.viewportHeight, 260);
   assert.equal(window.viewportWidth, 576);
   assert.deepEqual(window.viewport, bordered(576, 260));
@@ -1223,6 +1316,12 @@ test('Navigate resize preserves its active route and window, and remeasures an o
   resize(edged(576, 260, 'top'));
   assert.equal(paints, 2);
   assert.deepEqual(menuSize, edged(576, 260, 'top'));
+  assert.deepEqual([mapResets, mapRefreshes], [0, 0]);
+  // A window shorter than the map pane (a RayNeo iO's) gets a pane its own height, and a map fetched to fit it.
+  resize(bordered(476, 192));
+  assert.deepEqual([mapResets, mapRefreshes, paints], [1, 1, 3]);
+  resize(bordered(476, 164));
+  assert.deepEqual([mapResets, mapRefreshes], [2, 2]);
 });
 
 test('Terminal resize keeps the view identity, negotiates its grid and skips position-only changes', () => {

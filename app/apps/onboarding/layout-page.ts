@@ -1,16 +1,25 @@
 import type { GrayImage, UiFont } from "../../graphics/image";
 import { appSwitcherPositionSetting, glassesTypeSetting, type AppSwitcherPosition } from "../../ui/dashboard-settings";
 import type { InputEvent } from "../../ui/gestures";
-import { MENU_HIGHLIGHT_FILL, MENU_HIGHLIGHT_STROKE } from "../../ui/menu-core";
+import { Menu, MENU_HIGHLIGHT_FILL, MENU_HIGHLIGHT_STROKE, type MenuDrawArgs } from "../../ui/menu-core";
+import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import { screenWidth } from "../../ui/shell/geometry";
 import type { Edges } from "../../ui/viewport";
 import { AREA_OUTLINE, Diagram, diagramBandHeight, drawLayout, layoutAreaHeight } from "./layout-diagram";
 import { onboardingFont } from "./onboarding-fonts";
-import { centredX, drawPageHeading, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import { centredX, drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
 
 const CONTENT_GAP = 10;
-/** Diagram width as a fraction of the display's: the most a diagram is drawn at. */
+/** Diagram width as a fraction of the display's: the most a grid's diagram is drawn at. */
 const DIAGRAM_SCALE = 0.4;
+/**
+ * The least a grid's diagrams may be drawn at. Where four of them only fit
+ * smaller (a RayNeo iO's 220 rows leave each a few pixels), the page lists
+ * the layouts instead, beside one diagram of the selected one.
+ */
+const MIN_GRID_DIAGRAM_SCALE = DIAGRAM_SCALE / 2;
+/** The most the one diagram beside a list is drawn at: the display's own size. */
+const LIST_DIAGRAM_SCALE = 1;
 /** Padding inside a cell's selection box, round the diagram and its caption. */
 const CELL_PADDING = 8;
 const CAPTION_GAP = 4;
@@ -38,13 +47,30 @@ export function layoutHasDepth(position: AppSwitcherPosition): boolean {
  * swipes move through them in reading order, a tap saves the selected one.
  * The page is immersive, so the diagrams get 40% of the display's width
  * each. The grid is centred in the window, its cells' selection boxes
- * keeping inside the padding of the window's edges. Choosing a layout
+ * keeping inside the padding of the window's edges. On a screen too short
+ * for two rows of legible diagrams, the layouts are a list in the same
+ * order, with the selected one's diagram beside it. Choosing a layout
  * reflows open windows (the dashboard controller watches the setting).
  */
 export class LayoutPage implements OnboardingPage {
   readonly immersive = true;
-  /** Kept across visits, so going back returns to the last choice. */
-  private selected = LAYOUT_ORDER.indexOf(recommendedLayout());
+  /**
+   * The layouts and which is selected (kept across visits, so going back
+   * returns to the last choice); painted as the list on a short screen.
+   */
+  private readonly menu = new Menu<AppSwitcherPosition>({
+    items: LAYOUT_ORDER,
+    selectedIndex: LAYOUT_ORDER.indexOf(recommendedLayout()),
+    wrap: false,
+    rowGap: 2,
+    highlight: { radius: 8 },
+    getHeight: () => listRowHeight(onboardingFont("body")),
+    draw: (args) => this.drawRow(args),
+  });
+
+  private get selected(): number {
+    return this.menu.selectedIndex ?? 0;
+  }
 
   paint(image: GrayImage, focused: boolean, padding: Edges<number>): void {
     const top = drawPageHeading(
@@ -65,6 +91,10 @@ export class LayoutPage implements OnboardingPage {
     const maxDiagramWidth = Math.floor((availableWidth - COLUMN_GAP) / 2 - 2 * CELL_PADDING);
     // Short of DIAGRAM_SCALE only where two rows of cells wouldn't fit.
     const scale = Math.max(0, Math.min(DIAGRAM_SCALE, maxDiagramHeight / layoutAreaHeight(), maxDiagramWidth / screenWidth()));
+    if (scale < MIN_GRID_DIAGRAM_SCALE) {
+      this.paintList(image, focused, padding, top);
+      return;
+    }
     const diagramWidth = Math.round(screenWidth() * scale);
     const diagramHeight = Math.round(layoutAreaHeight() * scale);
     const cellWidth = diagramWidth + 2 * CELL_PADDING;
@@ -83,23 +113,52 @@ export class LayoutPage implements OnboardingPage {
       const centre = (text: string, font: UiFont, textY: number, value: number) =>
         image.drawText(font, x + Math.round((cellWidth - font.measureText(text)) / 2), textY, text, value);
       const captionTop = y + CELL_PADDING + diagramHeight + CAPTION_GAP;
-      const name = appSwitcherPositionSetting.displayValue(position);
-      const caption = position === recommendedLayout() ? `${name} (Recommended)` : name;
-      centre(caption, title, captionTop, selected ? 255 : 190);
+      centre(layoutCaption(position), title, captionTop, selected ? 255 : 190);
       if (layoutHasDepth(position)) {
         centre(DEPTH_SUBTITLE, subtitle, captionTop + title.lineHeight, selected ? 210 : 150);
       }
     });
   }
 
+  /**
+   * The short-screen arrangement: the layouts as a list down the left, and
+   * the selected one's diagram in what is left of the window, as large as
+   * fits there, with the depth note under it for a layout that has depth
+   * (whose line is kept free under every diagram, so they are all one size).
+   */
+  private paintList(image: GrayImage, focused: boolean, padding: Edges<number>, top: number): void {
+    const body = onboardingFont("body");
+    const detail = onboardingFont("detail");
+    // TTF widths are fractional; the menu's row images need whole pixels.
+    const columnWidth = Math.ceil(2 * PAGE_TEXT_INSET + Math.max(...LAYOUT_ORDER.map((position) => body.measureText(layoutCaption(position)))));
+    // The list scrolls, so it runs to the window's bottom edge, with that
+    // edge's padding after its last row.
+    this.menu.paint(image, { x: padding.left, y: top, width: columnWidth, height: Math.max(0, image.height - top), padBottom: padding.bottom }, focused);
+    const position = LAYOUT_ORDER[this.selected]!;
+    const left = padding.left + columnWidth + COLUMN_GAP;
+    const availableWidth = image.width - padding.right - left;
+    const availableHeight = image.height - padding.bottom - top - CAPTION_GAP - detail.lineHeight;
+    const scale = Math.max(0, Math.min(LIST_DIAGRAM_SCALE, availableWidth / screenWidth(), availableHeight / layoutAreaHeight()));
+    const diagramWidth = Math.floor(screenWidth() * scale);
+    const diagramHeight = Math.floor(layoutAreaHeight() * scale);
+    if (diagramWidth <= 0 || diagramHeight <= 0) return;
+    const x = left + Math.floor((availableWidth - diagramWidth) / 2);
+    drawLayoutDiagram(new Diagram(image, x, top, scale), position);
+    if (layoutHasDepth(position)) {
+      image.drawText(detail, x + Math.round((diagramWidth - detail.measureText(DEPTH_SUBTITLE)) / 2), top + diagramHeight + CAPTION_GAP, DEPTH_SUBTITLE, 170);
+    }
+  }
+
+  private drawRow({ image, item: position, x, y, selected }: MenuDrawArgs<AppSwitcherPosition>): void {
+    image.drawText(onboardingFont("body"), x + PAGE_TEXT_INSET, y + LIST_ROW_TEXT_INSET, layoutCaption(position), selected ? 255 : 190);
+  }
+
   handleInput(event: InputEvent, nav: OnboardingNav): void {
-    const last = LAYOUT_ORDER.length - 1;
     switch (event.type) {
       case "scroll-up":
-        this.selected = Math.max(0, this.selected - 1);
-        return;
       case "scroll-down":
-        this.selected = Math.min(last, this.selected + 1);
+        // Reading order in the grid is the list's order.
+        void this.menu.handleInput(event);
         return;
       case "click":
         appSwitcherPositionSetting.set(LAYOUT_ORDER[this.selected]!);
@@ -109,6 +168,12 @@ export class LayoutPage implements OnboardingPage {
         return;
     }
   }
+}
+
+/** A layout's name, marked where it is the recommended one. */
+function layoutCaption(position: AppSwitcherPosition): string {
+  const name = appSwitcherPositionSetting.displayValue(position);
+  return position === recommendedLayout() ? `${name} (Recommended)` : name;
 }
 
 /**

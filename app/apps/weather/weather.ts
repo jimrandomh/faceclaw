@@ -7,6 +7,7 @@ import { type Layer, type LayerContext } from "../../ui/layers";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { centeredTextY, lineStep, tightRowHeight } from "../../ui/metrics";
 import { distanceUnitSetting } from "../../ui/dashboard-settings";
+import { MIN_WINDOW_HEIGHT, TOP_BAR_HEIGHT } from "../../ui/shell/geometry";
 import type { Viewport } from "../../ui/viewport";
 import { renderWeatherIcon } from "./weather-icons";
 import { formatTemperature, widestTemperatureSample } from "./temperature-format";
@@ -18,15 +19,38 @@ import { formatTemperature, widestTemperatureSample } from "./temperature-format
  */
 const PAGE_TEXT_INSET = 7;
 /**
- * The page's fixed parts, down from the title line at the window's top
- * padding: the temperature, the description column's first line, the rule
- * above the forecast, the forecast's column headings, and its first row's text.
+ * The page's parts down from the title line at the window's top padding:
+ * the temperature, the description column's first line, the rule above the
+ * forecast, the forecast's column headings, and its first row's text.
  */
-const TEMPERATURE_OFFSET_Y = 34;
-const CURRENT_TEXT_OFFSET_Y = 22;
-const FORECAST_RULE_OFFSET_Y = 90;
-const FORECAST_HEADER_OFFSET_Y = 97;
-const FORECAST_OFFSET_Y = 116;
+type PageRows = { temperature: number; currentText: number; rule: number; forecastHeader: number; forecast: number };
+
+/** Where they sit in a window with the rows for them: fixed, with room under the description for a large font. */
+const FULL_ROWS: PageRows = { temperature: 34, currentText: 22, rule: 90, forecastHeader: 97, forecast: 116 };
+/**
+ * The least window height that gets them: a G2 window's content in its
+ * band. A shorter window (every one on a RayNeo iO) packs the current
+ * conditions as close as the fonts allow (compactRows), which leaves the
+ * forecast another row or so.
+ */
+const FULL_ROWS_MIN_HEIGHT = MIN_WINDOW_HEIGHT - TOP_BAR_HEIGHT;
+/** Packed: clear rows under the title line, between the description's lines, and round the rule. */
+const COMPACT_TITLE_GAP = 4;
+const CURRENT_LINE_GAP = 2;
+const COMPACT_RULE_GAP = 4;
+const RULE_TO_HEADER = FULL_ROWS.forecastHeader - FULL_ROWS.rule;
+const COMPACT_HEADER_GAP = 3;
+
+/** The page's rows packed for the fonts in use: the description's three lines under the title, the temperature centred beside them. */
+function compactRows(small: UiFont, medium: UiFont, large: UiFont): PageRows {
+  const currentText = small.lineHeight + COMPACT_TITLE_GAP;
+  const textBottom = currentText + medium.lineHeight + CURRENT_LINE_GAP + lineStep(small) + small.lineHeight;
+  const temperature = currentText + Math.max(0, Math.round((textBottom - currentText - large.lineHeight) / 2));
+  const iconBottom = temperature + Math.round((large.lineHeight + CURRENT_ICON_SIZE) / 2);
+  const rule = Math.max(textBottom, temperature + large.lineHeight, iconBottom) + COMPACT_RULE_GAP;
+  const forecastHeader = rule + RULE_TO_HEADER;
+  return { temperature, currentText, rule, forecastHeader, forecast: forecastHeader + small.lineHeight + COMPACT_HEADER_GAP };
+}
 /** Minimum distance of the description column from the page text's left edge. */
 const CURRENT_TEXT_MIN_OFFSET_X = 94;
 /** The current-conditions icon, left of the temperature. */
@@ -62,6 +86,8 @@ type PageLayout = {
   top: number;
   /** The window's bottom padding, kept under a footer line and inside the forecast list. */
   padBottom: number;
+  /** The page's parts, down from `top`. */
+  rows: PageRows;
 };
 
 function pageLayout({ width, height, padding }: Viewport): PageLayout {
@@ -74,6 +100,9 @@ function pageLayout({ width, height, padding }: Viewport): PageLayout {
     textRight: width - padding.right - PAGE_TEXT_INSET,
     top: padding.top,
     padBottom: padding.bottom,
+    rows: height >= FULL_ROWS_MIN_HEIGHT
+      ? FULL_ROWS
+      : compactRows(getDefaultSmallFont(), getDefaultMediumFont(), getDefaultLargeFont()),
   };
 }
 
@@ -158,7 +187,7 @@ export class WeatherLayer implements Layer {
     const medium = getDefaultMediumFont();
     const small = getDefaultSmallFont();
     const temperature = current.temperatureF === null ? "--°" : formatTemperature(current.temperatureF);
-    const temperatureY = page.top + TEMPERATURE_OFFSET_Y;
+    const temperatureY = page.top + page.rows.temperature;
     let temperatureX = page.textX;
     if (current.condition) {
       const icon = renderWeatherIcon(current.condition, current.isDaytime, CURRENT_ICON_SIZE);
@@ -173,7 +202,7 @@ export class WeatherLayer implements Layer {
     // Description / details / source stack compactly from just below the
     // header line, so at large font sizes they stay clear of the forecast
     // table instead of running into it.
-    let cy = page.top + CURRENT_TEXT_OFFSET_Y;
+    let cy = page.top + page.rows.currentText;
     image.drawText(
       medium,
       textX,
@@ -181,7 +210,7 @@ export class WeatherLayer implements Layer {
       truncateText(medium, current.description || "Current conditions", page.textRight - textX),
       220,
     );
-    cy += medium.lineHeight + 2;
+    cy += medium.lineHeight + CURRENT_LINE_GAP;
 
     const details: string[] = [];
     if (current.humidityPercent !== null) details.push(`Humidity ${Math.round(current.humidityPercent)}%`);
@@ -196,7 +225,7 @@ export class WeatherLayer implements Layer {
     const age = current.timestampMs ? formatAge(Date.now() - current.timestampMs) : "";
     const updating = weather.phase === "locating" || weather.phase === "loading" ? " · updating" : "";
     image.drawText(small, textX, cy, `${source}${age ? ` ${age}` : ""}${updating}`, 105);
-    const ruleY = page.top + FORECAST_RULE_OFFSET_Y;
+    const ruleY = page.top + page.rows.rule;
     image.drawLine(page.textX, ruleY, page.textRight - 1, ruleY, 40);
   }
 
@@ -207,7 +236,7 @@ export class WeatherLayer implements Layer {
     page: PageLayout,
   ): void {
     const font = getDefaultSmallFont();
-    const forecastTop = page.top + FORECAST_OFFSET_Y;
+    const forecastTop = page.top + page.rows.forecast;
     if (!forecast.length) {
       image.drawText(font, page.textX, forecastTop, "No upcoming forecast periods.", 160);
       return;
@@ -223,7 +252,7 @@ export class WeatherLayer implements Layer {
     const precipX = tempX + Math.max(font.measureText("Temp"), font.measureText(widestTemperatureSample())) + FORECAST_COL_GAP;
     const summaryX = precipX + Math.max(font.measureText("Rain"), font.measureText("100%")) + FORECAST_COL_GAP;
 
-    const headerY = page.top + FORECAST_HEADER_OFFSET_Y;
+    const headerY = page.top + page.rows.forecastHeader;
     image.drawText(font, page.textX, headerY, "Upcoming", 150);
     image.drawText(font, tempX, headerY, "Temp", 105);
     image.drawText(font, precipX, headerY, "Rain", 105);

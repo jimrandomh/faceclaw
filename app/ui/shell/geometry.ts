@@ -1,7 +1,8 @@
-import { screenHeight, screenWidth } from "../../graphics/screen-size";
+import { isRayNeoIoConfigured, screenHeight, screenWidth } from "../../graphics/screen-size";
 import {
   appSwitcherPositionSetting,
   type AppSwitcherPosition,
+  BAND_WINDOW_HEIGHT,
   displayLayoutSetting,
   type DisplayLayout,
   navigateDisplayLayoutSetting,
@@ -41,15 +42,33 @@ export const SIDEBAR_WIDTH = 64;
  * margins too, giving up both. When the row's contents don't fit, the
  * switcher grows a second row (see setSwitcherBarHeight).
  */
-export const SWITCHER_ROW_HEIGHT = 36;
+const SWITCHER_ROW_HEIGHT = 36;
+
+/**
+ * And on a RayNeo iO: its 24px icon (chrome-layer.ts RAYNEO_IO_ICON_SIZE)
+ * plus 2px either side, likewise. It is no less than TOP_BAR_HEIGHT, whose
+ * layout the status bar keeps when it shares the row (chrome-layer.ts
+ * rowStatusTop).
+ */
+const RAYNEO_IO_SWITCHER_ROW_HEIGHT = 28;
+
+/** Height of one row of a bottom app switcher on the paired glasses. */
+export function switcherSingleRowHeight(): number {
+  return isRayNeoIoConfigured() ? RAYNEO_IO_SWITCHER_ROW_HEIGHT : SWITCHER_ROW_HEIGHT;
+}
 
 /**
  * Height of the bottom switcher as its contents last laid out (chrome-layer.ts
- * planBottomBar): SWITCHER_ROW_HEIGHT, or more once the status bar's items
- * or the window icons take a second row. One for the switcher reserved
- * under windows, one for the switcher overlaying an immersive window.
+ * planBottomBar): more than one row's once the status bar's items or the
+ * window icons take a second row. One for the switcher reserved under
+ * windows, one for the switcher overlaying an immersive window; null until
+ * a layout has said, which is one row (switcherSingleRowHeight).
  */
-const switcherBarHeights = { reserved: SWITCHER_ROW_HEIGHT, overlay: SWITCHER_ROW_HEIGHT };
+const switcherBarHeights: Record<"reserved" | "overlay", number | null> = { reserved: null, overlay: null };
+
+function switcherBarHeight(which: "reserved" | "overlay"): number {
+  return switcherBarHeights[which] ?? switcherSingleRowHeight();
+}
 
 /**
  * Set the bottom switcher's height for its current layout under the given
@@ -58,7 +77,7 @@ const switcherBarHeights = { reserved: SWITCHER_ROW_HEIGHT, overlay: SWITCHER_RO
  */
 export function setSwitcherBarHeight(height: number, appId?: string): boolean {
   const which = isImmersive(appId) ? "overlay" : "reserved";
-  if (switcherBarHeights[which] === height) return false;
+  if (switcherBarHeight(which) === height) return false;
   switcherBarHeights[which] = height;
   return which === "reserved";
 }
@@ -148,7 +167,7 @@ export function sidebarWidth(appId?: string): number {
  * overlays the window's bottom edge while it has focus).
  */
 export function switcherRowHeight(appId?: string): number {
-  return !isImmersive(appId) && switcherPosition() === "bottom" ? switcherBarHeights.reserved : 0;
+  return !isImmersive(appId) && switcherPosition() === "bottom" ? switcherBarHeight("reserved") : 0;
 }
 
 /**
@@ -176,7 +195,7 @@ export function switcherRect(heightMode: WindowHeightMode, appId?: string): { x:
       return appViewportRect(heightMode, appId);
     case "bottom": {
       const reserved = switcherRowHeight(appId);
-      const height = reserved || switcherBarHeights.overlay;
+      const height = reserved || switcherBarHeight("overlay");
       return {
         x: appViewportLeft(appId),
         y: reserved > 0 ? windowTop(heightMode, appId) + windowBandHeight(heightMode, appId) : screenHeight() - height,
@@ -342,7 +361,7 @@ function appViewportWidth(appId?: string): number {
 
 /**
  * Left edge (x) of app windows: past a left strip, centred above a bottom
- * row (see SWITCHER_ROW_HEIGHT) or under a popup switcher, else the screen
+ * row (see switcherSingleRowHeight) or under a popup switcher, else the screen
  * edge.
  */
 export function appViewportLeft(appId?: string): number {
@@ -411,7 +430,7 @@ export const SHELL_OPAQUE_BLACK = 1;
 export type WindowHeightMode = "min" | "medium" | "max";
 
 /** Total height (header + content) of a min-height window on a screen with room for it: the G2's stock band. */
-export const MIN_WINDOW_HEIGHT = 288;
+export const MIN_WINDOW_HEIGHT = BAND_WINDOW_HEIGHT;
 
 /**
  * Total height of a min-height window here: the stock 288px band, or the
@@ -469,7 +488,7 @@ export function minWindowTop(appId?: string): number {
  */
 export function windowTop(mode: WindowHeightMode, appId?: string): number {
   const band = windowBandHeight(mode, appId);
-  const oneRowArea = screenHeight() - (switcherRowHeight(appId) > 0 ? SWITCHER_ROW_HEIGHT : 0);
+  const oneRowArea = screenHeight() - (switcherRowHeight(appId) > 0 ? switcherSingleRowHeight() : 0);
   const top = Math.round((oneRowArea - band) * verticalPositionFraction(appId));
   return Math.min(top, windowAreaHeight(appId) - band);
 }

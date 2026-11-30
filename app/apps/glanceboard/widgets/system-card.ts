@@ -9,7 +9,7 @@ import {
 import { type GrayImage, type UiFont } from "../../../graphics/image";
 import { ensureLocationPermission, hasLocationPermission } from "../../../native/location-permissions";
 import { onAndroidNotificationsChanged, readActiveNotificationIcons } from "../../../native/notification-icons";
-import { NOTIFICATION_ICON_SIZE } from "../../../native/notification-types";
+import { notificationIconSize } from "../../../native/notification-icon-size";
 import { readPhoneBatteryState } from "../../../native/phone-battery";
 import { voiceControlBridge } from "../../../native/voice-control";
 import { weatherBridge } from "../../../native/weather";
@@ -298,8 +298,9 @@ export class SystemCardWidget implements GlanceWidget {
     }
 
     const showNotifications = systemCardShowNotificationsSetting.get();
+    const iconSize = notificationIconSize();
     const bandTop = clockSize > 0 ? pad + clockSize + TIMERS_GAP : pad;
-    const bandBottom = height - pad - (showNotifications ? NOTIFICATION_ICON_SIZE + TIMERS_GAP : 0);
+    const bandBottom = height - pad - (showNotifications ? iconSize + TIMERS_GAP : 0);
     drawTimers(image, small, {
       top: placeY(bandTop, bandBottom - bandTop),
       height: bandBottom - bandTop,
@@ -309,13 +310,13 @@ export class SystemCardWidget implements GlanceWidget {
     }, now.getTime());
 
     // Notification icons, as many as fit, the first nearest the main column's edge.
-    const maxIcons = Math.max(0, ((width - 2 * pad + NOTIFICATION_ICON_GAP) / (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP)) | 0);
+    const maxIcons = Math.max(0, ((width - 2 * pad + NOTIFICATION_ICON_GAP) / (iconSize + NOTIFICATION_ICON_GAP)) | 0);
     if (showNotifications && maxIcons > 0) {
       const { icons, stale } = readActiveNotificationIcons(maxIcons, renderPassAllowsStaleData());
       if (stale) noteStaleDataUsed();
-      const iconY = placeY(height - pad - NOTIFICATION_ICON_SIZE, NOTIFICATION_ICON_SIZE);
+      const iconY = placeY(height - pad - iconSize, iconSize);
       for (let index = 0; index < icons.length; index++) {
-        image.drawImage(icons[index]!, placeX(pad + index * (NOTIFICATION_ICON_SIZE + NOTIFICATION_ICON_GAP), NOTIFICATION_ICON_SIZE), iconY);
+        image.drawImage(icons[index]!, placeX(pad + index * (iconSize + NOTIFICATION_ICON_GAP), iconSize), iconY);
       }
     }
   }
