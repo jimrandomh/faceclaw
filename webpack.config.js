@@ -19,7 +19,12 @@ module.exports = (env) => {
 				.add(resolve(__dirname, 'app/apps/weather/_forecast-style.ts'))
 				.add(resolve(__dirname, 'app/apps/files/_browser-style.ts'))
 				.add(resolve(__dirname, 'app/apps/glanceboard/_preview-style.ts'))
-				.add(resolve(__dirname, 'app/apps/notifications/_card-style.ts'));
+				.add(resolve(__dirname, 'app/apps/notifications/_card-style.ts'))
+				.add(resolve(__dirname, 'app/apps/timer/_timer-style.ts'))
+				.add(resolve(__dirname, 'app/ui/dashboard/_settings-panel-style.ts'))
+				.add(resolve(__dirname, 'app/apps/onboarding/_text-preview-style.ts'))
+				.add(resolve(__dirname, 'app/apps/developer/_input-events-style.ts'))
+				.add(resolve(__dirname, 'app/apps/evenhub/_scrollbar-style.ts'));
 		});
 	}
 

@@ -12,9 +12,9 @@
 
 ## Where to resume
 
-The 2026-11-30 snapshot has 25 of 42 checks complete. The fork and hardware
-baseline, stock launcher, and shared grids, menus, and display are complete.
-In-process apps and shell (M4) is at 3 of 5.
+The 2026-11-30 snapshot has 27 of 42 checks complete. The fork and hardware
+baseline, stock launcher, shared grids, menus, and display, and in-process
+apps and shell (M4) are complete.
 
 - M4.01 passed. Calculator retained a draft on both displays and submitted
   it after reload. Calendar retained the selected fixture event and scroll.
@@ -24,14 +24,16 @@ In-process apps and shell (M4) is at 3 of 5.
 - M4.03 passed. Glanceboard's clock kept updating in Preview. Notifications
   retained focus, opened and dismissed a fixture, and hid the lock-test
   notification until unlock.
-- **Next is M4.04, Timers and Settings.** Use a disposable running timer and
-  a reversible setting. Check that the countdown and tray keep updating,
-  the Settings selection and preference persist, and subscriptions do not
-  multiply. Restore the setting and clear the disposable timer afterward.
-- M4.05 covers Onboarding, Developer, and EvenHub. Follow the worksheet for
-  fixture registration, local tools, close and reopen, and cleanup. Media
-  and network state, worker apps, and compatibility and release checks
-  follow M4.
+- M4.04 passed. The countdown and tray advanced, Settings kept its selected
+  preference and value, and the timer subscription count held through reload
+  and close/reopen. The preference and disposable timer state were restored.
+- M4.05 passed. Onboarding kept the selected text size, Developer kept its
+  input history, and the offline EvenHub fixture kept its scroll and WebView.
+  The original settings and package registry were restored after testing.
+- **Next is M5.01, Music and Microphones.** Use local test media and audio.
+  Check playback, capture permissions, active media controls, backgrounding,
+  and release of resources. Record each test in the local worksheet and
+  publish the snapshot after the full milestone passes.
 
 ## Live test workflow
 
@@ -58,7 +60,7 @@ In-process apps and shell (M4) is at 3 of 5.
    lens acknowledgments arrive in the same Bluetooth session. Record
    what worked and any checks that still need hardware confirmation.
 6. Run `npx tsc --noEmit`, scoped `./lint.sh`, and `npm test`.
-   The latest host run had 1,505 passing tests and 7 skipped. Remove
+   The latest host run had 1,524 passing tests and 6 skipped. Remove
    temporary styling, fixtures, and test branding from the commit.
    Verify a fixture-free HMR Test install and both temple connections
    whenever replacing a build that contained fixtures.

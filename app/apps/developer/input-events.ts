@@ -5,6 +5,20 @@ import type { InputEvent } from "../../ui/gestures";
 import { addInputListener, InputEventLog, inputTimestamp } from "../../ui/input-monitor";
 import type { Layer, LayerContext } from "../../ui/layers";
 import { drawListScrollbar, type MenuItem } from "../../ui/menu";
+import * as defaultStyle from "./_input-events-style";
+
+let inputEventsStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_input-events-style", () => {
+    inputEventsStyle = require("./_input-events-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "developer") window.requestRender();
+  });
+}
 
 /** Room the log's rows keep free on the right for the scrollbar, and the bar's own width. */
 const SCROLLBAR_GUTTER = 6;
@@ -70,7 +84,7 @@ export class InputEventsLayer implements Layer {
     const listBottom = footerY - FOOTER_GAP;
     // The rows stop short of the scrollbar, which keeps inside the padding.
     const rowsRight = right - SCROLLBAR_GUTTER;
-    image.drawText(font, left, top, "Input events", 230);
+    image.drawText(font, left, top, "Input events", inputEventsStyle.headingValue);
     const status = `${this.log.paused ? "Paused" : "Live"}  ${this.log.count} events`;
     image.drawText(font, right - font.measureText(status), top, status, 180);
     image.drawText(font, left, top + 20, this.phoneTime ? "Phone receive time | gap ms | source | event" : "Time (R=ring tick) | gap | source | event", 140);

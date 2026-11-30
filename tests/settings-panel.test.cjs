@@ -33,6 +33,7 @@ const { SettingsPanelLayer } = load('app/ui/dashboard/settings-panel.ts', {
   '../../graphics/ui-fonts': fonts, '../../graphics/image': graphics, '../../graphics/textwrap': textwrap,
   '../gestures': {}, '../layers': {}, '../menu': menu, '../menu-core': menuCore, '../metrics': metrics,
   '../shell/shell': { shell: { yieldFocusToSidebar: () => yields++ } },
+  './_settings-panel-style': load('app/ui/dashboard/_settings-panel-style.ts', {}),
 });
 
 /** A panel over three sections, in a framed window unless given another; records which item callbacks fire. */

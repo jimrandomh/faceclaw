@@ -141,3 +141,33 @@ build, hardware, feature state, and observed result for each live run.
   the list. A third fixture posted while the Q25 was locked stayed hidden
   on the G2 until unlock. Both temples acknowledged the updated frames
   in the same process and Bluetooth session.
+- The Timers divider changed and returned to normal while the countdown
+  went from 3:01 to 2:43 to 2:28 on the Q25. The tray advanced from 4m to
+  3m, and the timer kept its original deadline. Both G2 temples acknowledged
+  the updates in the same process and Bluetooth session. The engine kept
+  three listeners through reload, dropped to two when Timers closed, and
+  returned to three on reopen.
+- In Settings > Display, Wake into last app stayed selected and On while
+  the divider brightened and returned to normal. The Q25 preview confirmed
+  the selection and value, and the wearer confirmed the brighter divider
+  and retained selection on the G2. Both temples acknowledged both updates
+  in the same process and Bluetooth session. A tap on the selected row
+  restored Off. The disposable timers and their duration history were cleared.
+- Onboarding kept 17 px selected as the Text size preview border brightened
+  and returned to normal. Continue saved 17 px and opened the next page.
+  After restoring the original 16 px preference, Onboarding reopened on
+  Welcome and recommended 16 px again.
+- Developer's Input events kept all three entries as its heading dimmed and
+  returned to normal. The next input produced one event. Reopening the tool
+  started an empty log, and another input appeared only in the new log.
+- An offline EvenHub fixture registered and opened from the installed-app
+  registry. The scrollbar dimmed and returned to normal with row 04 still
+  at the top in the same WebView. The next swipe moved the text, and closing
+  and reopening created a fresh WebView at the top. Removing the fixture
+  restored the original registry and cleared the package and unpacked files.
+- The wearer confirmed all three foreground changes. Both G2 temples
+  acknowledged each update and restore in the same Q25 process and Bluetooth
+  session. A combined reload retained the three windows' state in the
+  background. Restoring the styles while closed took effect on reopen.
+- The fixture-free Android build started with HMR disabled, rendered the
+  stock launcher, and reconnected to both G2 temples on the saved pairing.
