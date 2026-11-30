@@ -6,16 +6,17 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const build = (name) => require(`../.test-build/app/${name}.js`);
 const { GrayImage } = build('graphics/image');
-const { NOTIFICATION_ICON_SIZE } = build('native/notification-types');
+const { NOTIFICATION_ICON_SIZE, RAYNEO_IO_NOTIFICATION_ICON_SIZE } = build('native/notification-types');
 const timerModel = build('apps/timer/timer-model');
 const layout = build('apps/glanceboard/layout');
 
 // The system and music cards at each card size a board hands out: a G2's
 // 288x144 with 8px of padding, and a RayNeo iO's 269x109 with 4px.
+// Each with the size of notification icon its glasses fetch.
 const G2_CARD = { width: layout.QUADRANT_LAYOUT.slots[0].rect.width, height: layout.QUADRANT_LAYOUT.slots[0].rect.height,
-  padding: layout.QUADRANT_LAYOUT.padding };
+  padding: layout.QUADRANT_LAYOUT.padding, notificationIcon: NOTIFICATION_ICON_SIZE };
 const IO_CARD = { width: layout.RAYNEO_IO_QUADRANT_LAYOUT.slots[0].rect.width, height: layout.RAYNEO_IO_QUADRANT_LAYOUT.slots[0].rect.height,
-  padding: layout.RAYNEO_IO_QUADRANT_LAYOUT.padding };
+  padding: layout.RAYNEO_IO_QUADRANT_LAYOUT.padding, notificationIcon: RAYNEO_IO_NOTIFICATION_ICON_SIZE };
 // Line heights of the small, medium and large font roles at each glasses'
 // default UI font (Roboto Light 16 and 12; medium and large have floors of 20 and 26).
 const G2_FONTS = { small: 19, medium: 20, large: 27 };
@@ -87,11 +88,11 @@ function systemCard(card, lineHeights, { timers = [], notifications = 3, weather
     '../../../native/notification-icons': {
       onAndroidNotificationsChanged: () => () => {},
       readActiveNotificationIcons: (max) => ({
-        icons: Array.from({ length: Math.min(max, notifications) }, () => new GrayImage(NOTIFICATION_ICON_SIZE, NOTIFICATION_ICON_SIZE, 200)),
+        icons: Array.from({ length: Math.min(max, notifications) }, () => new GrayImage(card.notificationIcon, card.notificationIcon, 200)),
         stale: false,
       }),
     },
-    '../../../native/notification-types': { NOTIFICATION_ICON_SIZE },
+    '../../../native/notification-icon-size': { notificationIconSize: () => card.notificationIcon },
     '../../../native/phone-battery': { readPhoneBatteryState: () => ({ battery: 80, charging: false }) },
     '../../../native/voice-control': { voiceControlBridge: { recording: false, onRecordingChange: () => () => {} } },
     '../../../native/weather': { weatherBridge: { snapshot: () => ({}), onStateChange: () => () => {}, refreshNow: async () => {} } },
@@ -141,10 +142,10 @@ test('the system card fits a G2 card and a RayNeo iO card: clock, batteries, wea
     const names = text.filter((line) => ['Tea', 'Pasta', 'Laundry'].includes(line.text)).map((line) => line.text);
     assert.deepEqual(names, ['Tea', 'Pasta', 'Laundry'].slice(0, timerLines), name);
     // The notification icons run along the bottom, inside the padding; the batteries and weather stack top right.
-    const icons = all.filter((box) => box.kind === 'image' && box.width === NOTIFICATION_ICON_SIZE && box.y > card.height / 2);
+    const icons = all.filter((box) => box.kind === 'image' && box.width === card.notificationIcon && box.y > card.height / 2);
     assert.equal(icons.length, 3, name);
     assert.ok(icons.every((icon) => icon.y + icon.height === card.height - card.padding), name);
-    assert.equal(icons[0].x, card.padding, name);
+    assert.deepEqual(icons.map((icon) => icon.x), [0, 1, 2].map((index) => card.padding + index * (card.notificationIcon + 4)), name);
     const weather = text.find((line) => line.text === '72°');
     assert.equal(weather.x + weather.width, card.width - card.padding, name);
   }

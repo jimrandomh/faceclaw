@@ -168,6 +168,22 @@ test('a RayNeo iO has its own quadrants whatever the Layout setting says, over t
     ['nightscout', 'calendar', 'terminal', 'calendar', 'none', 'health']);
 });
 
+test('a RayNeo iO plays the board at depth 0 and hides the setting, keeping the stored depth for a G2', () => {
+  const h = harness();
+  const s = h.settings;
+  s.glanceDepthSetting.set('-32');
+  assert.equal(s.glanceDepthAdjustable(), true);
+  assert.equal(s.glanceDepth(), -32);
+
+  h.glasses.rayNeoIo = true;
+  assert.equal(s.glanceDepthAdjustable(), false);
+  assert.equal(s.glanceDepth(), 0);
+  assert.equal(h.values.get('glanceboard.depth'), '-32');
+
+  h.glasses.rayNeoIo = false;
+  assert.equal(s.glanceDepth(), -32);
+});
+
 test('a board hands each widget its region\'s size and its layout\'s padding, and follows the glasses', () => {
   const h = harness();
   let renders = 0;

@@ -19,6 +19,7 @@ import { glanceFont } from "./glance-font";
 import {
   clearConflictingSlots,
   glanceboardEnabledSetting,
+  glanceDepthAdjustable,
   glanceDepthSetting,
   glanceLayout,
   glanceLayoutSelectable,
@@ -340,9 +341,9 @@ function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
 /**
  * Settings, in four sections: Layout (the slot grid; left out on glasses
  * whose screen fits only one), Trigger (the sleep gestures that show the
- * board, and for how long), Display (slot lines, widget font, stereo depth)
- * and Cards (a row per widget on the board, for its own settings; left out
- * while the board is empty).
+ * board, and for how long), Display (slot lines, widget font, and stereo
+ * depth on glasses with room to shift the board) and Cards (a row per widget
+ * on the board, for its own settings; left out while the board is empty).
  */
 function openGlanceSettings(ctx: LayerContext): void {
   const items = (): MenuItem[] => {
@@ -377,7 +378,7 @@ function openGlanceSettings(ctx: LayerContext): void {
         description:
           "Typeface for the Glanceboard's widgets. Same as UI font follows the Font setting in Settings > Customization.",
       }),
-      enumSettingMenuItem(glanceDepthSetting),
+      ...(glanceDepthAdjustable() ? [enumSettingMenuItem(glanceDepthSetting)] : []),
 
       ...(cards.length ? [menuHeadingItem("Cards"), ...cards] : []),
     ];

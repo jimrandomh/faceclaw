@@ -18,7 +18,7 @@ import {
   type NotificationImageResult,
 } from "../native/notification-icons";
 import { setNotificationSourceEnabled } from "../native/notification-sources";
-import { NOTIFICATION_ICON_SIZE } from "../native/notification-types";
+import { notificationIconSize } from "../native/notification-icon-size";
 import { notificationEmptyMessage } from "../native/notification-access";
 import { noteStaleDataUsed, renderPassAllowsStaleData } from "../util/render-freshness";
 import { type InputEvent } from "./gestures";
@@ -35,9 +35,16 @@ const LIST_TOP_GAP = 28;
 /** The empty-list message: indented from the title, and this far under its top. */
 const EMPTY_MESSAGE_INDENT = 6;
 const EMPTY_MESSAGE_GAP = 62;
-const ICON_SIZE = NOTIFICATION_ICON_SIZE;
+/** A card's icon: this far in from its left edge, and from its top. */
+const CARD_ICON_X = 10;
+const CARD_ICON_Y = 8;
+/** Rows a card keeps beyond its icon's: CARD_ICON_Y above, and as much and a little under it. */
+const CARD_ICON_ROOM = 18;
 const ICON_TEXT_GAP = 8;
-const CARD_TEXT_X = 10 + ICON_SIZE + ICON_TEXT_GAP;
+/** Where a card's text starts, past its icon (notificationIconSize follows the paired glasses). */
+function cardTextX(): number {
+  return CARD_ICON_X + notificationIconSize() + ICON_TEXT_GAP;
+}
 const CARD_GAP = 6;
 const MAX_NOTIFICATIONS = 50;
 // Right-hand action menu of the detail view.
@@ -145,7 +152,7 @@ export class NotificationsListLayer implements Layer {
     // Cards span the window between the padding suggested for its sides.
     const cardX = padding.left;
     const cardWidth = width - padding.left - padding.right;
-    const cardTextWidth = cardWidth - CARD_TEXT_X - 14;
+    const cardTextWidth = cardWidth - cardTextX() - 14;
     const titleX = cardX + TITLE_INSET_X;
     const titleY = padding.top + TITLE_OFFSET_Y;
     const notifications = readActiveNotifications(MAX_NOTIFICATIONS);
@@ -425,7 +432,7 @@ function buildNotificationCardLayout(
   return {
     notification,
     lines,
-    height: Math.max(ICON_SIZE + 18, notification.hasLargeIcon ? LARGE_ICON_SIZE + 16 : 0, 12 + lines.length * lineStep(font)),
+    height: Math.max(notificationIconSize() + CARD_ICON_ROOM, notification.hasLargeIcon ? LARGE_ICON_SIZE + 16 : 0, 12 + lines.length * lineStep(font)),
   };
 }
 
@@ -450,14 +457,15 @@ function drawNotificationCard(
   image.fillRoundedRect(x, y, width, layout.height, fill, 8);
   image.drawRoundedRect(x, y, width, layout.height, stroke, 8);
   if (icon) {
-    image.bitBlt(icon, x + 10, y + 8, { transparentZero: true });
+    image.bitBlt(icon, x + CARD_ICON_X, y + CARD_ICON_Y, { transparentZero: true });
   }
   if (largeIcon) {
     image.bitBlt(largeIcon, x + width - 10 - LARGE_ICON_SIZE + ((LARGE_ICON_SIZE - largeIcon.width) >> 1), y + 8);
   }
+  const textX = cardTextX();
   for (let index = 0; index < layout.lines.length; index++) {
     const value = index === 0 ? 140 : selected ? 235 : 185;
-    image.drawText(font, x + CARD_TEXT_X, y + 7 + index * lineStep(font), layout.lines[index]!, value);
+    image.drawText(font, x + textX, y + 7 + index * lineStep(font), layout.lines[index]!, value);
   }
 }
 
@@ -621,11 +629,12 @@ export function drawNotificationHeader(image: GrayImage, font: UiFont, icon: Gra
   // The header row (icon + app name) and the body stack below the title's
   // line box, so a large UI font pushes them down instead of overlapping.
   const headerTop = top + font.lineHeight + DETAIL_HEADER_GAP;
-  const headerHeight = Math.max(ICON_SIZE, font.lineHeight);
+  const iconSize = notificationIconSize();
+  const headerHeight = Math.max(iconSize, font.lineHeight);
   let sourceX = contentX;
   if (icon) {
-    image.bitBlt(icon, contentX, headerTop + ((headerHeight - ICON_SIZE) >> 1), { transparentZero: true });
-    sourceX = contentX + ICON_SIZE + ICON_TEXT_GAP;
+    image.bitBlt(icon, contentX, headerTop + ((headerHeight - iconSize) >> 1), { transparentZero: true });
+    sourceX = contentX + iconSize + ICON_TEXT_GAP;
   }
   image.drawText(font, sourceX, centeredTextY(font, headerTop, headerHeight), sourceLabel, 150);
   return headerTop + headerHeight + DETAIL_BODY_GAP;

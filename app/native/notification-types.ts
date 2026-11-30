@@ -5,8 +5,17 @@
  * status bar, notification cards and views, the Glanceboard. 25 is the size
  * of the Pebble icons iPhone notifications use (app/graphics/pebble-icons.ts),
  * which are drawn on that pixel grid; Android's icons render at any size.
+ * Callers want notificationIconSize() (notification-icon-size.ts), which
+ * picks between this and a RayNeo iO's.
  */
 export const NOTIFICATION_ICON_SIZE = 25;
+
+/**
+ * And on a RayNeo iO (Android only, so never a Pebble icon): three quarters
+ * of that, as its default font and app icons are (graphics/ui-fonts.ts
+ * defaultUiFontSize).
+ */
+export const RAYNEO_IO_NOTIFICATION_ICON_SIZE = 19;
 
 export type AndroidNotificationAction = { index: number; title: string; enabled: boolean };
 export type AndroidNotification = {

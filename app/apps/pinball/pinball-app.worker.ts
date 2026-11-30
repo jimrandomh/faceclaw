@@ -36,6 +36,7 @@ import { buildSoundSequencePayload, type Step } from "../../ui/sound-effects";
 import { loadSoundEnabled, saveSoundEnabled } from "../../ui/sound-setting";
 import { type MenuItem } from "../../ui/menu";
 import { WindowMenu } from "../../ui/window-menu";
+import { onScreen, panelLayout, radiusOnScreen, tableView, type TableView } from "./table-view";
 import type { WorkerAppMessage, WorkerAppReply } from "../../ui/shell/worker-window";
 import type { Viewport } from "../../ui/viewport";
 import {
@@ -64,12 +65,8 @@ const TOP = 4;
 const BOTTOM = 256;
 const LANE_X = 232;
 const PANEL_X = 310;
-/**
- * Height the table and panel are drawn for: a min-height window's viewport
- * under the standard top bar. A taller viewport (the status bar folded into
- * the switcher row, a Tall or Full Screen display) centers the layout vertically.
- */
-const LAYOUT_HEIGHT = 260;
+// The table is drawn for a 260-row layout, and scaled down to a shorter
+// window's height (table-view.ts); the physics keeps these coordinates.
 
 const BALL_R = 6;
 /** Ball resting spot on the plunger, and where launches start. */
@@ -255,7 +252,8 @@ type PinballWindow = {
    * The viewport as the shell last sent it: besides the size above, what each
    * edge touches and the padding suggested there. The window menu's layers
    * lay out by it; the table and its panel are fixed art, drawn at the
-   * coordinates the physics runs in (see LAYOUT_HEIGHT).
+   * coordinates the physics runs in, or scaled down from them to a short
+   * window's height (table-view.ts).
    */
   viewport: Viewport;
   foreground: boolean;
@@ -916,48 +914,60 @@ function ballDrained(window: PinballWindow): void {
 
 // --- Painting ---------------------------------------------------------------
 
-let staticBackground: GrayImage | null = null;
+let staticBackground: { image: GrayImage; width: number; view: TableView } | null = null;
 
 /** Everything that never changes: walls, guides, slings, outlines, labels. */
-function getStaticBackground(window: PinballWindow): GrayImage {
-  if (staticBackground?.width === window.viewportWidth) return staticBackground;
-  const image = new GrayImage(window.viewportWidth, LAYOUT_HEIGHT, 0);
+function getStaticBackground(window: PinballWindow, view: TableView): GrayImage {
+  if (staticBackground && staticBackground.width === window.viewportWidth
+    && staticBackground.view.scale === view.scale && staticBackground.view.height === view.height) {
+    return staticBackground.image;
+  }
+  const image = new GrayImage(window.viewportWidth, view.height, 0);
   for (const segment of SEGMENTS) {
-    image.drawLine(segment.x0, segment.y0, segment.x1, segment.y1, segment.shade);
+    image.drawLine(onScreen(view, segment.x0), onScreen(view, segment.y0), onScreen(view, segment.x1), onScreen(view, segment.y1), segment.shade);
   }
   for (const bumper of BUMPERS) {
-    drawCircleOutline(image, bumper.x, bumper.y, bumper.r, 130);
+    drawCircleOutline(image, view, bumper.x, bumper.y, bumper.r, 130);
   }
-  image.drawText(smallFont, PANEL_X, 12, "Score", 140);
-  image.drawText(smallFont, PANEL_X, 84, "Ball", 140);
-  image.drawText(smallFont, PANEL_X, 148, "High", 140);
-  staticBackground = image;
+  const panel = panelLayout(view);
+  const panelX = onScreen(view, PANEL_X);
+  ["Score", "Ball", "High"].forEach((label, index) => {
+    image.drawText(smallFont, panelX + panel.stats[index]!.x, panel.stats[index]!.y, label, 140);
+  });
+  staticBackground = { image, width: window.viewportWidth, view };
   return image;
 }
 
-function fillCircle(image: GrayImage, cx: number, cy: number, r: number, shade: number): void {
-  for (let dy = -r; dy <= r; dy++) {
-    const half = Math.floor(Math.sqrt(r * r - dy * dy));
-    image.fillRect(Math.round(cx) - half, Math.round(cy) + dy, half * 2 + 1, 1, shade);
+/** A filled circle at a table position, of a table radius, as the view draws them. */
+function fillCircle(image: GrayImage, view: TableView, cx: number, cy: number, r: number, shade: number): void {
+  const x = Math.round(cx * view.scale);
+  const y = Math.round(cy * view.scale);
+  const radius = radiusOnScreen(view, r);
+  for (let dy = -radius; dy <= radius; dy++) {
+    const half = Math.floor(Math.sqrt(radius * radius - dy * dy));
+    image.fillRect(x - half, y + dy, half * 2 + 1, 1, shade);
   }
 }
 
-function drawCircleOutline(image: GrayImage, cx: number, cy: number, r: number, shade: number): void {
-  const samples = Math.max(24, Math.ceil(r * 8));
+function drawCircleOutline(image: GrayImage, view: TableView, cx: number, cy: number, r: number, shade: number): void {
+  const x = cx * view.scale;
+  const y = cy * view.scale;
+  const radius = Math.max(1, r * view.scale);
+  const samples = Math.max(24, Math.ceil(radius * 8));
   for (let i = 0; i < samples; i++) {
     const angle = (i / samples) * 2 * Math.PI;
-    image.setPixel(Math.round(cx + r * Math.cos(angle)), Math.round(cy + r * Math.sin(angle)), shade);
+    image.setPixel(Math.round(x + radius * Math.cos(angle)), Math.round(y + radius * Math.sin(angle)), shade);
   }
 }
 
-function drawFlipper(image: GrayImage, flipper: Flipper): void {
+function drawFlipper(image: GrayImage, view: TableView, flipper: Flipper): void {
   const angle = (flipper.angleDeg * Math.PI) / 180;
   const dirX = flipper.mirror * Math.cos(angle);
   const dirY = Math.sin(angle);
   // Capsule: stamped circles along the segment, thicker at the pivot.
   for (let t = 0; t <= FLIPPER_LEN; t += 2) {
     const r = t < 8 ? FLIPPER_R : FLIPPER_R - 1;
-    fillCircle(image, flipper.pivotX + t * dirX, flipper.pivotY + t * dirY, r, 255);
+    fillCircle(image, view, flipper.pivotX + t * dirX, flipper.pivotY + t * dirY, r, 255);
   }
 }
 
@@ -966,57 +976,58 @@ function paint(window: PinballWindow): Plane[] {
 }
 
 function paintContent(window: PinballWindow): GrayImage {
-  const image = getStaticBackground(window).clone();
+  const view = tableView(window.viewportHeight);
+  const image = getStaticBackground(window, view).clone();
   const now = Date.now();
 
   // Bumper caps: bright while flashing from a hit.
   for (let i = 0; i < BUMPERS.length; i++) {
     const bumper = BUMPERS[i]!;
     if (window.bumperFlashUntilMs[i]! > now) {
-      fillCircle(image, bumper.x, bumper.y, bumper.r - 2, 230);
+      fillCircle(image, view, bumper.x, bumper.y, bumper.r - 2, 230);
     } else {
-      fillCircle(image, bumper.x, bumper.y, 4, 170);
+      fillCircle(image, view, bumper.x, bumper.y, 4, 170);
     }
   }
   // Rollover lights.
   for (let i = 0; i < ROLLOVERS.length; i++) {
     const sensor = ROLLOVERS[i]!;
     if (window.rolloverLit[i]) {
-      fillCircle(image, sensor.x, sensor.y, 5, 220);
+      fillCircle(image, view, sensor.x, sensor.y, 5, 220);
     } else {
-      drawCircleOutline(image, sensor.x, sensor.y, 5, 110);
+      drawCircleOutline(image, view, sensor.x, sensor.y, 5, 110);
     }
   }
-  for (const flipper of window.flippers) drawFlipper(image, flipper);
+  for (const flipper of window.flippers) drawFlipper(image, view, flipper);
 
   // Ball with motion ghosts a few physics steps back, so its path reads at
   // the low frame rate the BLE link can deliver.
   if (window.ballState === "live") {
     const ghostA = window.trail[window.trail.length - 5];
     const ghostB = window.trail[window.trail.length - 9];
-    if (ghostB) fillCircle(image, ghostB[0], ghostB[1], BALL_R - 2, 60);
-    if (ghostA) fillCircle(image, ghostA[0], ghostA[1], BALL_R - 1, 110);
+    if (ghostB) fillCircle(image, view, ghostB[0], ghostB[1], BALL_R - 2, 60);
+    if (ghostA) fillCircle(image, view, ghostA[0], ghostA[1], BALL_R - 1, 110);
   }
-  fillCircle(image, window.ballX, window.ballY, BALL_R, 255);
+  fillCircle(image, view, window.ballX, window.ballY, BALL_R, 255);
 
   // Plunger power meter in the lane above the parked ball.
   if (window.ballState === "ready" && window.phase === "playing") {
     for (let i = 0; i < LAUNCH_SPEEDS.length; i++) {
       const y = PLUNGER_Y - 22 - i * 5;
       const shade = i < window.launchPower ? 230 : 70;
-      image.fillRect(Math.round(PLUNGER_X) - 8, y, 16, 3, shade);
+      image.fillRect(onScreen(view, PLUNGER_X - 8), onScreen(view, y), onScreen(view, 16), Math.max(1, onScreen(view, 3)), shade);
     }
   }
 
-  paintPanel(image, window);
+  paintPanel(image, window, view);
 
   if (window.toastUntilMs > now && window.toast) {
-    drawCenteredIn(image, mediumFont, LEFT, LANE_X - LEFT, 150, window.toast, 245);
+    drawCenteredIn(image, mediumFont, onScreen(view, LEFT), onScreen(view, LANE_X - LEFT), onScreen(view, 150), window.toast, 245);
   }
   if (window.phase === "paused") {
-    paintDialog(image, "PAUSED", [`${GESTURE_CLICK} resume`, `${GESTURE_DOUBLE_CLICK} leave`]);
+    paintDialog(image, view, "PAUSED", [`${GESTURE_CLICK} resume`, `${GESTURE_DOUBLE_CLICK} leave`]);
   } else if (window.phase === "game-over") {
-    paintDialog(image, "GAME OVER", [
+    paintDialog(image, view, "GAME OVER", [
       `score ${window.score}`,
       `${GESTURE_CLICK} new game`,
     ]);
@@ -1024,7 +1035,7 @@ function paintContent(window: PinballWindow): GrayImage {
   return centeredInViewport(window, image);
 }
 
-/** Place the fixed-height layout vertically centered in the window's viewport. */
+/** Place the layout vertically centered in the window's viewport (a full-size one in a taller window). */
 function centeredInViewport(window: PinballWindow, layout: GrayImage): GrayImage {
   if (layout.height === window.viewportHeight) return layout;
   const image = new GrayImage(window.viewportWidth, window.viewportHeight, 0);
@@ -1032,11 +1043,12 @@ function centeredInViewport(window: PinballWindow, layout: GrayImage): GrayImage
   return image;
 }
 
-function paintDialog(image: GrayImage, title: string, lines: string[]): void {
+/** A box of text over the middle of the playfield; its size is the text's, whatever the table's scale. */
+function paintDialog(image: GrayImage, view: TableView, title: string, lines: string[]): void {
   const width = 150;
   const height = 46 + lines.length * 20;
-  const x = LEFT + Math.round((LANE_X - LEFT - width) / 2);
-  const y = 80;
+  const x = Math.max(0, onScreen(view, LEFT + (LANE_X - LEFT) / 2) - width / 2);
+  const y = Math.max(0, Math.min(onScreen(view, 80), view.height - height));
   image.fillRect(x, y, width, height, 0);
   image.drawRect(x + 3, y + 3, width - 6, height - 6, 150);
   drawCenteredIn(image, mediumFont, x, width, y + 12, title, 245);
@@ -1045,23 +1057,23 @@ function paintDialog(image: GrayImage, title: string, lines: string[]): void {
   });
 }
 
-function paintPanel(image: GrayImage, window: PinballWindow): void {
-  image.drawText(largeFont, PANEL_X, 30, String(window.score), 235);
-  image.drawText(largeFont, PANEL_X, 102, `${window.ballsLeft}/${BALLS_PER_GAME}`, 235);
-  image.drawText(
-    largeFont,
-    PANEL_X,
-    166,
-    String(Math.max(window.highScore, window.score)),
-    235,
-  );
+function paintPanel(image: GrayImage, window: PinballWindow, view: TableView): void {
+  const panel = panelLayout(view);
+  const panelX = onScreen(view, PANEL_X);
+  const valueFont = panel.largeValues ? largeFont : mediumFont;
+  const values = [String(window.score), `${window.ballsLeft}/${BALLS_PER_GAME}`, String(Math.max(window.highScore, window.score))];
+  values.forEach((value, index) => {
+    const stat = panel.stats[index]!;
+    image.drawText(valueFont, panelX + stat.x, stat.y + panel.valueOffset, value, 235);
+  });
 
+  const [hintA, hintB] = panel.hintYs as [number, number];
   if (window.phase === "playing" && window.ballState === "ready") {
-    image.drawText(smallFont, PANEL_X, 216, `${GESTURE_SCROLL} power   ${GESTURE_CLICK} launch`, 115);
-    image.drawText(smallFont, PANEL_X, 236, `${GESTURE_DOUBLE_CLICK} pause`, 115);
+    image.drawText(smallFont, panelX, hintA, `${GESTURE_SCROLL} power   ${GESTURE_CLICK} launch`, 115);
+    image.drawText(smallFont, panelX, hintB, `${GESTURE_DOUBLE_CLICK} pause`, 115);
   } else {
-    image.drawText(smallFont, PANEL_X, 216, "Touch ring: both flippers", 115);
-    image.drawText(smallFont, PANEL_X, 236, `${GESTURE_DOUBLE_CLICK} pause`, 115);
+    image.drawText(smallFont, panelX, hintA, "Touch ring: both flippers", 115);
+    image.drawText(smallFont, panelX, hintB, `${GESTURE_DOUBLE_CLICK} pause`, 115);
   }
 }
 

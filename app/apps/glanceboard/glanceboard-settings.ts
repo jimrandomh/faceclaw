@@ -205,7 +205,8 @@ export type GlanceDepth = (typeof DEPTH_VALUES)[number];
 
 /**
  * Stereo depth of the board, in the firmware's depth units: the lenses shift
- * it by half this many pixels each, in opposite directions.
+ * it by half this many pixels each, in opposite directions. Read it through
+ * glanceDepth, which leaves it out on glasses with no room for the shift.
  */
 export const glanceDepthSetting = new ConfigSettingEnum<GlanceDepth>({
   id: "glanceboard-depth",
@@ -221,8 +222,20 @@ export const glanceDepthSetting = new ConfigSettingEnum<GlanceDepth>({
     "Moves the Glanceboard nearer (positive) or farther away (negative) by shifting it in opposite directions on the two lenses.",
 });
 
+/**
+ * Whether the Depth setting has a say: not on a RayNeo iO, whose screen the
+ * board fills from side to side, leaving no margin to shift it into.
+ */
+export function glanceDepthAdjustable(): boolean {
+  return !isRayNeoIoConfigured();
+}
+
+/**
+ * The board's depth on the paired glasses. The stored setting is kept where
+ * it does not apply, for a return to glasses where it does.
+ */
 export function glanceDepth(): number {
-  return Number(glanceDepthSetting.get());
+  return glanceDepthAdjustable() ? Number(glanceDepthSetting.get()) : 0;
 }
 
 /** Hairlines between the board's slots. */

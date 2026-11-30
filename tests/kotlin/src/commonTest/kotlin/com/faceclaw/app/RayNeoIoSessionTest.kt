@@ -43,6 +43,17 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
     @Volatile var pageOpen = false
     @Volatile var hangUps = 0
     private val controlsList = ArrayList<Int>()
+    /** What the phone asked of the heading stream (CTRL_COMPASS arguments), in order. */
+    private val compassArgsList = ArrayList<Int>()
+    val compassArgs: List<Int> get() = lock.withLock { compassArgsList.toList() }
+    /** The modes among them, leaving out the requests that only forget the calibration. */
+    val compassModes: List<Int> get() = compassArgs.filter { it and RayNeoIoProtocol.COMPASS_ARG_FORGET == 0 }
+    /** The sensor hub's stream did not start: no heading follows a start. */
+    @Volatile var compassSilent = false
+
+    /** COMPASS as the firmware sends it when the heading has moved. */
+    fun heading(deciDegrees: Int, accuracy: Int) =
+        notify(0xf0, byteArrayOf(0x1b, deciDegrees.toByte(), (deciDegrees ushr 8).toByte(), accuracy.toByte()))
     private val messagesList = ArrayList<ByteArray>()
     private val launcherList = ArrayList<String>()
     val launcher: List<String> get() = lock.withLock { launcherList.toList() }
@@ -160,6 +171,12 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
                 RayNeoIoProtocol.CTRL_QUERY -> if (faceclaw) notify(0xf0, ident())
                 RayNeoIoProtocol.CTRL_PAGE_OPEN, RayNeoIoProtocol.CTRL_KEEPALIVE -> { pageOpen = true; page(1, 0) }
                 RayNeoIoProtocol.CTRL_PAGE_CLOSE -> { pageOpen = false; page(0, 0) }
+                RayNeoIoProtocol.CTRL_COMPASS -> {
+                    val arg = p[3].toInt() and 255
+                    lock.withLock { compassArgsList.add(arg) }
+                    // A started stream reports where the wearer faces at once; so does one that forgot its offset.
+                    if (arg and 3 == RayNeoIoProtocol.COMPASS_MODE_HEADINGS && !compassSilent) heading(900, 0)
+                }
             }
             return
         }
@@ -529,6 +546,84 @@ class RayNeoIoSessionTest {
             s.glasses.notify(0xf0, byteArrayOf(7, 0, 1, 0, 0, 0, 0))
             s.core.interruptibleSleep.interrupt()
             assertTrue(awaitTrue(5_000) { s.pageUp() }, "touch did not reopen:\n" + s.tail())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun theHeadingStreamFollowsItsOwnersAndThePage() {
+        val s = IoSession()
+        s.core.configureCompositorScreen(540, 220)
+        val lock = s.platform.createLock()
+        val headings = ArrayList<String>()
+        s.core.addCompassListener(object : FaceclawCompassListener {
+            override fun onCompassEvent(command: Int, headingDegrees: Int, magneticAccuracy: Int, magneticAnomalies: Int,
+                orientationSource: Int, diagnosticFlags: Int, sampleTimeMs: Long) {
+                lock.withLock { headings.add("$command:$headingDegrees:$magneticAccuracy:$magneticAnomalies:$orientationSource:$diagnosticFlags") }
+            }
+        })
+        fun modes() = s.glasses.compassModes
+        fun skip(ms: Long) {
+            s.platform.offsetMs += ms
+            s.core.interruptibleSleep.interrupt()
+        }
+        try {
+            // wanted before there is a session: asked for once the page is up
+            s.core.setCompassEnabled("compass", true)
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1) }, s.tail())
+            // listeners get the G2's event: degrees, the sweep as the accuracy, GMRV, sample-matched
+            s.glasses.heading(3596, 3)
+            s.glasses.heading(1234, 2)
+            assertEquals(listOf("15:90:0:-1:2:130", "15:0:3:-1:2:130", "15:123:2:-1:2:130"), lock.withLock { headings.toList() })
+
+            // another owner changes nothing; the stream stops when the last one lets go
+            s.core.setCompassEnabled("glanceboard", true)
+            s.core.setCompassEnabled("compass", false)
+            sleepMs(300)
+            assertEquals(listOf(1), modes())
+            s.core.setCompassEnabled("glanceboard", false)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0) }, s.tail())
+
+            // a start no heading follows is asked for again, until one comes
+            s.glasses.compassSilent = true
+            s.core.setCompassEnabled("compass", true)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1) }, s.tail())
+            skip(3_100)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1) }, s.tail())
+            s.glasses.compassSilent = false
+            s.glasses.heading(100, 1)
+            skip(3_100)
+            sleepMs(300)
+            assertEquals(listOf(1, 0, 1, 1), modes())
+
+            // the wearer closed the page, which leaves the firmware streaming: stopped, then started with the page
+            s.glasses.pageOpen = false
+            s.glasses.page(0, 4)
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1, 0) }, s.tail())
+            s.glasses.notify(0xf0, byteArrayOf(7, 0, 1, 0, 0, 0, 0))
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1, 0, 1) }, s.tail())
+
+            // the wearer resets the sensor: the forget goes with the running mode, once, and restarts nothing
+            val asked = s.glasses.compassArgs.size
+            assertTrue(s.core.resetCompassCalibration())
+            assertTrue(awaitTrue(5_000) { s.glasses.compassArgs.size == asked + 1 }, s.tail())
+            assertEquals(RayNeoIoProtocol.COMPASS_MODE_HEADINGS or RayNeoIoProtocol.COMPASS_ARG_FORGET, s.glasses.compassArgs.last())
+            skip(3_100)
+            sleepMs(300)
+            assertEquals(asked + 1, s.glasses.compassArgs.size)
+
+            // a suspend closes the page from the phone: the stream goes with it
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { modes().last() == 0 }, s.tail())
+            // reset while nothing streams: said with the stop, for the next start
+            val stopped = s.glasses.compassArgs.size
+            assertTrue(s.core.resetCompassCalibration())
+            assertTrue(awaitTrue(5_000) { s.glasses.compassArgs.size == stopped + 1 }, s.tail())
+            assertEquals(RayNeoIoProtocol.COMPASS_MODE_STOP or RayNeoIoProtocol.COMPASS_ARG_FORGET, s.glasses.compassArgs.last())
         } finally {
             s.core.close()
         }

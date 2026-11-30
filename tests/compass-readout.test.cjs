@@ -23,9 +23,26 @@ const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} }
 const font = (size) => BdfFont.parse(fs.readFileSync(path.join(__dirname, `../app/fonts/terminus/ter-u${size}n.bdf`), 'utf8'));
 const small = font(18), large = font(32);
 const diagnostics = { magneticAccuracy: 3, magneticAnomalies: 2, orientationSource: 3, flags: 0x8c, sampleTimeMs: 1234 };
+/** A RayNeo iO's heading, as GlassesSessionIo.kt reports it: no anomalies, GMRV, sample-matched. */
+const ioDiagnostics = { magneticAccuracy: 3, magneticAnomalies: -1, orientationSource: 2, flags: 0x82, sampleTimeMs: 1234 };
+const compassTypes = load('app/native/compass-types.ts');
+
+/** The real wearer calibration over a settings store, for glasses of the given type. */
+function wearerCalibration(glasses, store = new Map()) {
+  return load('app/apps/compass/calibration.ts', {
+    '../../graphics/screen-size': { isRayNeoIoConfigured: () => glasses() === 'rayneo-io' },
+    '../../native/compass-types': compassTypes,
+    '../../native/settings-store': {
+      getStringSetting: (key, fallback) => store.has(key) ? store.get(key) : fallback,
+      setStringSetting: (key, value) => store.set(key, value),
+      getBooleanSetting: (key, fallback) => store.has(key) ? store.get(key) : fallback,
+      setBooleanSetting: (key, value) => store.set(key, value),
+    },
+  });
+}
 
 function compass(width = 576, height = 260, glasses = 'g2', viewport = bordered(width, height)) {
-  let listener, window;
+  let listener, window, resets = 0;
   class RecordingImage extends graphics.GrayImage {
     texts = [];
     drawText(font, x, y, text, value) {
@@ -38,9 +55,9 @@ function compass(width = 576, height = 260, glasses = 'g2', viewport = bordered(
   RecordingImage.prototype.clone = function () {
     const image = baseClone.call(this); Object.setPrototypeOf(image, RecordingImage.prototype); image.texts = []; return image;
   };
-  const calibration = { isCompassCalibrated: () => true, normalizeHeading: (v) => v };
+  const calibration = { ...wearerCalibration(() => glasses), isCompassCalibrated: () => true, normalizeHeading: (v) => v };
   const rose = load('app/apps/compass/compass-rose.ts', {
-    '../../graphics/image': { GrayImage: RecordingImage }, './calibration': calibration,
+    '../../graphics/image': { GrayImage: RecordingImage }, '../../native/compass-types': compassTypes, './calibration': calibration,
   });
   const app = load('app/apps/compass/compass-app.ts', {
     './_heading-style': load('app/apps/compass/_heading-style.ts', {}),
@@ -48,7 +65,8 @@ function compass(width = 576, height = 260, glasses = 'g2', viewport = bordered(
     '../../graphics/image': { GrayImage: RecordingImage }, '../../graphics/textwrap': textwrap,
     './compass-rose': rose,
     '../../native/compass': { COMPASS_CHANGED: 15, COMPASS_CALIBRATION_STARTED: 16, COMPASS_CALIBRATION_COMPLETE: 17,
-      addCompassListener: (fn) => { listener = fn; return () => {}; }, setCompassEnabled() {} },
+      addCompassListener: (fn) => { listener = fn; return () => {}; }, setCompassEnabled() {},
+      resetCompassCalibration: () => { resets += 1; } },
     '../../ui/metrics': { lineStep: (font) => font.lineHeight + 2 },
     '../../ui/shell/geometry': { screenCenterInViewportX: () => width / 2 - 32 },
     '../../ui/shell/in-process-window': {
@@ -57,16 +75,17 @@ function compass(width = 576, height = 260, glasses = 'g2', viewport = bordered(
     },
     '../../ui/shell/shell': { shell: { isWindowVisible: () => true } },
     '../../native/location-permissions': { hasLocationPermission: () => false },
-    '../../ui/dashboard-settings': { glassesHaveCompass: () => glasses === 'g2' },
+    '../../ui/dashboard-settings': { glassesHaveCompass: () => glasses !== 'g1' },
     './calibration': calibration,
     './calibration-layer': {}, './declination': { onDeclinationChanged: () => () => {} },
     './heading': { getNorthReference: () => 'magnetic', resolveHeading: (v) => ({ displayDegrees: v }) },
   }, { setInterval: () => 1, clearInterval() {} });
   const ctx = { stack: { getBaseSize: () => viewport, pop() {} } };
   app.createCompassAppWindow({ onClosed() {} });
-  return { menu: () => window.menuItems(),
+  return { menu: () => window.menuItems(), ctx, resets: () => resets,
     paint: () => window.baseLayer.paint(ctx),
     tap: () => window.baseLayer.handleInput({ type: 'click' }, ctx),
+    status: () => window.baseLayer.paint(ctx).texts.map((t) => t.text),
     heading: (info) => listener({ command: 15, headingDegrees: 359, diagnostics: info }) };
 }
 
@@ -140,4 +159,56 @@ test('glasses without a magnetometer say so and offer no calibration', () => {
   assert.equal(app.menu().length, 0);
   // ctx.stack has no push or topMatches here, so opening calibration would throw.
   app.tap();
+});
+
+test('a RayNeo iO asks for a turn until its magnetometer has swept, and a G2 never does', () => {
+  const hint = 'Turn around once to calibrate';
+  const io = compass(476, 192, 'rayneo-io');
+  assert.ok(!io.status().includes(hint), 'nothing to say before the first heading');
+  for (const [accuracy, asks] of [[0, true], [1, true], [2, false], [3, false]]) {
+    io.heading({ ...ioDiagnostics, magneticAccuracy: accuracy });
+    const texts = io.status();
+    assert.equal(texts.includes(hint), asks, `accuracy ${accuracy}`);
+    assert.ok(texts.includes(`Calibration: ${'●'.repeat(accuracy)}${'○'.repeat(3 - accuracy)}`), `accuracy ${accuracy}`);
+  }
+  const g2 = compass();
+  g2.heading({ ...diagnostics, magneticAccuracy: 0 });
+  assert.ok(!g2.status().includes(hint));
+});
+
+test('a RayNeo iO, which keeps its sensor calibration, can be told to forget it', () => {
+  const hint = 'Turn around once to calibrate';
+  const labels = (app) => Array.from(app.menu(), (item) => item.label);
+  assert.deepEqual(labels(compass()), ['Calibrate', 'North: Magnetic']);
+  const io = compass(476, 192, 'rayneo-io');
+  assert.deepEqual(labels(io), ['Calibrate', 'North: Magnetic', 'Reset sensor']);
+  io.heading(ioDiagnostics);
+  assert.ok(!io.status().includes(hint));
+
+  io.menu()[2].onSelect(io.ctx);
+  assert.equal(io.resets(), 1);
+  // Said at once, before the glasses' next heading reports the emptied range.
+  assert.ok(io.status().includes(hint) && io.status().includes('Calibration: ○○○'));
+  io.heading({ ...ioDiagnostics, magneticAccuracy: 2 });
+  assert.ok(!io.status().includes(hint));
+});
+
+test('the wearer calibration of a RayNeo iO is kept apart from a G2\'s', () => {
+  const store = new Map();
+  let glasses = 'g2';
+  const calibration = wearerCalibration(() => glasses, store);
+  calibration.setCompassOffset(12);
+  calibration.markCompassCalibrated();
+  assert.deepEqual([...store], [['compass.calibrationOffsetDegrees', '12'], ['compass.calibrated', true]]);
+
+  glasses = 'rayneo-io';
+  assert.equal(calibration.getCompassOffset(), 0);
+  assert.equal(calibration.isCompassCalibrated(), false);
+  calibration.setCompassOffset(-7);
+  calibration.markCompassCalibrated();
+  assert.equal(calibration.calibrateHeading(3), 356);
+
+  glasses = 'g2';
+  assert.equal(calibration.getCompassOffset(), 12);
+  assert.equal(calibration.calibrateHeading(3), 15);
 });

@@ -1,7 +1,7 @@
 import { type GrayImage } from "../../../graphics/image";
 import { hasLocationPermission } from "../../../native/location-permissions";
 import { addCompassListener, COMPASS_CHANGED, setCompassEnabled, type CompassDiagnostics } from "../../../native/compass";
-import { isCompassCalibrated, normalizeHeading } from "../../compass/calibration";
+import { isCompassCalibrated, needsCalibrationTurn, normalizeHeading } from "../../compass/calibration";
 import {
   cardinalDirection,
   createCompassBackground,
@@ -71,7 +71,7 @@ export class CompassWidget implements GlanceWidget {
 
   private statusText(): string | null {
     if (this.rawHeading === null) return "Waiting for compass";
-    if (!isCompassCalibrated()) return "Uncalibrated";
+    if (!isCompassCalibrated() || needsCalibrationTurn(this.diagnostics)) return "Uncalibrated";
     if (getNorthReference() === "true" && getDeclinationAvailability() !== "available") return "Magnetic";
     return null;
   }

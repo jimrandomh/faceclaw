@@ -409,6 +409,22 @@ object RayNeoIoProtocol {
     const val CTRL_PAGE_OPEN = 2
     const val CTRL_PAGE_CLOSE = 3
     const val CTRL_KEEPALIVE = 4
+    /**
+     * `[0x10][stream][6][arg]`: the heading stream. The argument's low two bits are the mode
+     * below, bit 2 is [COMPASS_ARG_FORGET], and its high nibble picks an axis mapping, 0 for the
+     * device's own. Keep in sync with faceclaw-rayneo-cfw patches/cfw.h (CTRL_COMPASS,
+     * COMPASS_ARG_*) and patches/compass.c.
+     */
+    const val CTRL_COMPASS = 6
+    const val COMPASS_MODE_STOP = 0
+    /** [KIND_COMPASS] records, each time the heading has moved. */
+    const val COMPASS_MODE_HEADINGS = 1
+    /**
+     * With either mode: forget the magnetometer's calibration, which FaceclawCFW-IO/17 keeps from
+     * one start of the stream to the next. Older firmware ignores the bit (its calibration starts
+     * over with every start).
+     */
+    const val COMPASS_ARG_FORGET = 0x04
     /** Records up to this many bytes per packet (IDENT reports the firmware's maxChunk). */
     const val DEFAULT_MAX_CHUNK = 240
     /** The page closes this long after the last PAGE_OPEN/KEEPALIVE. */
@@ -450,6 +466,7 @@ object RayNeoIoProtocol {
     const val KIND_IDENT = 0x11
     const val KIND_PAGE = 0x13
     const val KIND_DIAG = 0x15
+    const val KIND_COMPASS = 0x1b
     const val KIND_ALS = 0x1f
 
     /** `[01|03][stream][ordinal u16][lens][size u16][crc u16]`: the G2 ACK body, one per lens. */
@@ -527,6 +544,33 @@ object RayNeoIoProtocol {
         if (payload.size < 25 || (payload[0].toInt() and 255) != KIND_ALS) return null
         val body = payload.copyOfRange(1, 25)
         return if (body[0].toInt() == 65 && body[1].toInt() == 76 && body[2].toInt() == 1) body else null
+    }
+
+    const val COMPASS_ACCURACY_MAX = 3
+    private const val DECI_DEGREES_PER_DEGREE = 10
+    private const val DEGREES_PER_TURN = 360
+
+    /**
+     * [accuracy] 0..[COMPASS_ACCURACY_MAX]: how much of its range the magnetometer has swept since
+     * the glasses booted or were last told to forget it (before FaceclawCFW-IO/17, since the stream
+     * started). The firmware takes the middle of that range as the sensor's offset, so a heading is
+     * only good once the wearer has turned around.
+     */
+    class CompassReport(@JvmField val headingDeciDegrees: Int, @JvmField val accuracy: Int) {
+        /** The heading to the nearest degree, 0..359. */
+        val headingDegrees: Int get() = ((headingDeciDegrees + DECI_DEGREES_PER_DEGREE / 2) / DECI_DEGREES_PER_DEGREE) % DEGREES_PER_TURN
+    }
+
+    /**
+     * COMPASS `[1b][heading u16 LE deci-degrees][accuracy u8]`: the magnetic heading the wearer
+     * faces, tilt-compensated on the glasses (faceclaw-rayneo-cfw patches/compass.c), or null.
+     */
+    @JvmStatic
+    fun parseCompass(payload: ByteArray): CompassReport? {
+        if (payload.size < 4 || (payload[0].toInt() and 255) != KIND_COMPASS) return null
+        val heading = (payload[1].toInt() and 255) or ((payload[2].toInt() and 255) shl 8)
+        if (heading >= DEGREES_PER_TURN * DECI_DEGREES_PER_DEGREE) return null
+        return CompassReport(heading, (payload[3].toInt() and 255).coerceAtMost(COMPASS_ACCURACY_MAX))
     }
 
     /** PAGE `[13][state][reason]`: state 1 open. */
