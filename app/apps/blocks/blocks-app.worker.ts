@@ -24,6 +24,7 @@ import { buildSoundSequencePayload, type Step } from "../../ui/sound-effects";
 import { loadSoundEnabled, saveSoundEnabled } from "../../ui/sound-setting";
 import { type MenuItem } from "../../ui/menu";
 import { WindowMenu } from "../../ui/window-menu";
+import { boardLayout, COLS, ROWS, STAT_VALUE_OFFSET, statValueFits, type BoardLayout } from "./board-layout";
 import type { WorkerAppMessage, WorkerAppReply } from "../../ui/shell/worker-window";
 import type { Viewport } from "../../ui/viewport";
 import {
@@ -41,18 +42,19 @@ const largeFont = getFont("terminus32");
 const mediumFont = getFont("terminus24");
 const smallFont = getDefaultSmallFont();
 
-const COLS = 10;
-const ROWS = 20;
-const CELL = 12;
+// The board's cell size and the rows the layout takes follow the window's
+// height (board-layout.ts); its columns are fixed.
 const BOARD_X = 60;
-const BOARD_Y = 10;
 const PANEL_X = 230;
-/**
- * Height the layout above is drawn for: a min-height window's viewport under
- * the standard top bar. A taller viewport (the status bar folded into the
- * switcher row, a Tall or Full Screen display) centers it vertically.
- */
-const LAYOUT_HEIGHT = 260;
+/** The preview box's padding round a four-cell piece, and its drop under the "Next" label. */
+const PREVIEW_PADDING = 8;
+const PREVIEW_TOP = 22;
+/** The stats column, right of the preview box. */
+const STAT_GAP = 40;
+/** The full layout's two hint lines, up from the board's bottom. */
+const HINT_OFFSETS = [50, 28];
+/** A shrunken layout's hints: a line each, this far under the preview box. */
+const COMPACT_HINT_GAP = 6;
 
 /**
  * Gravity starts here and speeds up with score (see dropIntervalMs). Slow
@@ -160,7 +162,7 @@ type BlocksWindow = {
    * The viewport as the shell last sent it: besides the size above, what each
    * edge touches and the padding suggested there. The window menu's layers
    * lay out by it; the game's own layout is fixed art that keeps its place
-   * (see LAYOUT_HEIGHT).
+   * and shrinks to a short window's height (board-layout.ts).
    */
   viewport: Viewport;
   foreground: boolean;
@@ -627,22 +629,31 @@ function paint(window: BlocksWindow): Plane[] {
 }
 
 function paintContent(window: BlocksWindow): GrayImage {
-  const image = new GrayImage(window.viewportWidth, LAYOUT_HEIGHT, 0);
-  image.drawRect(BOARD_X - 2, BOARD_Y - 2, COLS * CELL + 4, ROWS * CELL + 4, 120);
+  const layout = boardLayout(window.viewportHeight);
+  const { cell, boardY, boardHeight } = layout;
+  const boardWidth = COLS * cell;
+  const image = new GrayImage(window.viewportWidth, layout.height, 0);
+  image.drawRect(BOARD_X - 2, boardY - 2, boardWidth + 4, boardHeight + 4, 120);
   if (window.phase === "paused") {
     // Hide the board so pausing can't be used to study the stack.
-    drawCenteredIn(image, mediumFont, BOARD_X, COLS * CELL, BOARD_Y + 90, "PAUSED", 230);
-    drawCenteredIn(image, smallFont, BOARD_X, COLS * CELL, BOARD_Y + 130, `${GESTURE_CLICK} resume`, 150);
-    drawCenteredIn(image, smallFont, BOARD_X, COLS * CELL, BOARD_Y + 150, `${GESTURE_DOUBLE_CLICK} leave`, 150);
+    const middle = boardY + boardHeight / 2;
+    drawCenteredIn(image, headingFont("PAUSED", boardWidth), BOARD_X, boardWidth, middle - 30, "PAUSED", 230);
+    drawCenteredIn(image, smallFont, BOARD_X, boardWidth, middle + 10, `${GESTURE_CLICK} resume`, 150);
+    drawCenteredIn(image, smallFont, BOARD_X, boardWidth, middle + 30, `${GESTURE_DOUBLE_CLICK} leave`, 150);
   } else {
-    paintBoard(image, window);
-    if (window.phase === "game-over") paintGameOver(image);
+    paintBoard(image, window, layout);
+    if (window.phase === "game-over") paintGameOver(image, layout);
   }
-  paintPanel(image, window);
+  paintPanel(image, window, layout);
   return centeredInViewport(window, image);
 }
 
-/** Place the fixed-height layout vertically centered in the window's viewport. */
+/** The font of a heading over the board: the medium one where the board is wide enough for it. */
+function headingFont(text: string, width: number): typeof smallFont {
+  return mediumFont.measureText(text) <= width ? mediumFont : smallFont;
+}
+
+/** Place the layout vertically centered in the window's viewport (a full-size one in a taller window). */
 function centeredInViewport(window: BlocksWindow, layout: GrayImage): GrayImage {
   if (layout.height === window.viewportHeight) return layout;
   const image = new GrayImage(window.viewportWidth, window.viewportHeight, 0);
@@ -650,11 +661,12 @@ function centeredInViewport(window: BlocksWindow, layout: GrayImage): GrayImage 
   return image;
 }
 
-function paintBoard(image: GrayImage, window: BlocksWindow): void {
+function paintBoard(image: GrayImage, window: BlocksWindow, layout: BoardLayout): void {
+  const { cell, boardY } = layout;
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
       const shade = window.board[y * COLS + x]!;
-      if (shade !== 0) drawCell(image, x, y, shade);
+      if (shade !== 0) drawCell(image, layout, x, y, shade);
     }
   }
   if (window.phase !== "playing") return;
@@ -666,30 +678,31 @@ function paintBoard(image: GrayImage, window: BlocksWindow): void {
   for (const [cx, cy] of pieceCells(window)) {
     const x = window.pieceX + cx;
     if (ghostY + cy >= 0 && ghostY > window.pieceY) {
-      image.drawRect(BOARD_X + x * CELL, BOARD_Y + (ghostY + cy) * CELL, CELL - 1, CELL - 1, 70);
+      image.drawRect(BOARD_X + x * cell, boardY + (ghostY + cy) * cell, cell - 1, cell - 1, 70);
     }
-    if (window.pieceY + cy >= 0) drawCell(image, x, window.pieceY + cy, shade);
+    if (window.pieceY + cy >= 0) drawCell(image, layout, x, window.pieceY + cy, shade);
   }
 }
 
-function drawCell(image: GrayImage, x: number, y: number, shade: number): void {
-  drawTile(image, BOARD_X + x * CELL, BOARD_Y + y * CELL, shade);
+function drawCell(image: GrayImage, layout: BoardLayout, x: number, y: number, shade: number): void {
+  drawTile(image, BOARD_X + x * layout.cell, layout.boardY + y * layout.cell, layout.cell, shade);
 }
 
 /**
- * One beveled tile (CELL - 1 square, leaving a 1px gap): lit top and left
- * edges, shadowed bottom and right, stepping in over two rings to a raised
- * face. The face keeps the piece's shade, so pieces stay distinguishable by
+ * One beveled tile (a square a pixel short of the cell's pitch, leaving a
+ * 1px gap): lit top and left edges, shadowed bottom and right, stepping in
+ * over two rings to a raised face, as far as a shrunken tile has room for.
+ * The face keeps the piece's shade, so pieces stay distinguishable by
  * brightness after 4bpp quantization.
  */
-function drawTile(image: GrayImage, x: number, y: number, shade: number): void {
-  const size = CELL - 1;
+function drawTile(image: GrayImage, x: number, y: number, cell: number, shade: number): void {
+  const size = cell - 1;
   const lit = (amount: number): number => Math.round(shade + (255 - shade) * amount);
   const dim = (factor: number): number => Math.round(shade * factor);
   image.fillRect(x, y, size, size, dim(0.8));
   drawBevelRing(image, x, y, size, lit(0.6), dim(0.4), shade);
-  drawBevelRing(image, x + 1, y + 1, size - 2, lit(0.3), dim(0.6), shade);
-  image.fillRect(x + 3, y + 3, size - 6, size - 6, shade);
+  if (size > 4) drawBevelRing(image, x + 1, y + 1, size - 2, lit(0.3), dim(0.6), shade);
+  if (size > 6) image.fillRect(x + 3, y + 3, size - 6, size - 6, shade);
 }
 
 /** A square's 1px edge: light along the top and left, dark along the bottom and right, mid at the two mixed corners. */
@@ -710,19 +723,21 @@ function drawBevelRing(
   image.setPixel(x, y + size - 1, mid);
 }
 
-function paintGameOver(image: GrayImage): void {
-  const boxY = BOARD_Y + 70;
-  image.fillRect(BOARD_X, boxY, COLS * CELL, 100, 0);
-  image.drawRect(BOARD_X + 4, boxY + 4, COLS * CELL - 8, 92, 150);
-  drawCenteredIn(image, mediumFont, BOARD_X, COLS * CELL, boxY + 16, "GAME", 245);
-  drawCenteredIn(image, mediumFont, BOARD_X, COLS * CELL, boxY + 40, "OVER", 245);
-  drawCenteredIn(image, smallFont, BOARD_X, COLS * CELL, boxY + 70, `${GESTURE_CLICK} new game`, 150);
+function paintGameOver(image: GrayImage, layout: BoardLayout): void {
+  const boardWidth = COLS * layout.cell;
+  const boxY = Math.round(layout.boardY + layout.boardHeight / 2) - 50;
+  image.fillRect(BOARD_X, boxY, boardWidth, 100, 0);
+  image.drawRect(BOARD_X + 4, boxY + 4, boardWidth - 8, 92, 150);
+  drawCenteredIn(image, mediumFont, BOARD_X, boardWidth, boxY + 16, "GAME", 245);
+  drawCenteredIn(image, mediumFont, BOARD_X, boardWidth, boxY + 40, "OVER", 245);
+  drawCenteredIn(image, smallFont, BOARD_X, boardWidth, boxY + 70, `${GESTURE_CLICK} new game`, 150);
 }
 
-function paintPanel(image: GrayImage, window: BlocksWindow): void {
-  image.drawText(smallFont, PANEL_X, BOARD_Y, "Next", 140);
-  const previewBoxSize = 4 * CELL + 16;
-  const previewY = BOARD_Y + 22;
+function paintPanel(image: GrayImage, window: BlocksWindow, layout: BoardLayout): void {
+  const { cell, boardY, boardHeight } = layout;
+  image.drawText(smallFont, PANEL_X, boardY, "Next", 140);
+  const previewBoxSize = 4 * cell + 2 * PREVIEW_PADDING;
+  const previewY = boardY + PREVIEW_TOP;
   image.drawRect(PANEL_X, previewY, previewBoxSize, previewBoxSize, 90);
   const def = PIECE_DEFS[window.nextPieceIndex]!;
   const cells = PIECE_ROTATIONS[window.nextPieceIndex]![0]!;
@@ -730,24 +745,37 @@ function paintPanel(image: GrayImage, window: BlocksWindow): void {
   const maxX = Math.max(...cells.map(([x]) => x));
   const minY = Math.min(...cells.map(([, y]) => y));
   const maxY = Math.max(...cells.map(([, y]) => y));
-  const offsetX = PANEL_X + Math.round((previewBoxSize - (maxX - minX + 1) * CELL) / 2);
-  const offsetY = previewY + Math.round((previewBoxSize - (maxY - minY + 1) * CELL) / 2);
+  const offsetX = PANEL_X + Math.round((previewBoxSize - (maxX - minX + 1) * cell) / 2);
+  const offsetY = previewY + Math.round((previewBoxSize - (maxY - minY + 1) * cell) / 2);
   for (const [cx, cy] of cells) {
-    drawTile(image, offsetX + (cx - minX) * CELL, offsetY + (cy - minY) * CELL, def.shade);
+    drawTile(image, offsetX + (cx - minX) * cell, offsetY + (cy - minY) * cell, cell, def.shade);
   }
 
-  const statX = PANEL_X + previewBoxSize + 40;
-  drawStat(image, statX, BOARD_Y + 10, "Score", String(window.score));
-  drawStat(image, statX, BOARD_Y + 70, "Lines", String(window.lines));
-  drawStat(image, statX, BOARD_Y + 130, "Level", String(level(window)));
+  const statX = PANEL_X + previewBoxSize + STAT_GAP;
+  const valueFont = statValueFits(layout, largeFont.lineHeight) ? largeFont : mediumFont;
+  const stats: [string, string][] = [["Score", String(window.score)], ["Lines", String(window.lines)], ["Level", String(level(window))]];
+  stats.forEach(([label, value], index) => {
+    const y = layout.statTop + index * layout.statStep;
+    image.drawText(smallFont, statX, y, label, 140);
+    image.drawText(valueFont, statX, y + STAT_VALUE_OFFSET, value, 235);
+  });
 
-  image.drawText(smallFont, PANEL_X, 200, `${GESTURE_SCROLL} move   ${GESTURE_CLICK} rotate`, 115);
-  image.drawText(smallFont, PANEL_X, 222, `${GESTURE_LONG_PRESS} drop   ${GESTURE_DOUBLE_CLICK} pause`, 115);
-}
-
-function drawStat(image: GrayImage, x: number, y: number, label: string, value: string): void {
-  image.drawText(smallFont, x, y, label, 140);
-  image.drawText(largeFont, x, y + 18, value, 235);
+  const boardBottom = boardY + boardHeight;
+  if (layout.full) {
+    image.drawText(smallFont, PANEL_X, boardBottom - HINT_OFFSETS[0]!, `${GESTURE_SCROLL} move   ${GESTURE_CLICK} rotate`, 115);
+    image.drawText(smallFont, PANEL_X, boardBottom - HINT_OFFSETS[1]!, `${GESTURE_LONG_PRESS} drop   ${GESTURE_DOUBLE_CLICK} pause`, 115);
+    return;
+  }
+  // No row is clear of the stats in a short window: the hints go a line
+  // each in the column under the preview box, as many as fit there.
+  const hints = [`${GESTURE_SCROLL} move`, `${GESTURE_CLICK} rotate`, `${GESTURE_LONG_PRESS} drop`, `${GESTURE_DOUBLE_CLICK} pause`];
+  const step = smallFont.lineHeight + 2;
+  let y = previewY + previewBoxSize + COMPACT_HINT_GAP;
+  for (const hint of hints) {
+    if (y + smallFont.lineHeight > boardBottom) break;
+    image.drawText(smallFont, PANEL_X, y, hint, 115);
+    y += step;
+  }
 }
 
 function drawCenteredIn(

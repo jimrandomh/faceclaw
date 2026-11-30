@@ -8,6 +8,7 @@ import {
   setBooleanSetting,
   setStringSetting,
 } from "~/native/settings-store";
+import { screenHeight } from "~/graphics/screen-size";
 import { getDefaultSmallFont } from "~/graphics/ui-fonts";
 import { wrapText } from "~/graphics/textwrap";
 import {
@@ -487,6 +488,27 @@ export function fullScreenAvailable(): boolean {
   return position === "bottom" || position === "popup";
 }
 
+/** Height of the stock band, the window the Band display modes place (ui/shell/geometry.ts MIN_WINDOW_HEIGHT). */
+export const BAND_WINDOW_HEIGHT = 288;
+
+/**
+ * Whether the Band display modes are available: on a screen with rows to
+ * spare round a band. A RayNeo iO's 220 rows are fewer than the band's, so
+ * there every band is the whole height, which is Tall.
+ */
+export function bandModesAvailable(): boolean {
+  return screenHeight() > BAND_WINDOW_HEIGHT;
+}
+
+function isBandLayout(value: string): boolean {
+  return value.startsWith("band-");
+}
+
+/** A display mode the paired glasses or the app switcher's position rules out. */
+function displayLayoutUnavailable(value: string): boolean {
+  return value === "fullscreen" ? !fullScreenAvailable() : isBandLayout(value) && !bandModesAvailable();
+}
+
 // Until 2026-10-10 the display mode ("576x288" band, "576x480" tall,
 // "640x480" full panel) and the band's vertical position were separate
 // settings, globally and per app.
@@ -504,6 +526,12 @@ function legacyDisplayLayout(): DisplayLayout {
   return LEGACY_MODE_LAYOUTS[mode] ?? legacyBand(getStringSetting("display.verticalPosition", "middle"));
 }
 
+/** The display mode while none is chosen: the legacy settings' or the default band, or Tall where there are no bands. */
+function unsetDisplayLayout(): DisplayLayout {
+  const layout = legacyDisplayLayout();
+  return isBandLayout(layout) && !bandModesAvailable() ? "tall" : layout;
+}
+
 export const displayLayoutSetting = new ConfigSettingEnumWithLegacy<DisplayLayout>({
   id: "display-mode",
   label: "Display mode",
@@ -511,10 +539,10 @@ export const displayLayoutSetting = new ConfigSettingEnumWithLegacy<DisplayLayou
   defaultValue: "band-middle",
   values: DISPLAY_LAYOUT_VALUES,
   formatValue: displayLayoutLabel,
-  isDisabled: (value) => value === "fullscreen" && !fullScreenAvailable(),
+  isDisabled: displayLayoutUnavailable,
   description:
     "Band: the stock 288px-tall window, at the height in your field of view you choose. Tall: full-height windows. Full Screen: full-height windows across the display's whole width; it needs the app switcher at the bottom or as a popup, and turns depth off, since windows reach the display's edges. Navigate and Terminal can override this. Open apps reopen in the new size.",
-}, legacyDisplayLayout);
+}, unsetDisplayLayout);
 
 // The deepest setting either way depends on the Border setting; see uiDepthSetting.
 const UI_DEPTH_VALUES_UNFRAMED = ["-64", "-48", "-32", "-16", "0", "16", "32", "48", "64"] as const;
@@ -895,7 +923,7 @@ function appDisplayLayoutSetting(appId: string, defaultValue: AppDisplayLayout):
     defaultValue,
     values: appId === "terminal" ? ["default", "global", ...DISPLAY_LAYOUT_VALUES] : ["global", ...DISPLAY_LAYOUT_VALUES],
     formatValue: (value) => value === "default" ? "Tall sessions (default)" : value === "global" ? "Use global" : displayLayoutLabel(value),
-    isDisabled: (value) => value === "fullscreen" && !fullScreenAvailable(),
+    isDisabled: displayLayoutUnavailable,
     description: appId === "terminal"
       ? "Display mode for Terminal. The default keeps session windows tall and the terminals list in the global mode. Use global follows Display settings for all Terminal windows. Resizing an open session reconnects its view at the new size."
       : "Display mode for Navigate. Choose a Band to leave more of your field of view clear, or Use global to follow Display settings. Applies to the current route too.",

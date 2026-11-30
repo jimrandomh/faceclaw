@@ -19,8 +19,10 @@ const DESCRIPTIONS = {
 
 /**
  * The display mode: how much of the display windows use (a band at one of
- * five heights, Tall, or Full Screen where the layout allows it), with a
- * line about the selected one. Not immersive, and the mode is saved as the
+ * five heights where the screen has rows to spare round one, Tall, or Full
+ * Screen where the layout allows it), with a line about the selected one.
+ * Skipped where that leaves nothing to choose: a RayNeo iO beside a side
+ * strip has only Tall. Not immersive, and the mode is saved as the
  * selection moves, so this window itself shows each mode as it really is
  * (the dashboard controller moves or resizes it, and every other window).
  */
@@ -33,10 +35,15 @@ export class DisplayModePage implements OnboardingPage {
     draw: (args) => this.drawRow(args),
   });
 
+  applies(): boolean {
+    return availableLayouts().length > 1;
+  }
+
   enter(): void {
-    // Full Screen comes and goes with the layout; where the layout doesn't
-    // allow it, a saved Full Screen shows as Tall, as the shell does.
-    const values = displayLayoutSetting.values.filter((value) => !displayLayoutSetting.isDisabled(value));
+    // Full Screen comes and goes with the layout, and the bands with the
+    // glasses; a saved mode that isn't on offer shows as Tall, as the shell
+    // lays it out.
+    const values = availableLayouts();
     const index = values.indexOf(displayLayoutSetting.get());
     this.menu.setItems(values, index >= 0 ? index : values.indexOf("tall"));
   }
@@ -93,6 +100,11 @@ export class DisplayModePage implements OnboardingPage {
   private drawRow({ image, item: layout, x, y, selected }: MenuDrawArgs<DisplayLayout>): void {
     image.drawText(onboardingFont("body"), x + PAGE_TEXT_INSET, y + LIST_ROW_TEXT_INSET, displayLayoutSetting.displayValue(layout), selected ? 255 : 190);
   }
+}
+
+/** The display modes on offer now. */
+function availableLayouts(): DisplayLayout[] {
+  return displayLayoutSetting.values.filter((value) => !displayLayoutSetting.isDisabled(value));
 }
 
 function description(layout: DisplayLayout): string {

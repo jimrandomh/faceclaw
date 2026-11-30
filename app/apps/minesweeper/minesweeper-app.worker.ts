@@ -44,6 +44,7 @@ import {
   type InputEvent,
 } from "../../ui/gestures";
 import { clamp } from "../../util/numeric-util";
+import { BOARD_FRAME, cellSize, COLS, panelLayout, ROWS, scaled, STAT_VALUE_OFFSET } from "./board-layout";
 
 declare const global: any;
 
@@ -51,13 +52,10 @@ const largeFont = getFont("terminus32");
 const mediumFont = getFont("terminus24");
 const smallFont = getDefaultSmallFont();
 
-const COLS = 12;
-const ROWS = 9;
-const CELL = 26;
-/** How far outside its cells the board's frame is drawn. */
-const BOARD_FRAME = 2;
 /** Gap between the board's cells and the panel to their right. */
 const PANEL_GAP = 28;
+/** Fonts for a cell's count, largest first: the first whose line fits the cell is used. */
+const COUNT_FONTS = [mediumFont, getFont("terminus16"), getFont("terminus12")];
 
 const DIFFICULTIES = [
   { name: "Easy", mines: 14 },
@@ -677,35 +675,43 @@ function paint(window: MinesweeperWindow): Plane[] {
   return windowMenu(window).paint();
 }
 
-/** Top-left corner of the board's cells, in viewport coordinates. */
-type BoardOrigin = { x: number; y: number };
+/** Top-left corner of the board's cells, in viewport coordinates, and their pitch. */
+type BoardOrigin = { x: number; y: number; cell: number };
 
 /**
  * Where the board goes: its frame, the outermost thing drawn toward the
- * window's top and left edges, sits at the padding suggested for them. The
- * board is a fixed size and the panel hangs off its right side, so the whole
- * layout moves with it and nothing is placed from the other two edges.
+ * window's top and left edges, sits at the padding suggested for them. Its
+ * cells are as large as the window's height allows, up to their full size
+ * (board-layout.ts), and the panel hangs off its right side, so the whole
+ * layout moves with it and nothing is placed from the right edge.
  */
 function boardOrigin(window: MinesweeperWindow): BoardOrigin {
   const { padding } = window.viewport;
-  return { x: padding.left + BOARD_FRAME, y: padding.top + BOARD_FRAME };
+  return {
+    x: padding.left + BOARD_FRAME,
+    y: padding.top + BOARD_FRAME,
+    cell: cellSize(window.viewportHeight - padding.top - padding.bottom),
+  };
 }
 
 function paintContent(window: MinesweeperWindow): GrayImage {
   const image = new GrayImage(window.viewportWidth, window.viewportHeight, 0);
   const board = boardOrigin(window);
+  const boardWidth = COLS * board.cell;
+  const boardHeight = ROWS * board.cell;
   image.drawRect(
     board.x - BOARD_FRAME,
     board.y - BOARD_FRAME,
-    COLS * CELL + 2 * BOARD_FRAME,
-    ROWS * CELL + 2 * BOARD_FRAME,
+    boardWidth + 2 * BOARD_FRAME,
+    boardHeight + 2 * BOARD_FRAME,
     120,
   );
   if (window.phase === "paused") {
     // Hide the board so pausing can't be used to study it off the clock.
-    drawCenteredIn(image, mediumFont, board.x, COLS * CELL, board.y + 80, "PAUSED", 230);
-    drawCenteredIn(image, smallFont, board.x, COLS * CELL, board.y + 120, `${GESTURE_CLICK} resume`, 150);
-    drawCenteredIn(image, smallFont, board.x, COLS * CELL, board.y + 140, `${GESTURE_DOUBLE_CLICK} leave`, 150);
+    const middle = board.y + Math.round(boardHeight / 2);
+    drawCenteredIn(image, mediumFont, board.x, boardWidth, middle - 37, "PAUSED", 230);
+    drawCenteredIn(image, smallFont, board.x, boardWidth, middle + 3, `${GESTURE_CLICK} resume`, 150);
+    drawCenteredIn(image, smallFont, board.x, boardWidth, middle + 23, `${GESTURE_DOUBLE_CLICK} leave`, 150);
   } else {
     paintBoard(image, window, board);
   }
@@ -714,6 +720,7 @@ function paintContent(window: MinesweeperWindow): GrayImage {
 }
 
 function paintBoard(image: GrayImage, window: MinesweeperWindow, board: BoardOrigin): void {
+  const { cell } = board;
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
       paintCell(image, window, board, x, y);
@@ -723,21 +730,23 @@ function paintBoard(image: GrayImage, window: MinesweeperWindow, board: BoardOri
   // row-select it spans the whole selected row; in column-select it marks the
   // cell (games over show neither).
   if (window.phase !== "playing") return;
-  const cx = board.x + window.cursorX * CELL;
-  const cy = board.y + window.cursorY * CELL;
+  const cx = board.x + window.cursorX * cell;
+  const cy = board.y + window.cursorY * cell;
   if (window.selectMode === "row") {
-    image.drawRect(board.x - 1, cy - 1, COLS * CELL + 1, CELL + 1, 255);
-    image.drawRect(board.x, cy, COLS * CELL - 1, CELL - 1, 255);
+    image.drawRect(board.x - 1, cy - 1, COLS * cell + 1, cell + 1, 255);
+    image.drawRect(board.x, cy, COLS * cell - 1, cell - 1, 255);
   } else {
-    image.drawRect(cx - 1, cy - 1, CELL + 1, CELL + 1, 255);
-    image.drawRect(cx, cy, CELL - 1, CELL - 1, 255);
+    image.drawRect(cx - 1, cy - 1, cell + 1, cell + 1, 255);
+    image.drawRect(cx, cy, cell - 1, cell - 1, 255);
   }
 }
 
 function paintCell(image: GrayImage, window: MinesweeperWindow, board: BoardOrigin, x: number, y: number): void {
+  const { cell } = board;
+  const face = cell - 1;
   const index = y * COLS + x;
-  const cx = board.x + x * CELL;
-  const cy = board.y + y * CELL;
+  const cx = board.x + x * cell;
+  const cy = board.y + y * cell;
   const state = window.cellState[index]!;
   const isMine = window.mines[index] === 1;
   const gameOver = window.phase === "lost";
@@ -745,73 +754,92 @@ function paintCell(image: GrayImage, window: MinesweeperWindow, board: BoardOrig
   if (state === CELL_REVEALED || (gameOver && isMine)) {
     if (isMine) {
       // The fatal mine gets an inverted cell so it stands out.
-      if (index === window.explodedIndex) image.fillRect(cx, cy, CELL - 1, CELL - 1, 200);
-      drawMine(image, cx, cy, index === window.explodedIndex ? 1 : 220);
+      if (index === window.explodedIndex) image.fillRect(cx, cy, face, face, 200);
+      drawMine(image, cx, cy, cell, index === window.explodedIndex ? 1 : 220);
       return;
     }
-    image.drawRect(cx, cy, CELL - 1, CELL - 1, 22);
+    image.drawRect(cx, cy, face, face, 22);
     const count = window.counts[index]!;
     if (count > 0) {
       const digit = String(count);
-      const dx = cx + Math.round((CELL - 1 - mediumFont.measureText(digit)) / 2);
-      image.drawText(mediumFont, dx, cy + 1, digit, COUNT_SHADES[count]!);
+      const font = COUNT_FONTS.find((candidate) => candidate.lineHeight <= face) ?? COUNT_FONTS[COUNT_FONTS.length - 1]!;
+      const dx = cx + Math.round((face - font.measureText(digit)) / 2);
+      // A full-size cell's digit sits a row down; smaller ones are centred the same way.
+      image.drawText(font, dx, cy + Math.max(0, Math.ceil((face - font.lineHeight) / 2)), digit, COUNT_SHADES[count]!);
     }
     return;
   }
 
   // Hidden (or flagged) cell face.
-  image.fillRect(cx, cy, CELL - 1, CELL - 1, 55);
+  image.fillRect(cx, cy, face, face, 55);
   if (state === CELL_FLAGGED) {
-    drawFlag(image, cx, cy, 245);
+    drawFlag(image, cx, cy, cell, 245);
     // A flag that turned out wrong gets crossed out at game over.
     if (gameOver && !isMine) {
-      image.drawLine(cx + 3, cy + 3, cx + CELL - 5, cy + CELL - 5, 255);
-      image.drawLine(cx + CELL - 5, cy + 3, cx + 3, cy + CELL - 5, 255);
+      const near = scaled(3, cell);
+      const far = cell - scaled(5, cell);
+      image.drawLine(cx + near, cy + near, cx + far, cy + far, 255);
+      image.drawLine(cx + far, cy + near, cx + near, cy + far, 255);
     }
   }
 }
 
-function drawFlag(image: GrayImage, cx: number, cy: number, shade: number): void {
-  image.drawLine(cx + 10, cy + 5, cx + 10, cy + 20, shade);
-  image.fillRect(cx + 11, cy + 5, 7, 4, shade);
-  image.fillRect(cx + 11, cy + 9, 4, 3, shade);
-  image.drawLine(cx + 7, cy + 20, cx + 13, cy + 20, shade);
+/** A flag on its pole and base, drawn for a full-size cell and scaled to this one. */
+function drawFlag(image: GrayImage, cx: number, cy: number, cell: number, shade: number): void {
+  const at = (length: number): number => scaled(length, cell);
+  const poleX = cx + at(10);
+  const top = cy + at(5);
+  const base = cy + at(20);
+  image.drawLine(poleX, top, poleX, base, shade);
+  image.fillRect(poleX + 1, top, Math.max(2, at(7)), Math.max(2, at(4)), shade);
+  image.fillRect(poleX + 1, top + Math.max(2, at(4)), Math.max(1, at(4)), Math.max(1, at(3)), shade);
+  image.drawLine(poleX - at(3), base, poleX + at(3), base, shade);
 }
 
-function drawMine(image: GrayImage, cx: number, cy: number, shade: number): void {
-  const centerX = cx + Math.floor((CELL - 1) / 2);
-  const centerY = cy + Math.floor((CELL - 1) / 2);
+function drawMine(image: GrayImage, cx: number, cy: number, cell: number, shade: number): void {
+  const centerX = cx + Math.floor((cell - 1) / 2);
+  const centerY = cy + Math.floor((cell - 1) / 2);
+  const radius = scaled(6, cell);
+  const spike = scaled(9, cell);
+  const diagonal = scaled(7, cell);
   // A rounded blob plus four spikes reads as a mine at this size.
-  image.fillRoundedRect(centerX - 6, centerY - 6, 13, 13, shade, 6);
-  image.drawLine(centerX - 9, centerY, centerX + 9, centerY, shade);
-  image.drawLine(centerX, centerY - 9, centerX, centerY + 9, shade);
-  image.drawLine(centerX - 7, centerY - 7, centerX + 7, centerY + 7, shade);
-  image.drawLine(centerX - 7, centerY + 7, centerX + 7, centerY - 7, shade);
+  image.fillRoundedRect(centerX - radius, centerY - radius, 2 * radius + 1, 2 * radius + 1, shade, radius);
+  image.drawLine(centerX - spike, centerY, centerX + spike, centerY, shade);
+  image.drawLine(centerX, centerY - spike, centerX, centerY + spike, shade);
+  image.drawLine(centerX - diagonal, centerY - diagonal, centerX + diagonal, centerY + diagonal, shade);
+  image.drawLine(centerX - diagonal, centerY + diagonal, centerX + diagonal, centerY - diagonal, shade);
 }
 
-/** The stats and gesture hints beside the board, laid out down from its top. */
+/** The stats and gesture hints beside the board: stats down from its top, the hints (or the result) up from its bottom. */
 function paintPanel(image: GrayImage, window: MinesweeperWindow, board: BoardOrigin): void {
-  const x = board.x + COLS * CELL + PANEL_GAP;
-  drawStat(image, x, board.y, "Mines", String(mineCount(window) - window.flagCount));
-  drawStat(image, x, board.y + 62, "Time", formatElapsed(elapsedMs(window)));
-  image.drawText(smallFont, x, board.y + 126, DIFFICULTIES[window.difficultyIndex]!.name, 140);
+  const x = board.x + COLS * board.cell + PANEL_GAP;
+  const over = window.phase === "won" || window.phase === "lost";
+  const layout = panelLayout(board.cell, smallFont.lineHeight, mediumFont.lineHeight, over);
+  const valueFont = layout.largeValues ? largeFont : mediumFont;
+  drawStat(image, valueFont, x + layout.mines.x, board.y + layout.mines.y, "Mines", String(mineCount(window) - window.flagCount));
+  drawStat(image, valueFont, x + layout.time.x, board.y + layout.time.y, "Time", formatElapsed(elapsedMs(window)));
+  if (layout.difficultyY !== null) {
+    image.drawText(smallFont, x, board.y + layout.difficultyY, DIFFICULTIES[window.difficultyIndex]!.name, 140);
+  }
 
-  if (window.phase === "won" || window.phase === "lost") {
-    image.drawText(mediumFont, x, board.y + 152, window.phase === "won" ? "CLEARED!" : "BOOM!", 250);
-    image.drawText(smallFont, x, board.y + 178, `${GESTURE_CLICK} new game`, 150);
-    image.drawText(smallFont, x, board.y + 198, `${GESTURE_LONG_PRESS} menu`, 150);
+  const [hintA, hintB] = layout.hintYs.map((y) => board.y + y) as [number, number];
+  if (over) {
+    const [resultY, lineA, lineB] = layout.resultYs.map((y) => board.y + y) as [number, number, number];
+    image.drawText(mediumFont, x, resultY, window.phase === "won" ? "CLEARED!" : "BOOM!", 250);
+    image.drawText(smallFont, x, lineA, `${GESTURE_CLICK} new game`, 150);
+    image.drawText(smallFont, x, lineB, `${GESTURE_LONG_PRESS} menu`, 150);
   } else if (window.selectMode === "row") {
-    image.drawText(smallFont, x, board.y + 186, `${GESTURE_SCROLL} row   ${GESTURE_CLICK} pick`, 115);
-    image.drawText(smallFont, x, board.y + 208, `${GESTURE_DOUBLE_CLICK} pause`, 115);
+    image.drawText(smallFont, x, hintA, `${GESTURE_SCROLL} row   ${GESTURE_CLICK} pick`, 115);
+    image.drawText(smallFont, x, hintB, `${GESTURE_DOUBLE_CLICK} pause`, 115);
   } else {
-    image.drawText(smallFont, x, board.y + 186, `${GESTURE_SCROLL} cell   ${GESTURE_CLICK} dig`, 115);
-    image.drawText(smallFont, x, board.y + 208, `${GESTURE_LONG_PRESS} flag   ${GESTURE_DOUBLE_CLICK} rows`, 115);
+    image.drawText(smallFont, x, hintA, `${GESTURE_SCROLL} cell   ${GESTURE_CLICK} dig`, 115);
+    image.drawText(smallFont, x, hintB, `${GESTURE_LONG_PRESS} flag   ${GESTURE_DOUBLE_CLICK} rows`, 115);
   }
 }
 
-function drawStat(image: GrayImage, x: number, y: number, label: string, value: string): void {
+function drawStat(image: GrayImage, valueFont: typeof smallFont, x: number, y: number, label: string, value: string): void {
   image.drawText(smallFont, x, y, label, 140);
-  image.drawText(largeFont, x, y + 18, value, 235);
+  image.drawText(valueFont, x, y + STAT_VALUE_OFFSET, value, 235);
 }
 
 function formatElapsed(totalMs: number): string {

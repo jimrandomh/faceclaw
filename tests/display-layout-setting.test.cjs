@@ -10,6 +10,8 @@ function settingsFixture(store = new Map()) {
       setStringSetting: (k, v) => store.set(k, v),
       getBooleanSetting: (k, d) => store.get(k) ?? d, setBooleanSetting: (k, v) => store.set(k, v),
     };
+    // The paired glasses' screen: a RayNeo iO's 220 rows, else a G2's 480.
+    if (id.includes('screen-size')) return { screenHeight: () => (store.get('deviceType') === 'rayneo-io' ? 220 : 480) };
     if (id.includes('brightness-curve')) return require('../.test-build/app/g2/brightness-curve.js');
     if (id.includes('animation-speed')) return require('../.test-build/app/ui/animation-speed.js');
     return { Layer: class {}, ASSISTANT_MODEL_CHOICES: [] };
@@ -127,13 +129,12 @@ test('Full Screen is offered only with a bottom or popup app switcher', () => {
     ['Band · Top', 'Band · High', 'Band · Middle', 'Band · Low', 'Band · Bottom', 'Tall', 'Full Screen']);
 });
 
-test('a RayNeo iO defaults the app switcher to the left, and keeps a chosen position and the band', () => {
+test('a RayNeo iO defaults the app switcher to the left, and keeps a chosen position', () => {
   const store = new Map();
   const api = settingsFixture(store);
   assert.equal(api.appSwitcherPositionSetting.get(), 'bottom');
   api.glassesTypeSetting.set('rayneo-io');
   assert.equal(api.appSwitcherPositionSetting.get(), 'left');
-  assert.equal(api.displayLayoutSetting.get(), 'band-middle');
   assert.equal(store.has('display.appSwitcherPosition'), false);
   // A stored position is the user's, on either glasses.
   api.appSwitcherPositionSetting.set('right');
@@ -170,4 +171,45 @@ test('only a G2 has a compass', () => {
   assert.equal(api.glassesHaveCompass(), false);
   api.glassesTypeSetting.set('g2');
   assert.equal(api.glassesHaveCompass(), true);
+});
+
+test('a screen with no rows to spare round a band has no Band modes: a RayNeo iO starts Tall and offers Tall, or Full Screen too', () => {
+  const store = new Map();
+  const api = settingsFixture(store);
+  const offered = (setting) => Array.from(setting.values.filter((value) => !setting.isDisabled(value)));
+  const bands = ['band-top', 'band-high', 'band-middle', 'band-low', 'band-bottom'];
+  // A G2: every band, and Full Screen with the default bottom switcher.
+  assert.equal(api.bandModesAvailable(), true);
+  assert.equal(api.displayLayoutSetting.get(), 'band-middle');
+  assert.deepEqual(offered(api.displayLayoutSetting), [...bands, 'tall', 'fullscreen']);
+
+  // A RayNeo iO's 220 rows are fewer than the band's 288: unset, the mode is Tall, which is what a band is there.
+  api.glassesTypeSetting.set('rayneo-io');
+  assert.equal(api.bandModesAvailable(), false);
+  assert.equal(api.BAND_WINDOW_HEIGHT, 288);
+  assert.equal(api.displayLayoutSetting.get(), 'tall');
+  assert.equal(store.has('display.layout'), false, 'nothing is stored, so the mode keeps following the glasses');
+  // Beside its default side strip only Tall is left; with a bottom row or a popup, Full Screen too.
+  assert.deepEqual(offered(api.displayLayoutSetting), ['tall']);
+  api.appSwitcherPositionSetting.set('bottom');
+  assert.deepEqual(offered(api.displayLayoutSetting), ['tall', 'fullscreen']);
+  // Stepping through the setting skips the bands.
+  assert.equal(api.displayLayoutSetting.next('tall'), 'fullscreen');
+  assert.equal(api.displayLayoutSetting.next('fullscreen'), 'tall');
+  // The apps' own modes lose their bands the same way.
+  assert.deepEqual(offered(api.terminalDisplayLayoutSetting), ['default', 'global', 'tall', 'fullscreen']);
+  assert.deepEqual(offered(api.navigateDisplayLayoutSetting), ['global', 'tall', 'fullscreen']);
+
+  // A band chosen on a G2 stays stored, and is on offer again when a G2 is back.
+  api.glassesTypeSetting.set('g2');
+  api.displayLayoutSetting.set('band-low');
+  api.glassesTypeSetting.set('rayneo-io');
+  assert.equal(api.displayLayoutSetting.get(), 'band-low');
+  assert.equal(api.displayLayoutSetting.isDisabled('band-low'), true);
+  api.glassesTypeSetting.set('g2');
+  assert.equal(api.displayLayoutSetting.isDisabled('band-low'), false);
+  // The legacy settings' band reads as Tall on the iO too, and as itself on a G2.
+  const legacy = settingsFixture(new Map([['display.verticalPosition', 'upper'], ['deviceType', 'rayneo-io']]));
+  assert.equal(legacy.displayLayoutSetting.get(), 'tall');
+  assert.equal(settingsFixture(new Map([['display.mode', '640x480'], ['deviceType', 'rayneo-io']])).displayLayoutSetting.get(), 'fullscreen');
 });

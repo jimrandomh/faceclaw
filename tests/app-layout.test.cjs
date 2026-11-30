@@ -23,7 +23,8 @@ function geometry(screen = { width: 640, height: 480 }) {
     }
     if (name === '../viewport') return require('../.test-build/app/ui/viewport.js');
     assert.equal(name, '../dashboard-settings');
-    return settings;
+    // The settings geometry reads, and the band's height, which it takes from there.
+    return { ...settings, BAND_WINDOW_HEIGHT: 288 };
   } };
   vm.runInNewContext(js(read('app/ui/shell/geometry.ts')), context);
   const rect = (mode, appId) => ({ ...context.exports.appViewportRect(mode, appId) });
@@ -1295,10 +1296,14 @@ test('Navigate resize preserves its active route and window, and remeasures an o
   const window = { windowId: 'test', viewportWidth: 640, viewportHeight: 452, viewport: bordered(640, 452),
     menu: { resize: (size) => { menuSize = size; } }, lastSubmittedFingerprint: 'old' };
   const route = { destination: 'Home' };
+  let mapResets = 0, mapRefreshes = 0;
   const resize = resizeHandler('app/apps/navigate/navigate-app.worker.ts', {
     window, route, phase: 'navigating', render: () => { paints++; }, sameViewport,
-  });
+    resetMapState: () => { mapResets++; }, maybeRefreshMap: () => { mapRefreshes++; },
+  }, ['MAP_SIZE', 'mapPaneSize', 'mapDimensions']);
   resize(bordered(576, 260));
+  // The map pane beside the guidance panel is 260 square in either window: the map shown is kept.
+  assert.deepEqual([mapResets, mapRefreshes], [0, 0]);
   assert.equal(window.viewportHeight, 260);
   assert.equal(window.viewportWidth, 576);
   assert.deepEqual(window.viewport, bordered(576, 260));
@@ -1311,6 +1316,12 @@ test('Navigate resize preserves its active route and window, and remeasures an o
   resize(edged(576, 260, 'top'));
   assert.equal(paints, 2);
   assert.deepEqual(menuSize, edged(576, 260, 'top'));
+  assert.deepEqual([mapResets, mapRefreshes], [0, 0]);
+  // A window shorter than the map pane (a RayNeo iO's) gets a pane its own height, and a map fetched to fit it.
+  resize(bordered(476, 192));
+  assert.deepEqual([mapResets, mapRefreshes, paints], [1, 1, 3]);
+  resize(bordered(476, 164));
+  assert.deepEqual([mapResets, mapRefreshes], [2, 2]);
 });
 
 test('Terminal resize keeps the view identity, negotiates its grid and skips position-only changes', () => {

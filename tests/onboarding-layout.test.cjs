@@ -12,8 +12,46 @@ function setting(value, values) {
     writes: [], displayValue: (v) => v[0].toUpperCase() + v.slice(1) };
 }
 
+/**
+ * A stand-in for menu-core's Menu, for pages that paint one: it keeps the
+ * selection, clamped, and paints every row through the page's draw
+ * callback, a row pitch apart from the box's top.
+ */
+function menuModule() {
+  class Menu {
+    constructor(options) {
+      this.options = options;
+      this.items = options.items ?? [];
+      this.selectedIndex = options.selectedIndex ?? 0;
+    }
+    get selectedItem() { return this.items[this.selectedIndex] ?? null; }
+    select(index) { this.selectedIndex = index; }
+    setItems(items, index = 0) { this.items = items; this.selectedIndex = index; }
+    async handleInput(event) {
+      const step = event.type === 'scroll-down' ? 1 : event.type === 'scroll-up' ? -1 : 0;
+      this.selectedIndex = Math.max(0, Math.min(this.items.length - 1, this.selectedIndex + step));
+      return step !== 0;
+    }
+    paint(image, box, focused) {
+      this.box = box;
+      this.focused = focused;
+      let y = box.y;
+      this.items.forEach((item, index) => {
+        const pitch = this.options.getHeight(item, box.width);
+        // Rows past the box's bottom are scrolled to, not drawn.
+        if (y + pitch > box.y + box.height) return;
+        this.options.draw({ image, item, index, x: box.x, y, width: box.width, height: pitch - (this.options.rowGap ?? 0),
+          selected: index === this.selectedIndex });
+        y += pitch;
+      });
+    }
+  }
+  const real = require('../.test-build/app/ui/menu-core.js');
+  return { Menu, MENU_HIGHLIGHT_FILL: real.MENU_HIGHLIGHT_FILL, MENU_HIGHLIGHT_STROKE: real.MENU_HIGHLIGHT_STROKE };
+}
+
 // The onboarding pages over G2 glasses (640x480), or a RayNeo iO's 540x220 screen.
-function harness(glasses = 'g2') {
+function harness(glasses = 'g2', mocks = {}) {
   const screen = glasses === 'rayneo-io' ? { width: 540, height: 220 } : { width: 640, height: 480 };
   const settings = {
     glassesTypeSetting: setting(glasses, ['g2', 'rayneo-io']),
@@ -27,6 +65,7 @@ function harness(glasses = 'g2') {
     '../../ui/shell/geometry': { MIN_WINDOW_HEIGHT: 288, SIDEBAR_WIDTH: 64, TOP_BAR_HEIGHT: 28,
       switcherSingleRowHeight: () => (glasses === 'rayneo-io' ? 28 : 36),
       screenWidth: () => screen.width, screenHeight: () => screen.height },
+    ...mocks,
   });
   return { settings, screen, load };
 }
@@ -206,18 +245,46 @@ test('on a RayNeo iO the text size page recommends and starts on 12px, its defau
   page.handleInput({ type: 'click' }, { next: () => {} });
 });
 
-test('on a RayNeo iO the layout page recommends and starts on Left, and fits the 540x220 screen', () => {
-  const { load, settings } = harness('rayneo-io');
+test('on a RayNeo iO the layout page recommends and starts on Left, as a list beside one diagram that fits the 540x220 screen', () => {
+  const { load, settings } = harness('rayneo-io', { '../../ui/menu-core': menuModule(),
+    '../../ui/metrics': { LIST_ROW_TEXT_INSET: 4, listRowHeight: (f) => f.lineHeight + 8 } });
   const { LayoutPage, recommendedLayout } = load('app/apps/onboarding/layout-page.ts');
   assert.equal(recommendedLayout(), 'left');
   const page = new LayoutPage();
-  const image = recorder(540, 220);
-  page.paint(image, true, unbordered(540, 220).padding);
-  const captions = image.calls.filter((call) => call.kind === 'text').map((call) => call.text);
-  assert.ok(captions.includes('Left (Recommended)'));
-  assert.ok(captions.includes('Bottom'));
+  const paint = () => { const image = recorder(540, 220); page.paint(image, true, unbordered(540, 220).padding); return image; };
+  let image = paint();
+  const texts = (from) => from.calls.filter((call) => call.kind === 'text');
+  // Two rows of four diagrams would be a few pixels each here: the layouts are a list, in the grid's order, one under the other.
+  const rows = ['Bottom', 'Popup', 'Left (Recommended)', 'Right'].map((label) => texts(image).find((call) => call.text === label));
+  assert.ok(rows.every(Boolean));
+  assert.ok(rows.every((row) => row.x === rows[0].x));
+  for (let i = 1; i < rows.length; i++) assert.equal(rows[i].y - rows[i - 1].y, FONTS.body + 8);
+  assert.ok(rows[3].y + FONTS.body <= 220, 'every row is on the screen');
+  // One diagram, of the selected layout, right of the list and as large as fits beside it under the heading: the display's shape.
+  const areas = image.calls.filter((call) => call.kind === 'outline' && call.value === 30);
+  assert.equal(areas.length, 1);
+  const [area] = areas;
+  const listRight = rows[0].x + 'Left (Recommended)'.length * 8;
+  assert.ok(area.x > listRight && area.x + area.w <= 540 && area.y + area.h <= 220, JSON.stringify(area));
+  assert.ok(area.w >= 216, `a diagram at 40% of the display or more (${area.w}px wide)`);
+  assert.ok(Math.abs(area.w / area.h - 540 / 220) < 0.06, 'the display\'s shape');
+  assert.ok(area.y >= rows[0].y - 4 - 1, 'level with the list');
+  // Left has no depth: no note under its diagram. Popup, two rows up, has.
+  assert.equal(texts(image).filter((call) => call.text === 'Customizable Depth').length, 0);
+  page.handleInput({ type: 'scroll-up' }, { next() {} });
+  image = paint();
+  const depth = texts(image).filter((call) => call.text === 'Customizable Depth');
+  assert.equal(depth.length, 1);
+  const popupArea = image.calls.find((call) => call.kind === 'outline' && call.value === 30);
+  assert.deepEqual([popupArea.x, popupArea.y, popupArea.w, popupArea.h], [area.x, area.y, area.w, area.h], 'every layout\'s diagram is the same size');
+  assert.ok(depth[0].y >= popupArea.y + popupArea.h && depth[0].y + FONTS.detail <= 220);
+  // Swipes stop at the list's ends, and a tap saves the selected layout.
+  for (let i = 0; i < 6; i++) page.handleInput({ type: 'scroll-down' }, { next() {} });
   page.handleInput({ type: 'click' }, { next() {} });
-  assert.deepEqual(settings.appSwitcherPositionSetting.writes, ['left']);
+  assert.deepEqual(settings.appSwitcherPositionSetting.writes, ['right']);
+  page.handleInput({ type: 'scroll-up' }, { next() {} });
+  page.handleInput({ type: 'click' }, { next() {} });
+  assert.deepEqual(settings.appSwitcherPositionSetting.writes, ['right', 'left']);
   // The G2 still recommends Bottom.
   assert.equal(harness().load('app/apps/onboarding/layout-page.ts').recommendedLayout(), 'bottom');
 });
@@ -351,4 +418,67 @@ test('the display mode page offers Full Screen only where the layout allows it, 
   assert.equal(menu.selectedItem, 'tall');
   page.handleInput({ type: 'click' }, nav);
   assert.equal(settings.displayLayoutSetting.value, 'tall');
+});
+
+test('the onboarding fonts are three quarters the size on a RayNeo iO, where detail text matches its default UI font', () => {
+  const sizes = (rayNeoIo) => {
+    const load = loader({}, {
+      '../../graphics/bdffont': { getFont: () => null, getTerminusFont: () => null },
+      '../../graphics/installed-fonts': { ensurePreinstalledFonts() {}, installedFontPath: (file) => `/fonts/${file}` },
+      '../../graphics/screen-size': { isRayNeoIoConfigured: () => rayNeoIo },
+      '../../graphics/ttf-font': { TtfFont: { load: (path, size) => ({ path, size }) } },
+    });
+    const { onboardingFont } = load('app/apps/onboarding/onboarding-fonts.ts');
+    return Object.fromEntries(['hero', 'title', 'body', 'detail'].map((role) => {
+      const font = onboardingFont(role);
+      assert.equal(font.path, '/fonts/Roboto-Regular.ttf');
+      return [role, font.size];
+    }));
+  };
+  assert.deepEqual(sizes(false), { hero: 44, title: 26, body: 20, detail: 16 });
+  assert.deepEqual(sizes(true), { hero: 33, title: 20, body: 15, detail: 12 });
+});
+
+test('the display mode page offers only the modes the glasses and layout allow, and is skipped when that is one', () => {
+  // The display mode setting as dashboard-settings.ts has it: no bands on a screen too short for one, Full Screen only off a side strip.
+  const state = { rayNeoIo: false, sideStrip: false, value: 'band-middle', writes: [] };
+  const values = ['band-top', 'band-high', 'band-middle', 'band-low', 'band-bottom', 'tall', 'fullscreen'];
+  const displayLayoutSetting = {
+    values,
+    isDisabled: (value) => (value === 'fullscreen' ? state.sideStrip : value.startsWith('band-') && state.rayNeoIo),
+    get: () => state.value,
+    set: (value) => { state.value = value; state.writes.push(value); },
+    displayValue: (value) => value,
+  };
+  const load = loader({}, {
+    './onboarding-fonts': { onboardingFont: font },
+    '../../ui/dashboard-settings': { displayLayoutSetting },
+    '../../ui/menu-core': menuModule(),
+    '../../ui/metrics': { LIST_ROW_TEXT_INSET: 4, listRowHeight: (f) => f.lineHeight + 8 },
+  });
+  const { DisplayModePage } = load('app/apps/onboarding/display-mode-page.ts');
+  const page = new DisplayModePage();
+  // The rows listed in a window tall enough to show them all.
+  const rows = () => {
+    page.enter();
+    const image = recorder(576, 452);
+    page.paint(image, true, bordered(576, 452).padding);
+    return image.calls.filter((call) => call.kind === 'text' && values.includes(call.text)).map((call) => call.text);
+  };
+  // A G2 with a bottom row: all seven, starting on the saved band.
+  assert.equal(page.applies(), true);
+  assert.deepEqual(rows(), values);
+  // A RayNeo iO with a bottom row or popup: Tall or Full Screen, starting on Tall since its saved band is not on offer.
+  state.rayNeoIo = true;
+  assert.equal(page.applies(), true);
+  assert.deepEqual(rows(), ['tall', 'fullscreen']);
+  page.handleInput({ type: 'scroll-down' }, { next() {} });
+  assert.deepEqual(state.writes, ['fullscreen'], 'the mode is saved as the selection moves');
+  // Beside the iO's default side strip only Tall is left: nothing to choose, so the flow skips the page.
+  state.sideStrip = true;
+  assert.equal(page.applies(), false);
+  // A G2 beside a side strip still has its bands and Tall.
+  state.rayNeoIo = false;
+  assert.equal(page.applies(), true);
+  assert.deepEqual(rows(), values.slice(0, 6));
 });

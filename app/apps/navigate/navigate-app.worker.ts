@@ -95,9 +95,14 @@ import { drawManeuverGlyph } from "./maneuver-icons";
 
 declare const global: any;
 
+/**
+ * Side of the square map pane beside the guidance panel, in a window with
+ * the rows for it; a shorter window (every one on a RayNeo iO) gets a pane
+ * as tall as itself (mapPaneSize).
+ */
 const MAP_SIZE = 260;
-/** The guidance panel's region beside the map pane, and how far in its content starts. */
-const PANEL_X = MAP_SIZE + 10;
+/** The guidance panel's region, right of the map pane, and how far in its content starts. */
+const PANEL_GAP = 10;
 const PANEL_INSET = 8;
 /** Clear space between the footer hint line and what ends above it (the idle list, the map-mode map). */
 const FOOTER_GAP = 8;
@@ -355,7 +360,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       // The layout follows the padding as well as the size, so a change to
       // what the edges touch alone is laid out and painted again too.
       if (sameViewport(window.viewport, message.viewport)) break;
-      const mapSize = phase === "map" ? mapDimensions() : null;
+      const mapSize = mapDimensions();
       window.viewportWidth = message.viewport.width;
       window.viewportHeight = message.viewport.height;
       window.viewport = message.viewport;
@@ -363,12 +368,10 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       window.lastSubmittedFingerprint = "";
       // The map is fetched at the size it is shown at: only a change to that
       // needs a new one.
-      if (mapSize) {
-        const resized = mapDimensions();
-        if (resized.width !== mapSize.width || resized.height !== mapSize.height) {
-          resetMapState();
-          maybeRefreshMap();
-        }
+      const resized = mapDimensions();
+      if (resized.width !== mapSize.width || resized.height !== mapSize.height) {
+        resetMapState();
+        maybeRefreshMap();
       }
       render();
       break;
@@ -898,14 +901,21 @@ function maybeRefreshMap(): void {
     });
 }
 
+/** Side of the square map pane beside the guidance panel: MAP_SIZE, or the window's height where that is less. */
+function mapPaneSize(): number {
+  return window ? Math.max(1, Math.min(MAP_SIZE, window.viewportHeight)) : MAP_SIZE;
+}
+
 /**
  * The map's size: the pane beside the guidance panel, or in map mode the
  * whole window down to the footer hint.
  */
 function mapDimensions(): { width: number; height: number } {
-  return phase === "map" && window
-    ? { width: window.viewportWidth, height: Math.max(1, footerY(window.viewport) - FOOTER_GAP) }
-    : { width: MAP_SIZE, height: MAP_SIZE };
+  if (phase === "map" && window) {
+    return { width: window.viewportWidth, height: Math.max(1, footerY(window.viewport) - FOOTER_GAP) };
+  }
+  const size = mapPaneSize();
+  return { width: size, height: size };
 }
 
 /** Keep every Nth point (ends always included) to bound the overlay URL size. */
@@ -1600,25 +1610,26 @@ const PANEL_ETA_GAP = 6;
 
 function paintNavigating(image: GrayImage, win: NavWindow): void {
   // Map pane (left).
+  const mapSize = mapPaneSize();
   if (mapImage) {
     image.bitBlt(mapImage, 0, 0);
     if (mapMode === "follow") {
       // Head heading relative to the map's up (its render bearing); no
       // compass reading yet means "up", i.e. the direction of travel.
       const angle = headHeadingDeg === null ? 0 : headHeadingDeg - mapFetchedBearingDeg;
-      drawChevron(image, MAP_SIZE / 2, MAP_SIZE / 2, angle);
+      drawChevron(image, mapSize / 2, mapSize / 2, angle);
     }
   } else {
-    image.drawRect(0, 0, MAP_SIZE, MAP_SIZE, 60);
+    image.drawRect(0, 0, mapSize, mapSize, 60);
     const text = mapLastError ? "Map unavailable" : "Loading map...";
-    image.drawText(smallFont, 24, MAP_SIZE / 2 - 8, text, 120);
+    image.drawText(smallFont, 24, mapSize / 2 - 8, text, 120);
   }
 
   // Guidance panel (right) — its own region so text deltas never overlap the
   // map's. Its left side is placed from the map pane; its top, right and
   // bottom keep the padding suggested for the window's edges.
   const { padding } = win.viewport;
-  const x = PANEL_X + PANEL_INSET;
+  const x = mapSize + PANEL_GAP + PANEL_INSET;
   const top = padding.top;
   const textWidth = win.viewportWidth - padding.right - x;
   if (phase === "arrived") {
@@ -1645,18 +1656,17 @@ function paintNavigating(image: GrayImage, win: NavWindow): void {
       image.drawText(smallFont, x + EXIT_NUMBER_X, top + EXIT_NUMBER_Y, String(step.exit), 245);
     }
     image.drawText(largeFont, x + GLYPH_CAPTION_X, top + DISTANCE_Y, formatDistanceShort(progress.metersToNextManeuver), 250);
-    image.drawTextWrapped({
-      font: mediumFont,
-      x,
-      y: top + INSTRUCTION_Y,
-      width: textWidth,
-      text: step.instruction || step.name || step.maneuverType,
-      value: 220,
+    // The instruction's lines that fit above the ETA line: a short window has room for a couple.
+    const etaY = statusY - smallFont.lineHeight - PANEL_ETA_GAP;
+    const instructionY = top + INSTRUCTION_Y;
+    const instructionLines = Math.max(1, Math.floor((etaY - instructionY) / mediumFont.lineHeight));
+    wrapText(mediumFont, step.instruction || step.name || step.maneuverType, textWidth).slice(0, instructionLines).forEach((line, index) => {
+      image.drawText(mediumFont, x, instructionY + index * mediumFont.lineHeight, line, 220);
     });
     const eta = `${formatDistance(progress.remainingMeters)} · ${formatDurationShort(progress.remainingSec)} · ${formatClock(
       Date.now() + progress.remainingSec * 1000,
     )}`;
-    image.drawText(smallFont, x, statusY - smallFont.lineHeight - PANEL_ETA_GAP, eta, 170);
+    image.drawText(smallFont, x, etaY, eta, 170);
   } else {
     image.drawTextWrapped({
       font: mediumFont,

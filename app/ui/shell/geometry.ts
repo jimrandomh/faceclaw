@@ -2,6 +2,7 @@ import { isRayNeoIoConfigured, screenHeight, screenWidth } from "../../graphics/
 import {
   appSwitcherPositionSetting,
   type AppSwitcherPosition,
+  BAND_WINDOW_HEIGHT,
   displayLayoutSetting,
   type DisplayLayout,
   navigateDisplayLayoutSetting,
@@ -429,7 +430,7 @@ export const SHELL_OPAQUE_BLACK = 1;
 export type WindowHeightMode = "min" | "medium" | "max";
 
 /** Total height (header + content) of a min-height window on a screen with room for it: the G2's stock band. */
-export const MIN_WINDOW_HEIGHT = 288;
+export const MIN_WINDOW_HEIGHT = BAND_WINDOW_HEIGHT;
 
 /**
  * Total height of a min-height window here: the stock 288px band, or the

@@ -11,6 +11,7 @@ import { mediaBrowserBridge, type MediaBrowserApp } from "../../native/media-bro
 import { spotifyService } from "../../native/spotify";
 import { MediaBrowseLayer } from "./media-browse";
 import { MusicSettingsLayer } from "./music-settings";
+import { metadataLineBudget, metadataLines, nowPlayingHeader, TITLE_GAP } from "./now-playing-layout";
 import { spotifyMenuItem } from "./spotify-menu";
 import { Layer, type LayerContext, type PaintBelow } from "../../ui/layers";
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
@@ -19,19 +20,18 @@ import type { Viewport } from "../../ui/viewport";
 export const MUSIC_WINDOW_ID = "music";
 export const MUSIC_SURFACE_ID = "window:music";
 
-const ART_SIZE = 112;
 /**
  * The outline hugging the album art. It is the outermost thing the
  * now-playing page draws toward the window's top and left edges, so it sits
- * at the padding suggested for them and the art just inside it.
+ * at the padding suggested for them and the art just inside it. The art's
+ * size, and where the progress bar and the lists sit under it, depend on the
+ * window's height (now-playing-layout.ts).
  */
 const ART_FRAME = 1;
 /** Gap between the art and the metadata column. */
 const META_GAP = 14;
-/** The metadata's first line, the progress bar and the lists, down from the art's top. */
+/** The metadata's first line, down from the art's top. */
 const META_OFFSET_Y = 2;
-const PROGRESS_BAR_OFFSET_Y = 116;
-const LIST_OFFSET_Y = 128;
 /** Clear rows between the time labels' baseline (digits have no descenders) and the bar. */
 const PROGRESS_TIME_GAP = 3;
 const ACTION_WIDTH = 154;
@@ -108,6 +108,8 @@ class MusicAppLayer implements Layer {
    */
   private libraryAppsFresh = false;
   private art: GrayImage | null = null;
+  /** The size `art` was fetched at; -1 = not fetched yet. */
+  private artSize = -1;
   /** The artVersion `art` was fetched for; -1 = not fetched yet. */
   private artVersion = -1;
 
@@ -169,46 +171,47 @@ class MusicAppLayer implements Layer {
     }
     this.libraryAppsFresh = false;
 
+    const header = nowPlayingHeader(height);
     const artX = padding.left + ART_FRAME;
     const artY = padding.top + ART_FRAME;
-    this.drawArt(image, media, artX, artY);
+    this.drawArt(image, media, artX, artY, header.artSize);
 
     // The metadata column and the progress bar end at the window's right padding.
-    const metaX = artX + ART_SIZE + META_GAP;
+    const metaX = artX + header.artSize + META_GAP;
     const metaWidth = width - padding.right - metaX;
     const metaStep = lineStep(font) + 1;
     const metaTop = artY + META_OFFSET_Y;
-    const progressBarY = artY + PROGRESS_BAR_OFFSET_Y;
-    // Line budget above the progress-bar time line: the layout is five slots
-    // (title, second title line, artist, album, player app); when the font is
-    // too large for all five, the title gets one truncated line instead of
-    // wrapping to two, and the rest shift up a slot.
-    const maxLines = Math.floor((progressTimeY(font, progressBarY) - metaTop - 4 - font.lineHeight) / metaStep) + 1;
-    const titleSlots = maxLines >= 5 ? 2 : 1;
+    const progressBarY = artY + header.progressBarOffsetY;
+    // The lines that fit above the progress bar's time labels: all five
+    // (title, second title line, artist, album, player app) where the font
+    // and the header leave room, else fewer (see metadataLines).
+    const lines = metadataLines(metadataLineBudget(font.lineHeight, metaStep, metaTop, progressTimeY(font, progressBarY)));
     const title = media.title || "Unknown title";
     const titleLines =
-      titleSlots === 2 ? wrapText(font, title, metaWidth).slice(0, 2) : [truncateText(font, title, metaWidth)];
+      lines.titleLines === 2 ? wrapText(font, title, metaWidth).slice(0, 2) : [truncateText(font, title, metaWidth)];
     for (let index = 0; index < titleLines.length; index++) {
       image.drawText(font, metaX, metaTop + index * metaStep, titleLines[index]!, 230);
     }
-    image.drawText(font, metaX, metaTop + 4 + titleSlots * metaStep, media.artist || "Unknown artist", 180);
-    if (media.album) {
-      image.drawText(font, metaX, metaTop + 4 + (titleSlots + 1) * metaStep, truncateText(font, media.album, metaWidth), 150);
+    // Under the title's lines, a slot each: artist, album, then the player
+    // app or, for a few seconds, why a command failed. That notice takes the
+    // last slot there is, in place of what was on it, when the player's is gone.
+    const slotY = (slot: number) => metaTop + TITLE_GAP + (lines.titleLines + slot) * metaStep;
+    const noticeSlot = media.notice ? (lines.player ? 2 : lines.album ? 1 : 0) : -1;
+    if (noticeSlot !== 0) image.drawText(font, metaX, slotY(0), media.artist || "Unknown artist", 180);
+    if (lines.album && noticeSlot !== 1 && media.album) {
+      image.drawText(font, metaX, slotY(1), truncateText(font, media.album, metaWidth), 150);
     }
-    // The player line, or for a few seconds why a command failed.
-    image.drawText(
-      font,
-      metaX,
-      metaTop + 4 + (titleSlots + 2) * metaStep,
-      truncateText(font, media.notice || media.appName || media.packageName, metaWidth),
-      media.notice ? 200 : 110,
-    );
+    if (noticeSlot >= 0) {
+      image.drawText(font, metaX, slotY(noticeSlot), truncateText(font, media.notice, metaWidth), 200);
+    } else if (lines.player) {
+      image.drawText(font, metaX, slotY(2), truncateText(font, media.appName || media.packageName, metaWidth), 110);
+    }
     this.drawProgress(image, media, metaX, progressBarY, metaWidth);
 
     const queue = mediaControllerBridge.getQueue();
     const actions = this.buildActions(media, queue);
     this.reconcileSelection(actions, queue);
-    const listTop = artY + LIST_OFFSET_Y;
+    const listTop = artY + header.listOffsetY;
     paintListToBottomEdge(image, this.actionsMenu, { x: listX, top: listTop, width: ACTION_BOX_WIDTH }, viewport,
       focused && this.focusColumn === "actions");
 
@@ -420,30 +423,31 @@ class MusicAppLayer implements Layer {
     image.fillRect(x + 1, barY + 1, Math.round((width - 2) * progress), 3, 170);
   }
 
-  /** The album art, or a placeholder, in the ART_SIZE box at (artX, artY), with its outline around it. */
-  private drawArt(image: GrayImage, media: MediaControllerState, artX: number, artY: number): void {
+  /** The album art, or a placeholder, in the `artSize` box at (artX, artY), with its outline around it. */
+  private drawArt(image: GrayImage, media: MediaControllerState, artX: number, artY: number, artSize: number): void {
     // Keyed on artVersion, not the strings: players (e.g. Spotify) publish
     // metadata before the art bitmap is downloaded, or with the previous
     // track's bitmap after a quick double skip, then re-emit the same
     // strings with the right bitmap attached.
-    if (media.artVersion !== this.artVersion) {
+    if (media.artVersion !== this.artVersion || artSize !== this.artSize) {
       this.artVersion = media.artVersion;
-      this.art = mediaControllerBridge.getAlbumArt(ART_SIZE);
+      this.artSize = artSize;
+      this.art = mediaControllerBridge.getAlbumArt(artSize);
     }
     if (this.art) {
       // Center within the art box.
-      const dx = artX + Math.max(0, ((ART_SIZE - this.art.width) / 2) | 0);
-      const dy = artY + Math.max(0, ((ART_SIZE - this.art.height) / 2) | 0);
+      const dx = artX + Math.max(0, ((artSize - this.art.width) / 2) | 0);
+      const dy = artY + Math.max(0, ((artSize - this.art.height) / 2) | 0);
       image.bitBlt(this.art, dx, dy);
       image.drawRect(dx - ART_FRAME, dy - ART_FRAME, this.art.width + 2 * ART_FRAME, this.art.height + 2 * ART_FRAME, 60);
     } else {
       // The placeholder's outline is where a full-size cover's would be.
-      image.drawRect(artX - ART_FRAME, artY - ART_FRAME, ART_SIZE + 2 * ART_FRAME, ART_SIZE + 2 * ART_FRAME, 60);
+      image.drawRect(artX - ART_FRAME, artY - ART_FRAME, artSize + 2 * ART_FRAME, artSize + 2 * ART_FRAME, 60);
       const font = getDefaultSmallFont();
       image.drawText(
         font,
-        artX + Math.round((ART_SIZE - font.measureText("no art")) / 2),
-        artY + Math.round((ART_SIZE - font.lineHeight) / 2),
+        artX + Math.round((artSize - font.measureText("no art")) / 2),
+        artY + Math.round((artSize - font.lineHeight) / 2),
         "no art",
         90,
       );
