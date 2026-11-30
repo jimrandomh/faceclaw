@@ -25,6 +25,7 @@ import * as launcherFolderTransition from "./_launcher-folder-transition";
 import type { FolderTransition } from "./_launcher-folder-transition";
 import { renderLauncherEntryIcon } from "./_launcher-entry-icon";
 import * as launcherFolderChrome from "./_launcher-folder-chrome";
+import { layoutLauncherFolder, type LauncherFolderLayout } from "./_launcher-folder-layout";
 
 export type LauncherAppEntry = {
   appId: string;
@@ -53,6 +54,7 @@ export const LAUNCHER_SURFACE_ID = "window:launcher";
 let renderEntryIcon = renderLauncherEntryIcon;
 let folderChrome = launcherFolderChrome;
 let folderTransition = launcherFolderTransition;
+let layoutFolder = layoutLauncherFolder;
 
 declare const module: { hot?: { accept(path: string, callback: () => void): void } };
 
@@ -74,23 +76,11 @@ if (typeof module !== "undefined" && module.hot) {
     folderTransition = require("./_launcher-folder-transition") as typeof launcherFolderTransition;
     repaintLauncher();
   });
+  module.hot.accept("./_launcher-folder-layout", () => {
+    layoutFolder = (require("./_launcher-folder-layout") as typeof import("./_launcher-folder-layout")).layoutLauncherFolder;
+    repaintLauncher();
+  });
 }
-
-/**
- * An open folder's panel: how far in from the grid's sides, and from the
- * window's top and bottom. The sides' is less than the blank margin beside
- * the grid's first and last columns, so no part of a cell shows beside it.
- */
-const FOLDER_PANEL_INSET_X = 12;
-const FOLDER_PANEL_INSET_Y = 14;
-/** The panel's one-pixel outline. */
-const FOLDER_BORDER = 1;
-/** The folder's name, from the panel's corner, and the gap between it and the folder's grid. */
-const FOLDER_NAME_Y = 8;
-const FOLDER_NAME_GAP = 6;
-/** The folder's grid: its gap from the panel's sides, and its last row's from the panel's bottom. */
-const FOLDER_GRID_PAD_X = 6;
-const FOLDER_GRID_PAD_BOTTOM = 6;
 
 type Rect = { x: number; y: number; width: number; height: number };
 
@@ -376,9 +366,8 @@ class LauncherFolderLayer implements Layer {
   readonly acceptsDirectional = true;
   private readonly grid: IconGrid<LauncherAppCell>;
   private opening = startFolderTransition("open");
-  /** The panel and its grid's box in the last paint. */
-  private panel: Rect | null = null;
-  private box: MenuBox | null = null;
+  /** The panel and grid geometry used by the last paint. */
+  private folderLayout: LauncherFolderLayout | null = null;
 
   /** `iconCenter` is the folder's icon in the top grid, which the panel opens out of. */
   constructor(private readonly host: LauncherGridLayer, readonly name: string,
@@ -415,41 +404,15 @@ class LauncherFolderLayer implements Layer {
     this.host.folderRemoved(this);
   }
 
-  /**
-   * The panel: as wide as the top grid less its inset, and as tall as the
-   * folder's rows need, up to the window's height less its inset.
-   */
-  private layout(ctx: LayerContext): { panel: Rect; box: MenuBox } {
-    const font = getDefaultSmallFont();
-    const { width, height, padding } = ctx.stack.getBaseSize();
-    const panelX = padding.left + FOLDER_PANEL_INSET_X;
-    const panelWidth = Math.max(1, width - padding.left - padding.right - 2 * FOLDER_PANEL_INSET_X);
-    const gridTop = FOLDER_BORDER + FOLDER_NAME_Y + font.lineHeight + FOLDER_NAME_GAP;
-    const boxWidth = Math.max(1, panelWidth - 2 * (FOLDER_BORDER + FOLDER_GRID_PAD_X));
-    const rows = Math.max(1, Math.ceil(this.host.folderApps(this.name).length / this.grid.columns));
-    const wanted = gridTop + rows * iconGridRowHeight(font) + FOLDER_GRID_PAD_BOTTOM + FOLDER_BORDER;
-    const panelHeight = Math.max(1, Math.min(wanted, height - 2 * FOLDER_PANEL_INSET_Y));
-    const panel = { x: panelX, y: Math.max(0, ((height - panelHeight) / 2) | 0), width: panelWidth, height: panelHeight };
-    // The grid runs to the panel's bottom border, so a row cut off for
-    // scrolling meets it; its last row keeps clear of it.
-    const box: MenuBox = { x: panel.x + FOLDER_BORDER + FOLDER_GRID_PAD_X, y: panel.y + gridTop, width: boxWidth,
-      height: Math.max(1, panel.height - gridTop - FOLDER_BORDER), padBottom: FOLDER_GRID_PAD_BOTTOM };
-    return { panel, box };
-  }
-
-  /** The folder's name as drawn in the panel, relative to the panel's corner. */
-  private drawName(image: GrayImage, x: number, y: number, panelWidth: number): void {
-    const font = getDefaultSmallFont();
-    folderChrome.drawFolderTitle(image, font, this.name, x, y + FOLDER_BORDER + FOLDER_NAME_Y, panelWidth);
-  }
-
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
     const image = paintBelow();
-    const { panel, box } = this.layout(ctx);
-    this.panel = panel;
-    this.box = box;
+    const font = getDefaultSmallFont();
+    const rows = Math.max(1, Math.ceil(this.host.folderApps(this.name).length / this.grid.columns));
+    const layout = layoutFolder(ctx.stack.getBaseSize(), { rows, rowHeight: iconGridRowHeight(font), lineHeight: font.lineHeight });
+    this.folderLayout = layout;
+    const { panel, box, titleY } = layout;
     folderChrome.drawFolderFrame(image, panel);
-    this.drawName(image, panel.x, panel.y, panel.width);
+    folderChrome.drawFolderTitle(image, font, this.name, panel.x, panel.y + titleY, panel.width);
     this.grid.paint(image, box, ctx.stack.isFocused());
     if (transitionRunning(this.opening)) {
       const list = this.transitionList(this.opening, this.iconCenter);
@@ -467,10 +430,11 @@ class LauncherFolderLayer implements Layer {
    * and when something on the panel or under it can't be replayed.
    */
   transitionList(transition: FolderTransition, iconCenter: { x: number; y: number } | null): PlacedDisplayList | null {
-    const panel = this.panel, box = this.box;
-    if (!panel || !box || !iconCenter) return null;
-    const name = new GrayImage(panel.width, FOLDER_BORDER + FOLDER_NAME_Y + getDefaultSmallFont().lineHeight);
-    this.drawName(name, 0, 0, panel.width);
+    if (!this.folderLayout || !iconCenter) return null;
+    const { panel, box, titleY } = this.folderLayout;
+    const font = getDefaultSmallFont();
+    const name = new GrayImage(panel.width, titleY + font.lineHeight);
+    folderChrome.drawFolderTitle(name, font, this.name, 0, titleY, panel.width);
     const nameDraws = encodeReplayDraws(name.draws);
     if (!nameDraws) return null;
     const content = (clip: AnimatedListClip): ListCall[] | null => {
@@ -490,7 +454,7 @@ class LauncherFolderLayer implements Layer {
 
   /** A touch on the phone's mirror: on the panel it opens the app under it, off the panel it closes the folder. */
   async hitTest(x: number, y: number, ctx: LayerContext): Promise<boolean> {
-    const panel = this.panel;
+    const panel = this.folderLayout?.panel;
     if (panel && (x < panel.x || y < panel.y || x >= panel.x + panel.width || y >= panel.y + panel.height)) {
       this.host.closeFolder(ctx.stack, true);
       return true;

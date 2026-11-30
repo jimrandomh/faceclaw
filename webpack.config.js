@@ -10,7 +10,8 @@ module.exports = (env) => {
 			config.module.rule('hmr-core').exclude
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-entry-icon.ts'))
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-chrome.ts'))
-				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-transition.ts'));
+				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-transition.ts'))
+				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-layout.ts'));
 		});
 	}
 

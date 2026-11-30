@@ -257,6 +257,42 @@ test('a backgrounded launcher uses the updated animation when its next folder op
   assert.equal(transitions.at(-1).durationMs, 800);
 });
 
+test('a folder layout update moves live tap targets and preserves selection', async () => {
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
+  l.paint(1000);
+  await l.openFolder(2000);
+  const before = panelRect(l.paint(2300));
+  await l.input(ring('click'), 2400);
+  let folder;
+  assert.ok(l.stack.topMatches(layer => { folder = layer; return true; }));
+  const selected = folder.selectedApp?.appId;
+  assert.equal(selected, 'app05');
+  hotRenderers.replace('./_launcher-folder-layout', (original) => ({
+    layoutLauncherFolder(...args) {
+      const layout = original.layoutLauncherFolder(...args);
+      layout.panel.x += 80;
+      layout.panel.width -= 160;
+      layout.box.x += 80;
+      layout.box.width -= 160;
+      return layout;
+    },
+  }));
+  const after = panelRect(l.paint(2500));
+  assert.equal(after.x, before.x + 80);
+  assert.equal(after.width, before.width - 160);
+  assert.ok(l.stack.topMatches(layer => layer === folder));
+  assert.equal(folder.selectedApp?.appId, selected);
+  assert.equal(await l.stack.hitTest(before.x + 30, after.y + 70), true);
+  assert.ok(l.stack.isAtBase(), 'the old panel margin closes the resized folder');
+  assert.deepEqual(l.state.launched, []);
+  l.paint(2800);
+  await l.input(ring('click'), 3000);
+  const reopened = panelRect(l.paint(3300));
+  assert.equal(await l.stack.hitTest(reopened.x + 40, reopened.y + reopened.height - 40), true);
+  assert.deepEqual(l.state.launched, ['app03']);
+});
+
 test('a folder opens as a panel over the top grid, out of its icon, and the last frame is the painted panel', async () => {
   const l = launcher();
   const closed = l.paint(1000);

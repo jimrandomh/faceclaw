@@ -69,3 +69,8 @@ build, hardware, feature state, and observed result for each live run.
   1,200 ms. A second update restored 200 ms with launcher foregrounded.
   Both temples acknowledged the opening and closing frames at both
   durations in the same process and Bluetooth session.
+- The open Games folder narrowed with Freecell still highlighted, and the
+  stock dimensions were restored in the same app process. Both temples
+  acknowledged the resize. A Q25 tap in the former margin closed Games.
+  The host regression also covers launching from a visible tile in the
+  resized panel. The live inside-tile launch still needs a clean retest.
