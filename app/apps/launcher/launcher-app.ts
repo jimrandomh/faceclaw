@@ -1,5 +1,4 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { truncateText } from "../../graphics/textwrap";
 import { DrawOp, type AnimatedListClip, type ListCall, type PlacedDisplayList } from "../../graphics/display-list";
 import { encodeReplayDraws } from "../../graphics/glyph-wire";
 import { GrayImage, grayToNibble } from "../../graphics/image";
@@ -24,6 +23,7 @@ import {
 import { shell, type ShellWindow } from "../../ui/shell/shell";
 import { folderTransitionList, type FolderTransition } from "./folder-transition";
 import { renderLauncherEntryIcon } from "./_launcher-entry-icon";
+import * as launcherFolderChrome from "./_launcher-folder-chrome";
 
 export type LauncherAppEntry = {
   appId: string;
@@ -50,15 +50,23 @@ export const LAUNCHER_WINDOW_ID = "launcher";
 export const LAUNCHER_SURFACE_ID = "window:launcher";
 
 let renderEntryIcon = renderLauncherEntryIcon;
+let folderChrome = launcherFolderChrome;
 
 declare const module: { hot?: { accept(path: string, callback: () => void): void } };
 
 if (typeof module !== "undefined" && module.hot) {
+  const repaintLauncher = () => {
+    const window = shell.foregroundWindow();
+    if (window?.windowId === LAUNCHER_WINDOW_ID) window.requestRender();
+  };
   module.hot.accept("./_launcher-entry-icon", () => {
     // Re-read the renderer before repainting the existing launcher grids.
     renderEntryIcon = (require("./_launcher-entry-icon") as typeof import("./_launcher-entry-icon")).renderLauncherEntryIcon;
-    const window = shell.foregroundWindow();
-    if (window?.windowId === LAUNCHER_WINDOW_ID) window.requestRender();
+    repaintLauncher();
+  });
+  module.hot.accept("./_launcher-folder-chrome", () => {
+    folderChrome = require("./_launcher-folder-chrome") as typeof launcherFolderChrome;
+    repaintLauncher();
   });
 }
 
@@ -71,12 +79,9 @@ const FOLDER_PANEL_INSET_X = 12;
 const FOLDER_PANEL_INSET_Y = 14;
 /** The panel's one-pixel outline. */
 const FOLDER_BORDER = 1;
-const FOLDER_BORDER_VALUE = 72;
 /** The folder's name, from the panel's corner, and the gap between it and the folder's grid. */
-const FOLDER_NAME_X = 12;
 const FOLDER_NAME_Y = 8;
 const FOLDER_NAME_GAP = 6;
-const FOLDER_NAME_VALUE = 220;
 /** The folder's grid: its gap from the panel's sides, and its last row's from the panel's bottom. */
 const FOLDER_GRID_PAD_X = 6;
 const FOLDER_GRID_PAD_BOTTOM = 6;
@@ -431,8 +436,7 @@ class LauncherFolderLayer implements Layer {
   /** The folder's name as drawn in the panel, relative to the panel's corner. */
   private drawName(image: GrayImage, x: number, y: number, panelWidth: number): void {
     const font = getDefaultSmallFont();
-    image.drawText(font, x + FOLDER_NAME_X, y + FOLDER_BORDER + FOLDER_NAME_Y,
-      truncateText(font, this.name, panelWidth - 2 * FOLDER_NAME_X), FOLDER_NAME_VALUE);
+    folderChrome.drawFolderTitle(image, font, this.name, x, y + FOLDER_BORDER + FOLDER_NAME_Y, panelWidth);
   }
 
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
@@ -440,10 +444,7 @@ class LauncherFolderLayer implements Layer {
     const { panel, box } = this.layout(ctx);
     this.panel = panel;
     this.box = box;
-    // Fill 1, not 0: 0 is the plane's transparent color, and the panel
-    // covers the top grid.
-    image.fillRect(panel.x, panel.y, panel.width, panel.height, 1);
-    image.drawRect(panel.x, panel.y, panel.width, panel.height, FOLDER_BORDER_VALUE);
+    folderChrome.drawFolderFrame(image, panel);
     this.drawName(image, panel.x, panel.y, panel.width);
     this.grid.paint(image, box, ctx.stack.isFocused());
     if (transitionRunning(this.opening)) {
@@ -474,7 +475,7 @@ class LauncherFolderLayer implements Layer {
       return [{ op: DrawOp.DRAWS, x: 0, y: 0, records: nameDraws.records, count: nameDraws.count, source: name, clip }, ...rows];
     };
     const displayList = folderTransitionList(transition, panel,
-      { x: iconCenter.x - panel.x, y: iconCenter.y - panel.y }, grayToNibble(FOLDER_BORDER_VALUE),
+      { x: iconCenter.x - panel.x, y: iconCenter.y - panel.y }, grayToNibble(folderChrome.FOLDER_BORDER_VALUE),
       content, () => this.host.replayUnder(panel));
     return displayList && { displayList, x: panel.x, y: panel.y, width: panel.width, height: panel.height, depth: 0 };
   }

@@ -87,7 +87,7 @@ function stubFont() {
   return font;
 }
 
-function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false, hotIcon } = {}) {
+function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false, hotRenderers } = {}) {
   const clock = { now: 1000 };
   const font = stubFont();
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
@@ -111,14 +111,15 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
   };
   const globals = { Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array };
-  if (hotIcon) {
-    globals.module = { hot: { accept(path, callback) {
-      assert.equal(path, './_launcher-entry-icon');
-      hotIcon.replace = (renderLauncherEntryIcon) => {
-        mocks[path] = { renderLauncherEntryIcon };
-        callback();
-      };
-    } } };
+  if (hotRenderers) {
+    const handlers = new Map();
+    globals.module = { hot: { accept(path, callback) { handlers.set(path, callback); } } };
+    hotRenderers.replace = (path, update) => {
+      assert.ok(handlers.has(path), `expected HMR support for ${path}`);
+      const original = load(`app/apps/launcher/${path.slice(2)}.ts`);
+      mocks[path] = update(original);
+      handlers.get(path)();
+    };
     shell.shell.foregroundWindow = () => ({ windowId: 'launcher', requestRender: () => { state.renders++; } });
   }
   const load = loader(globals, mocks);
@@ -193,13 +194,41 @@ function panelRect(frame) {
 }
 
 test('stock launcher repaints existing grids with a replacement icon renderer', () => {
-  const hotIcon = {};
-  const l = launcher({ hotIcon });
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
   const before = l.shown(l.paint(1000), 1000);
   const renders = l.state.renders;
-  hotIcon.replace(() => null);
+  hotRenderers.replace('./_launcher-entry-icon', () => ({ renderLauncherEntryIcon: () => null }));
   assert.equal(l.state.renders, renders + 1);
   assert.notDeepEqual(l.shown(l.paint(1000), 1000), before);
+});
+
+test('a folder chrome update repaints its existing panel and transition without resetting selection', async () => {
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
+  l.paint(1000);
+  await l.openFolder(2000);
+  l.paint(2000);
+  await l.input(ring('click'), 2010);
+  let folder;
+  assert.ok(l.stack.topMatches(layer => { folder = layer; return true; }));
+  const selected = folder.selectedApp?.appId;
+  assert.equal(selected, 'app05');
+  const renders = l.state.renders;
+  const titlePositions = [];
+  hotRenderers.replace('./_launcher-folder-chrome', (original) => ({
+    ...original,
+    drawFolderTitle(image, font, name, x, y, width) {
+      titlePositions.push(x);
+      original.drawFolderTitle(image, font, name, x + 18, y, width - 18);
+    },
+  }));
+  assert.equal(l.state.renders, renders + 1);
+  const frame = l.paint(2020);
+  assert.equal(frame.lists.length, 1);
+  assert.deepEqual(titlePositions, [panelRect(frame).x, 0]);
+  assert.ok(l.stack.topMatches(layer => layer === folder));
+  assert.equal(folder.selectedApp?.appId, selected);
 });
 
 test('a folder opens as a panel over the top grid, out of its icon, and the last frame is the painted panel', async () => {

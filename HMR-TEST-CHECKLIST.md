@@ -1,0 +1,66 @@
+# Faceclaw HMR test checklist
+
+Use the Q25 and Rev 45 G2 as the primary hardware pair for this branch. Install
+development builds under a separate Android app ID. Leave the regular Faceclaw
+install and its settings alone. Check the test app's pairing and screen timeout
+before measuring a hot update.
+
+## Every reloadable module
+
+- [ ] Run TypeScript, lint the changed code, and run the host suite. Add a
+  regression test for the boundary when the existing suite cannot cover it.
+- [ ] Start a persistent NativeScript development run. Establish a connected
+  baseline with the feature open and a non-default selection or state.
+- [ ] Edit only the accepted module and make an obvious visual or behavioral
+  change. Confirm the update in the Q25 preview and the G2 lenses.
+- [ ] Verify the same Android process, foreground window, selection, scroll
+  position, and any feature state the module should preserve.
+- [ ] Check that both temples acknowledge the changed frame in the same
+  Bluetooth session. Check for disconnects, reconnects, and frame stalls.
+- [ ] Restore the original behavior with a second hot update. Check for stale
+  or duplicate drawing, repaint loops, and increasing resource usage.
+- [ ] For each boundary, exercise updates while its window is foregrounded,
+  backgrounded, and closed. Reopen the window and check that it uses the latest
+  code without duplicate listeners, timers, or workers.
+- [ ] Exercise an update with HMR off and a development restart. Verify a
+  standard build starts and renders correctly. Keep test branding, probes,
+  and temporary visual edits out of the patch.
+
+## Stock launcher and shared UI
+
+- [ ] Top-level and folder icon rendering with built-in, custom, and fallback
+  artwork. Move through multiple rows and scroll before changing the icon.
+- [ ] Folder title, fill, and border. Verify an open folder stays open with the
+  same selected app. Check opening and closing animation, animation disabled,
+  long and clipped titles, multiple rows, and landscape or alternate viewports.
+- [ ] Enter and leave folders via glasses or band input, phone taps, and watch
+  navigation where available. Launch an app from a folder, return to the
+  launcher, move an app between folders, and remove the last member.
+- [ ] When changing shared grid, menu, or display code, exercise the other
+  consumers. Check highlight, clipping, fonts, dynamic artwork, animated
+  display lists, shell overlays, notifications, and phone preview parity.
+- [ ] When changing display or input infrastructure, test idle, sleep and wake,
+  lock and unlock, taps and swipes, Bluetooth reconnect, and restarting on
+  the same saved pairing.
+
+## Apps and services to cover as their code or dependencies change
+
+| Area | Coverage |
+| --- | --- |
+| In-process UI | Calculator, Calendar, Compass, Files, and Weather. Verify in-progress entry, selection, navigation, and cached data where applicable. |
+| Shell and persistent features | Launcher, Glanceboard, Notifications, Timers, Settings, Onboarding, Developer, and EvenHub. Exercise quick access, foreground changes, settings, registration, and widget or tray updates where applicable. |
+| Media, speech, and network state | Music, Microphones, AI Chat, Transcribe, Translate, Teleprompter, Health, and Nightscout. Exercise playback or capture, permissions, background work, retry, and retained state with test data. |
+| Workers and games | Blocks, Flappy, Freecell, Minesweeper, Pinball, Navigate, Roam, Terminal, and T3 Code. Verify a worker UI edit on the supported path. For worker code, verify shutdown and reopen, one live worker, and explicit state restoration wherever supported. |
+| Platform and native boundaries | Check iOS, other supported glasses, watch, ring, and keyboard input when they consume the affected code. Use a regular rebuild for Kotlin, Go, native libraries, and Android resource changes. Check firmware changes through their separate hardware workflow. |
+
+Repeat the relevant rows when a shared dependency changes. Record the tested
+build, hardware, feature state, and observed result for each live run.
+
+## Verified on the Q25 and Rev 45 G2
+
+- Stock launcher icons resized and returned to normal. Glanceboard stayed
+  selected and both temples acknowledged both updates in the same session.
+- The open Games folder title moved and its border brightened, then both
+  returned to normal. Freecell stayed selected and both temples acknowledged
+  both updates in the same session. The host regression also exercises the
+  replacement renderer in the folder transition.
