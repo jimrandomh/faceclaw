@@ -87,7 +87,7 @@ function stubFont() {
   return font;
 }
 
-function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false } = {}) {
+function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false, hotIcon } = {}) {
   const clock = { now: 1000 };
   const font = stubFont();
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
@@ -110,7 +110,18 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
   };
-  const load = loader({ Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array }, mocks);
+  const globals = { Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array };
+  if (hotIcon) {
+    globals.module = { hot: { accept(path, callback) {
+      assert.equal(path, './_launcher-entry-icon');
+      hotIcon.replace = (renderLauncherEntryIcon) => {
+        mocks[path] = { renderLauncherEntryIcon };
+        callback();
+      };
+    } } };
+    shell.shell.foregroundWindow = () => ({ windowId: 'launcher', requestRender: () => { state.renders++; } });
+  }
+  const load = loader(globals, mocks);
   const { GrayImage } = load('app/graphics/image.ts');
   const { LayerStack } = load('app/ui/layers.ts');
   const icons = new Map();
@@ -180,6 +191,16 @@ function panelRect(frame) {
   });
   return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 }
+
+test('stock launcher repaints existing grids with a replacement icon renderer', () => {
+  const hotIcon = {};
+  const l = launcher({ hotIcon });
+  const before = l.shown(l.paint(1000), 1000);
+  const renders = l.state.renders;
+  hotIcon.replace(() => null);
+  assert.equal(l.state.renders, renders + 1);
+  assert.notDeepEqual(l.shown(l.paint(1000), 1000), before);
+});
 
 test('a folder opens as a panel over the top grid, out of its icon, and the last frame is the painted panel', async () => {
   const l = launcher();

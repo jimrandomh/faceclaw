@@ -4,6 +4,15 @@ const { resolve } = require("path");
 module.exports = (env) => {
 	webpack.init(env);
 
+	if (env.hmr) {
+		webpack.chainWebpack((config) => {
+			// Let the launcher accept the update so it can repaint its live grids.
+			config.module.rule('hmr-core').exclude.add(
+				resolve(__dirname, 'app/apps/launcher/_launcher-entry-icon.ts'),
+			);
+		});
+	}
+
 	if (env.ios) {
 		// iOS explicitly registers its shared onboarding XML pages in
 		// onboarding-register.ios.ts. Skip Android's remaining pages and

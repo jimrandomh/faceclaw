@@ -4,7 +4,7 @@ import { DrawOp, type AnimatedListClip, type ListCall, type PlacedDisplayList } 
 import { encodeReplayDraws } from "../../graphics/glyph-wire";
 import { GrayImage, grayToNibble } from "../../graphics/image";
 import { type Plane } from "../../graphics/plane";
-import { renderIcon, type IconName } from "../../graphics/icons";
+import type { IconName } from "../../graphics/icons";
 import { InputEvent } from "../../ui/gestures";
 import { IconGrid, iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
@@ -23,6 +23,7 @@ import {
 } from "./launcher-folders";
 import { shell, type ShellWindow } from "../../ui/shell/shell";
 import { folderTransitionList, type FolderTransition } from "./folder-transition";
+import { renderLauncherEntryIcon } from "./_launcher-entry-icon";
 
 export type LauncherAppEntry = {
   appId: string;
@@ -47,6 +48,19 @@ export type LauncherOptions = {
 
 export const LAUNCHER_WINDOW_ID = "launcher";
 export const LAUNCHER_SURFACE_ID = "window:launcher";
+
+let renderEntryIcon = renderLauncherEntryIcon;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_launcher-entry-icon", () => {
+    // Re-read the renderer before repainting the existing launcher grids.
+    renderEntryIcon = (require("./_launcher-entry-icon") as typeof import("./_launcher-entry-icon")).renderLauncherEntryIcon;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === LAUNCHER_WINDOW_ID) window.requestRender();
+  });
+}
 
 /**
  * An open folder's panel: how far in from the grid's sides, and from the
@@ -87,8 +101,8 @@ function describeEntry(entry: LauncherGridEntry) {
   return {
     label: entry.label,
     icon: entry.kind === "app"
-      ? entry.renderIcon?.(size) ?? renderIcon(entry.icon, size)
-      : renderIcon("folder-filled", size),
+      ? renderEntryIcon(entry.icon, size, entry.renderIcon)
+      : renderEntryIcon("folder-filled", size),
   };
 }
 
