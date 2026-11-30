@@ -9,7 +9,14 @@ import { getTerminusFont, TERMINUS_SIZES } from "../../graphics/bdffont";
 import { TtfFont } from "../../graphics/ttf-font";
 import { listInstalledFonts } from "../../graphics/installed-fonts";
 import { wrapText } from "../../graphics/textwrap";
-import { containsRtl, paragraphDirection, shapeArabic, toVisualOrder } from "../../graphics/rtl-text";
+import {
+  containsRtl,
+  paragraphDirection,
+  shapeArabic,
+  stripDirectionMarks,
+  toVisualOrder,
+  withParagraphDirection,
+} from "../../graphics/rtl-text";
 import type { GrayImage, UiFont } from "../../graphics/image";
 import {
   describeFontFamilies,
@@ -45,16 +52,16 @@ class UiFontFace implements EvenHubTextFace {
   }
 
   measureLine(text: string): number {
-    return this.font.measureText(shapeArabic(text).replace(RLM_PATTERN, ""));
+    return this.font.measureText(containsRtl(text) ? stripDirectionMarks(shapeArabic(text)) : text);
   }
 
   wrap(text: string, maxWidth: number): string[] {
     if (!containsRtl(text)) return wrapText(this.font, text, maxWidth);
-    // Lines keep their paragraph's direction even when the line itself starts with a Latin word.
+    // Lines keep their paragraph's direction even when the line itself starts with a word that runs the other way.
     const lines: string[] = [];
     for (const paragraph of text.replace(/\r/g, "").split("\n")) {
-      const marker = paragraphDirection(paragraph) === "rtl" ? RLM : "";
-      for (const line of wrapText(this.font, shapeArabic(paragraph), maxWidth)) lines.push(line && marker + line);
+      const direction = paragraphDirection(paragraph);
+      for (const line of wrapText(this.font, shapeArabic(paragraph), maxWidth)) lines.push(withParagraphDirection(line, direction));
     }
     return lines;
   }
@@ -65,15 +72,11 @@ class UiFontFace implements EvenHubTextFace {
 
   drawText(image: GrayImage, x: number, y: number, text: string, value = 255): void {
     const visual = containsRtl(text)
-      ? text.split("\n").map((line) => toVisualOrder(shapeArabic(line)).replace(RLM_PATTERN, "")).join("\n")
+      ? text.split("\n").map((line) => stripDirectionMarks(toVisualOrder(shapeArabic(line)))).join("\n")
       : text;
     this.font.drawText(image, x, y, visual, value);
   }
 }
-
-/** RIGHT-TO-LEFT MARK: carries a wrapped line's paragraph direction from wrap() to drawing. */
-const RLM = "\u200f";
-const RLM_PATTERN = /\u200f/g;
 
 const STOCK_KEY = "stock";
 const TERMINUS_KEY_PREFIX = "terminus:";

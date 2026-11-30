@@ -87,6 +87,9 @@ const LAM_ALEF: ReadonlyMap<number, readonly [number, number]> = new Map([
 const HAMZA = 0x0621;
 const TATWEEL = 0x0640;
 const ZWJ = 0x200d;
+/** LEFT-TO-RIGHT MARK and RIGHT-TO-LEFT MARK: zero-width characters with a strong direction. */
+const LRM = 0x200e;
+const RLM = 0x200f;
 
 /** Harakat and other marks that sit on a letter without breaking its joining. */
 function isTransparent(cp: number): boolean {
@@ -182,10 +185,11 @@ function bidiClass(cp: number): BidiClass {
   if (cp === 0x2c || cp === 0x2e || cp === 0x2f || cp === 0x3a || cp === 0x060c || cp === 0xa0) return "CS";
   if (isTransparent(cp) || (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x0591 && cp <= 0x05bd)) return "NSM";
   if (cp === 0x200c || cp === ZWJ) return "ON";
-  if (cp === 0x200f) return "R";
-  if (cp === 0x200e) return "L";
+  if (cp === RLM) return "R";
+  if (cp === LRM) return "L";
   if ((cp >= 0x05be && cp <= 0x05ff) || (cp >= 0xfb1d && cp <= 0xfb4f)) return "R";
-  if ((cp >= 0x0600 && cp <= 0x07bf) || (cp >= 0x0860 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff)) return "AL";
+  // Presentation Forms-B end at U+FEFC: U+FEFF, the byte order mark, is not a letter.
+  if ((cp >= 0x0600 && cp <= 0x07bf) || (cp >= 0x0860 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfefc)) return "AL";
   if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || (cp >= 0xc0 && cp <= 0x024f && cp !== 0xd7 && cp !== 0xf7)
     || (cp >= 0x0370 && cp <= 0x058f) || (cp >= 0x0900 && cp <= 0x1fff) || (cp >= 0x2c00 && cp <= 0x2dff)
     || (cp >= 0x3040 && cp <= 0xd7ff) || (cp >= 0xf900 && cp <= 0xfb1c)) return "L";
@@ -200,6 +204,26 @@ export function paragraphDirection(text: string): "ltr" | "rtl" {
     if (cls === "R" || cls === "AL") return "rtl";
   }
   return "ltr";
+}
+
+const DIRECTION_MARKS = new RegExp("[" + String.fromCodePoint(LRM, RLM) + "]", "g");
+
+/**
+ * A wrapped line, marked so that it keeps its paragraph's direction when it
+ * is measured, aligned and reordered on its own: its first word may run the
+ * other way. A line of a left-to-right paragraph needs a mark only when it
+ * has right-to-left characters. Take the marks off with stripDirectionMarks
+ * before measuring or drawing.
+ */
+export function withParagraphDirection(line: string, direction: "ltr" | "rtl"): string {
+  if (!line) return line;
+  if (direction === "rtl") return String.fromCodePoint(RLM) + line;
+  return containsRtl(line) ? String.fromCodePoint(LRM) + line : line;
+}
+
+/** Remove direction marks, which have nothing to draw. */
+export function stripDirectionMarks(text: string): string {
+  return text.replace(DIRECTION_MARKS, "");
 }
 
 const MIRRORED: ReadonlyMap<number, number> = new Map([

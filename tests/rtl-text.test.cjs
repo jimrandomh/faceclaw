@@ -1,6 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { containsRtl, paragraphDirection, shapeArabic, toVisualOrder } = require('../.test-build/app/graphics/rtl-text.js');
+const {
+  containsRtl,
+  paragraphDirection,
+  shapeArabic,
+  stripDirectionMarks,
+  toVisualOrder,
+  withParagraphDirection,
+} = require('../.test-build/app/graphics/rtl-text.js');
 
 const hex = (text) => [...text].map((c) => c.codePointAt(0).toString(16).padStart(4, '0'));
 
@@ -64,4 +71,34 @@ test('brackets are mirrored in right-to-left runs', () => {
 test('trailing spaces go to the visual end of the base direction', () => {
   assert.equal(toVisualOrder('ابج '), ' جبا');
   assert.equal(toVisualOrder('hi ابج '), 'hi جبا ');
+});
+
+test('a byte order mark is not a right-to-left character', () => {
+  const text = String.fromCodePoint(0xfeff) + 'Hello world (really).';
+  assert.equal(containsRtl(text), false);
+  assert.equal(paragraphDirection(text), 'ltr');
+  assert.equal(toVisualOrder(text), text);
+});
+
+test('a wrapped line keeps the direction of its paragraph', () => {
+  // A line of a left-to-right paragraph that starts with a Persian word would be right-to-left on its own.
+  const persianFirst = 'ابج and more';
+  assert.equal(paragraphDirection(persianFirst), 'rtl');
+  const ltrLine = withParagraphDirection(persianFirst, 'ltr');
+  assert.equal(paragraphDirection(ltrLine), 'ltr');
+  assert.equal(stripDirectionMarks(toVisualOrder(ltrLine)), 'جبا and more');
+  // A line of a right-to-left paragraph that starts with a Latin word would be left-to-right on its own.
+  const latinFirst = 'Telegram دارم';
+  assert.equal(paragraphDirection(latinFirst), 'ltr');
+  const rtlLine = withParagraphDirection(latinFirst, 'rtl');
+  assert.equal(paragraphDirection(rtlLine), 'rtl');
+  assert.equal(stripDirectionMarks(toVisualOrder(rtlLine)), 'مراد Telegram');
+  // A line of Latin only still follows a right-to-left paragraph, so its full stop goes to the left.
+  assert.equal(stripDirectionMarks(toVisualOrder(withParagraphDirection('Telegram.', 'rtl'))), '.Telegram');
+});
+
+test('lines that need no direction mark are left alone', () => {
+  assert.equal(withParagraphDirection('plain text', 'ltr'), 'plain text');
+  assert.equal(withParagraphDirection('', 'rtl'), '');
+  assert.equal(stripDirectionMarks('plain text'), 'plain text');
 });
