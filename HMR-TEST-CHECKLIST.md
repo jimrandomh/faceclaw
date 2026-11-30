@@ -90,5 +90,9 @@ build, hardware, feature state, and observed result for each live run.
   while the System menu stayed open. Each selection held and both temples
   acknowledged the updated frames in the same app process and Bluetooth
   session. The host menu regression also preserves scroll position and
-  checks the unfocused outline. Scrolled grids and menus still need live
-  coverage.
+  checks the unfocused outline.
+- With the stock launcher scrolled to its bottom rows, Weather stayed
+  selected when the highlight brightened. In the scrolled Settings list,
+  Developer stayed selected when the highlight returned to normal. The
+  visible rows and clipping held on the Q25 preview and G2. Both temples
+  acknowledged each swap in the same app process and Bluetooth session.
