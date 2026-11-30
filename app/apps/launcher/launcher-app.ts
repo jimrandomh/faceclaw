@@ -21,7 +21,8 @@ import {
   unusedNewFolderName,
 } from "./launcher-folders";
 import { shell, type ShellWindow } from "../../ui/shell/shell";
-import { folderTransitionList, type FolderTransition } from "./folder-transition";
+import * as launcherFolderTransition from "./_launcher-folder-transition";
+import type { FolderTransition } from "./_launcher-folder-transition";
 import { renderLauncherEntryIcon } from "./_launcher-entry-icon";
 import * as launcherFolderChrome from "./_launcher-folder-chrome";
 
@@ -51,6 +52,7 @@ export const LAUNCHER_SURFACE_ID = "window:launcher";
 
 let renderEntryIcon = renderLauncherEntryIcon;
 let folderChrome = launcherFolderChrome;
+let folderTransition = launcherFolderTransition;
 
 declare const module: { hot?: { accept(path: string, callback: () => void): void } };
 
@@ -66,6 +68,10 @@ if (typeof module !== "undefined" && module.hot) {
   });
   module.hot.accept("./_launcher-folder-chrome", () => {
     folderChrome = require("./_launcher-folder-chrome") as typeof launcherFolderChrome;
+    repaintLauncher();
+  });
+  module.hot.accept("./_launcher-folder-transition", () => {
+    folderTransition = require("./_launcher-folder-transition") as typeof launcherFolderTransition;
     repaintLauncher();
   });
 }
@@ -85,8 +91,6 @@ const FOLDER_NAME_GAP = 6;
 /** The folder's grid: its gap from the panel's sides, and its last row's from the panel's bottom. */
 const FOLDER_GRID_PAD_X = 6;
 const FOLDER_GRID_PAD_BOTTOM = 6;
-/** A folder opening or closing, at Normal menu animation speed. */
-const FOLDER_TRANSITION_MS = 200;
 
 type Rect = { x: number; y: number; width: number; height: number };
 
@@ -113,7 +117,7 @@ function describeEntry(entry: LauncherGridEntry) {
 
 /** A fresh transition, or null while menu animation is disabled. */
 function startFolderTransition(kind: FolderTransition["kind"]): FolderTransition | null {
-  const durationMs = menuAnimationDurationMs(FOLDER_TRANSITION_MS);
+  const durationMs = menuAnimationDurationMs(folderTransition.FOLDER_TRANSITION_MS);
   return durationMs > 0 ? { kind, startedAt: Date.now(), token: nextAnimationToken(), durationMs } : null;
 }
 
@@ -365,7 +369,7 @@ class LauncherGridLayer implements Layer {
 /**
  * An open folder: a panel smaller than the window, over the top grid, holding
  * the folder's name and a grid of its apps. It opens out of the folder's icon
- * and closes back into it (see folder-transition.ts); backing out of it, or a
+ * and closes back into it (see _launcher-folder-transition.ts); backing out of it, or a
  * touch outside it on the phone's mirror, closes it.
  */
 class LauncherFolderLayer implements Layer {
@@ -474,7 +478,7 @@ class LauncherFolderLayer implements Layer {
       if (!rows) return null;
       return [{ op: DrawOp.DRAWS, x: 0, y: 0, records: nameDraws.records, count: nameDraws.count, source: name, clip }, ...rows];
     };
-    const displayList = folderTransitionList(transition, panel,
+    const displayList = folderTransition.folderTransitionList(transition, panel,
       { x: iconCenter.x - panel.x, y: iconCenter.y - panel.y }, grayToNibble(folderChrome.FOLDER_BORDER_VALUE),
       content, () => this.host.replayUnder(panel));
     return displayList && { displayList, x: panel.x, y: panel.y, width: panel.width, height: panel.height, depth: 0 };

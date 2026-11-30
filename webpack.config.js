@@ -9,7 +9,8 @@ module.exports = (env) => {
 			// Let the launcher accept the update so it can repaint its live grids.
 			config.module.rule('hmr-core').exclude
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-entry-icon.ts'))
-				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-chrome.ts'));
+				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-chrome.ts'))
+				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-transition.ts'));
 		});
 	}
 

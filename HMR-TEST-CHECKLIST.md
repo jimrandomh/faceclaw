@@ -64,3 +64,8 @@ build, hardware, feature state, and observed result for each live run.
   returned to normal. Freecell stayed selected and both temples acknowledged
   both updates in the same session. The host regression also exercises the
   replacement renderer in the folder transition.
+- The launcher accepted a folder animation update while Compass stayed
+  foregrounded. On returning to launcher, Games opened and closed in
+  1,200 ms. A second update restored 200 ms with launcher foregrounded.
+  Both temples acknowledged the opening and closing frames at both
+  durations in the same process and Bluetooth session.

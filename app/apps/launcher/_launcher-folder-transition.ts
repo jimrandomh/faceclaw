@@ -9,6 +9,9 @@ import { DrawOp, type AnimatedListClip, type DisplayList, type ListCall, type Li
  */
 export type FolderTransition = { kind: "open" | "close"; startedAt: number; token: number; durationMs: number };
 
+/** Folder animation duration at Normal speed. */
+export const FOLDER_TRANSITION_MS = 200;
+
 /**
  * The transition's display list, in the panel's coordinates (its corner at 0,
  * 0), for placing over the panel's rect.
