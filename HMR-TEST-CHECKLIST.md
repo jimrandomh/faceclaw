@@ -5,6 +5,9 @@ development builds under a separate Android app ID. Leave the regular Faceclaw
 install and its settings alone. Check the test app's pairing and screen timeout
 before measuring a hot update.
 
+The [milestone worksheet](HMR-Milestones.xlsx) on this branch is refreshed
+when a milestone passes.
+
 ## Every reloadable module
 
 - [ ] Run TypeScript, lint the changed code, and run the host suite. Add a
@@ -122,3 +125,11 @@ build, hardware, feature state, and observed result for each live run.
   retained `48+13`, and sending from the Q25 returned `61` on the G2.
   Both temples acknowledged the tested updates without reconnecting
   during each swap.
+- Compass kept its numeric heading and tracked turns after the readout
+  shade swap. Weather kept its forecast selection and visible rows after
+  the divider brightened, and the next synthetic period was selectable.
+- Files kept the open fixture folder and the selected text file through
+  the path shade swap and restore. The file opened and backing out
+  returned to the same folder. Both G2 temples acknowledged all three
+  swaps and the combined restore in the same Q25 process and Bluetooth
+  session.

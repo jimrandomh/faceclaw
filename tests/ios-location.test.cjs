@@ -117,6 +117,8 @@ test('closing Weather during permission prompt cannot restart polling', async ()
     '../../native/location-permissions': { hasLocationPermission: () => false, ensureLocationPermission: () => new Promise(resolve => { granted = resolve; }) },
     '../../native/weather': { weatherBridge: { start() { starts++; }, stop() { stops++; }, onStateChange: () => () => {}, snapshot() {} } },
     './weather': { WeatherLayer: class {} },
+    './_forecast-style': loader()('app/apps/weather/_forecast-style.ts'),
+    '../../ui/shell/shell': { shell: {} },
     './weather-settings': {},
     '../../ui/dashboard-settings': { toggleSettingMenuItem: () => ({}), onAnySettingChanged: () => () => {} },
     '../../ui/dashboard/settings-panel': { openSettingsSubMenu() {} },

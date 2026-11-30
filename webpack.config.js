@@ -14,7 +14,10 @@ module.exports = (env) => {
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-layout.ts'))
 				.add(resolve(__dirname, 'app/ui/_menu-highlight-style.ts'))
 				.add(resolve(__dirname, 'app/apps/calculator/_tab-style.ts'))
-				.add(resolve(__dirname, 'app/apps/calendar/_selection-style.ts'));
+				.add(resolve(__dirname, 'app/apps/calendar/_selection-style.ts'))
+				.add(resolve(__dirname, 'app/apps/compass/_heading-style.ts'))
+				.add(resolve(__dirname, 'app/apps/weather/_forecast-style.ts'))
+				.add(resolve(__dirname, 'app/apps/files/_browser-style.ts'));
 		});
 	}
 
