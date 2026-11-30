@@ -96,3 +96,20 @@ build, hardware, feature state, and observed result for each live run.
   Developer stayed selected when the highlight returned to normal. The
   visible rows and clipping held on the Q25 preview and G2. Both temples
   acknowledged each swap in the same app process and Bluetooth session.
+- One follow-up Q25/G2 run covered the remaining shared UI checks. Games
+  kept its title, icons, border, and Freecell selection after a redraw.
+  Opening and closing Games still animated correctly.
+- The System menu stayed over Games with the same option highlighted, and
+  a disposable phone notification stayed over Games through the next
+  reload. Dismissing each overlay returned to the selected Freecell tile.
+- Settings picked up the update after returning from the background with
+  Developer selected and the same rows visible. Three further cycles
+  changed and restored that highlight without moving the selection or
+  scrolling. Both temples acknowledged all six swaps in the same process
+  and Bluetooth session. The Q25 reported no app skipped-frame warnings
+  during those cycles, and the sampled native and Dalvik heaps showed no
+  sustained buildup.
+- In the recovery phase, the G2 slept and woke and showed the lock screen
+  until the Q25 was unlocked. Both temples reconnected and acknowledged
+  frames after an explicit disconnect/connect and after an app relaunch,
+  using the saved pairing.
