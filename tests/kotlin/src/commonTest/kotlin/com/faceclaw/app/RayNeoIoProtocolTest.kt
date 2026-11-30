@@ -151,6 +151,22 @@ class RayNeoIoProtocolTest {
         assertNull(RayNeoIoProtocol.parseAlsReport(als.copyOf().also { it[3] = 2 }))
         assertNull(RayNeoIoProtocol.parseAlsReport(als.copyOf().also { it[0] = 0x15 }))
 
+        assertContentEquals(hex("10000601"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS, RayNeoIoProtocol.COMPASS_MODE_HEADINGS))
+        assertContentEquals(hex("10000600"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS, RayNeoIoProtocol.COMPASS_MODE_STOP))
+        assertContentEquals(hex("10000605"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS,
+            RayNeoIoProtocol.COMPASS_MODE_HEADINGS or RayNeoIoProtocol.COMPASS_ARG_FORGET))
+        val compass = RayNeoIoProtocol.parseCompass(hex("1bd20402"))!!
+        assertEquals(1234, compass.headingDeciDegrees)
+        assertEquals(123, compass.headingDegrees)
+        assertEquals(2, compass.accuracy)
+        // 359.6 degrees is north again, not 360
+        assertEquals(0, RayNeoIoProtocol.parseCompass(hex("1b0c0e03"))!!.headingDegrees)
+        assertEquals(3, RayNeoIoProtocol.parseCompass(hex("1bd20409"))!!.accuracy)
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1b100e03")))
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1bd204")))
+        // the raw-mode record is another kind
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1dd20402")))
+
         assertEquals(1, RayNeoIoProtocol.parsePageState(hex("130100")))
         val g = RayNeoIoProtocol.parseGesture(hex("0703010a000000"))!!
         assertEquals(3, g.eventType)

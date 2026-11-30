@@ -1077,9 +1077,11 @@ class GlassesSessionCore(
     }
 
     /**
-     * Enable/disable the stock compass through CFW image-handler mode 10. The
-     * desired state is retained across reconnects; headings arrive through
-     * stock sid-0x08 navigation notifications and FaceclawCompassListeners.
+     * Enable/disable the glasses' compass. The desired state is retained across
+     * reconnects, and headings go to FaceclawCompassListeners. On a G2 this is
+     * the stock compass, through CFW image-handler mode 10, reporting in stock
+     * sid-0x08 navigation notifications; on a RayNeo iO, the firmware's heading
+     * stream (see ioMaintain).
      */
     fun setCompassEnabled(enable: Boolean) {
         setCompassEnabled("compass", enable)
@@ -1099,6 +1101,12 @@ class GlassesSessionCore(
                 compassOwners.remove(owner)
             }
             val wanted = compassOwners.isNotEmpty()
+            if (isIo) {
+                // A control packet from ioMaintain, not a queued message.
+                if (wanted != before) logLine("compass " + (if (wanted) "wanted" else "released") + " by " + owner)
+                interruptibleSleep.interrupt()
+                return
+            }
             if (wanted == before && compassControlLastSent == (if (wanted) 1 else 0)) {
                 logLine("compass " + (if (enable) "enable" else "disable") + " by " + owner
                     + "; state unchanged (owners=" + compassOwners + ")")
@@ -1113,6 +1121,18 @@ class GlassesSessionCore(
             }
         }
         interruptibleSleep.interrupt()
+    }
+
+    /**
+     * Have the glasses forget their magnetometer's calibration and find it again as the wearer
+     * turns. A RayNeo iO's firmware keeps the range of readings it has seen, which a magnet can
+     * stretch for good; a G2 calibrates itself. Returns whether these glasses take the request.
+     */
+    fun resetCompassCalibration(): Boolean {
+        if (!isIo) return false
+        monitor.withLock { io.compassForgetPending = true }
+        interruptibleSleep.interrupt()
+        return true
     }
 
     /** Update desired brightness; retained before readiness and across reconnect. */

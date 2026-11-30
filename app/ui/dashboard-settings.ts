@@ -404,12 +404,11 @@ export const glassesTypeSetting = new ConfigSettingEnum<GlassesType>({
 });
 
 /**
- * Whether the paired glasses can report a heading. A G1 has an accelerometer
- * and a gyroscope but no magnetometer; the RayNeo iO's firmware has no compass
- * messages.
+ * Whether the paired glasses can report a heading: a G2 and a RayNeo iO have a
+ * magnetometer; a G1 has an accelerometer and a gyroscope but none.
  */
 export function glassesHaveCompass(): boolean {
-  return glassesTypeSetting.get() === "g2";
+  return glassesTypeSetting.get() !== "g1";
 }
 
 const GLASSES_MODEL_NAMES: Record<GlassesType, string> = { g2: "G2", g1: "G1", "rayneo-io": "iO" };

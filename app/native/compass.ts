@@ -27,6 +27,20 @@ export function setCompassEnabled(enabled: boolean, owner = "compass"): void {
 }
 
 /**
+ * Have the glasses forget their own magnetometer calibration and find it
+ * again as the wearer turns around. Only a RayNeo iO takes this: its firmware
+ * keeps the range of readings it has seen, which a magnet can stretch for
+ * good. A G2 calibrates itself.
+ */
+export function resetCompassCalibration(): void {
+  try {
+    activeCommunicator()?.resetCompassCalibration();
+  } catch (error) {
+    console.warn(`resetCompassCalibration failed: ${error}`);
+  }
+}
+
+/**
  * Subscribe to stock compass heading/calibration notifications. Events are
  * delivered on the calling thread's Looper, so this works from app workers.
  */

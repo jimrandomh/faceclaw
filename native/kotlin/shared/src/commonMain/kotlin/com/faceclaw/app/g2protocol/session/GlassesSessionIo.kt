@@ -71,6 +71,18 @@ internal class IoSessionState {
     var micPackets = 0L
     var lastMicPacketAtMs = 0L
 
+    /**
+     * The heading stream's mode on the glasses, as last asked (a `COMPASS_MODE_*`): stopped on a
+     * new link, since the firmware ends the stream when the link drops. [COMPASS_MODE_UNKNOWN]
+     * when the page closed under a running stream, which the firmware ends only if the lease ran out.
+     */
+    var compassModeSent = RayNeoIoProtocol.COMPASS_MODE_STOP
+    var compassAskedAtMs = 0L
+    /** Whether a heading has come since the stream was last asked for. */
+    var compassHeadingSeen = false
+    /** The wearer asked for the magnetometer's calibration to start over; kept until a session can say so. */
+    var compassForgetPending = false
+
     fun resetLink() {
         reassembler.reset()
         versionReply = null
@@ -90,6 +102,13 @@ internal class IoSessionState {
         settingsRequestPending = true
         micStreamOpen = false
         micStartSentAtMs = 0
+        compassModeSent = RayNeoIoProtocol.COMPASS_MODE_STOP
+        compassAskedAtMs = 0
+        compassHeadingSeen = false
+    }
+
+    companion object {
+        const val COMPASS_MODE_UNKNOWN = -1
     }
 }
 
@@ -112,6 +131,8 @@ internal object IoTimings {
     const val MIC_RETRY_MS = 3_000L
     /** Wakes this close to a reported one are the same phrase (fast stage, then second stage). */
     const val VOICE_WAKE_DEDUP_MS = 3_000L
+    /** A wanted heading stream that hasn't reported this long after the ask (its first heading follows the start) is asked for again. */
+    const val COMPASS_RETRY_MS = 3_000L
 }
 
 /** The glasses hung up at the version request: bound to another phone id, or not in pairing mode. */
@@ -169,8 +190,8 @@ internal fun GlassesSessionCore.ioWriteFrame(business: Int, payload: ByteArray):
     )
 }
 
-internal fun GlassesSessionCore.ioWriteControl(ctrl: Int): Boolean =
-    ioWriteFrame(RayNeoIoProtocol.BUSINESS_CFW, RayNeoIoProtocol.controlPacket(ctrl))
+internal fun GlassesSessionCore.ioWriteControl(ctrl: Int, arg: Int? = null): Boolean =
+    ioWriteFrame(RayNeoIoProtocol.BUSINESS_CFW, RayNeoIoProtocol.controlPacket(ctrl, arg))
 
 private fun GlassesSessionCore.ioWriteLauncher(type: Int, json: String): Boolean {
     val sequence = monitor.withLock {
@@ -394,6 +415,7 @@ internal fun GlassesSessionCore.ioMaintain() {
     var brightness = -1
     var wakeword = -1
     var micRc = -1
+    var compassArg = -1
     var abortVoice = false
     var settings = false
     monitor.withLock {
@@ -438,6 +460,22 @@ internal fun GlassesSessionCore.ioMaintain() {
             status = true
             io.lastStatusAtMs = now
         }
+        // The heading stream runs while something on the open page wants headings. A page closed
+        // by a suspend or by the wearer leaves the firmware streaming, so the stop comes from here.
+        val compassWanted = compassOwners.isNotEmpty() && fixedLayoutCreated && io.pageWanted && !shutdownRequested
+        val wantedMode = if (compassWanted) RayNeoIoProtocol.COMPASS_MODE_HEADINGS else RayNeoIoProtocol.COMPASS_MODE_STOP
+        val asking = wantedMode != io.compassModeSent
+            || (compassWanted && !io.compassHeadingSeen && now - io.compassAskedAtMs >= IoTimings.COMPASS_RETRY_MS)
+        if (asking || io.compassForgetPending) {
+            // The forget goes with whichever mode stands; a stopped stream forgets at its next start.
+            compassArg = wantedMode or (if (io.compassForgetPending) RayNeoIoProtocol.COMPASS_ARG_FORGET else 0)
+            io.compassForgetPending = false
+            io.compassModeSent = wantedMode
+            if (asking) {
+                io.compassAskedAtMs = now
+                io.compassHeadingSeen = false
+            }
+        }
         // Faceclaw decides when the display is dark (blanked frames); while it shows
         // content, keep the iO's screen on and at Faceclaw's brightness.
         val showing = fixedLayoutCreated && io.pageWanted && io.displayVisible && !shutdownRequested
@@ -476,6 +514,13 @@ internal fun GlassesSessionCore.ioMaintain() {
     if (micRc > 0) {
         logLine("RayNeo iO mic: " + (if (micRc == RayNeoIoProtocol.VOICE_RC_START) "open" else "close") + " the remote audio stream")
         ioWriteFrame(RayNeoIoProtocol.BUSINESS_VOICE, RayNeoIoProtocol.voiceRc(RayNeoIoProtocol.VOICE_STREAM_CONTROL, micRc))
+    }
+    if (compassArg >= 0) {
+        val forget = compassArg and RayNeoIoProtocol.COMPASS_ARG_FORGET != 0
+        logLine("RayNeo iO compass: heading stream "
+            + (if (compassArg and RayNeoIoProtocol.COMPASS_ARG_FORGET.inv() == RayNeoIoProtocol.COMPASS_MODE_STOP) "off" else "on")
+            + (if (forget) ", forget the calibration" else ""))
+        ioWriteControl(RayNeoIoProtocol.CTRL_COMPASS, compassArg)
     }
 }
 
@@ -708,6 +753,20 @@ private fun GlassesSessionCore.ioHandleCfw(address: String, frame: RayNeoIoProto
             emitAmbientLight(body)
             interruptibleSleep.interrupt()
         }
+        RayNeoIoProtocol.KIND_COMPASS -> {
+            val report = RayNeoIoProtocol.parseCompass(payload) ?: return
+            val arrivalMs = now()
+            monitor.withLock {
+                lastIncomingAtMs = arrivalMs
+                io.compassHeadingSeen = true
+            }
+            // To the G2's listeners in the G2's terms: accelerometer + magnetometer is its GMRV,
+            // and the accuracy is this sample's own. The record carries no time, so it is the arrival's.
+            emitCompassEvent(BleProtocol.CompassEvent(
+                BleProtocol.NAV_CMD_COMPASS_CHANGED, report.headingDegrees, report.accuracy,
+                BleProtocol.COMPASS_DIAGNOSTIC_UNAVAILABLE, BleProtocol.COMPASS_SOURCE_GMRV,
+                BleProtocol.COMPASS_FLAG_SAMPLE_MATCHED or BleProtocol.COMPASS_FLAG_GMRV_VALID, arrivalMs))
+        }
         RayNeoIoProtocol.KIND_PAGE -> ioHandlePage(payload)
         RayNeoIoProtocol.KIND_GESTURE -> ioHandleGesture(RayNeoIoProtocol.parseGesture(payload) ?: return)
         else -> logDebug("RayNeo iO: CFW reply kind " + (payload[0].toInt() and 255) + " " + hex(payload.copyOf(minOf(payload.size, 24))))
@@ -738,6 +797,7 @@ private fun GlassesSessionCore.ioHandlePage(payload: ByteArray) {
             // firmware freed this session's resources, so start over once it reopens.
             lost = true
             fixedLayoutCreated = false
+            if (io.compassModeSent == RayNeoIoProtocol.COMPASS_MODE_HEADINGS) io.compassModeSent = IoSessionState.COMPASS_MODE_UNKNOWN
             clearAllMessagesLocked("RayNeo iO page closed (reason $reason)")
             displayedFingerprint = ""
             if (reason == IoTimings.PAGE_REASON_USER) io.pageWanted = false
