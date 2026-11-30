@@ -17,7 +17,9 @@ module.exports = (env) => {
 				.add(resolve(__dirname, 'app/apps/calendar/_selection-style.ts'))
 				.add(resolve(__dirname, 'app/apps/compass/_heading-style.ts'))
 				.add(resolve(__dirname, 'app/apps/weather/_forecast-style.ts'))
-				.add(resolve(__dirname, 'app/apps/files/_browser-style.ts'));
+				.add(resolve(__dirname, 'app/apps/files/_browser-style.ts'))
+				.add(resolve(__dirname, 'app/apps/glanceboard/_preview-style.ts'))
+				.add(resolve(__dirname, 'app/apps/notifications/_card-style.ts'));
 		});
 	}
 

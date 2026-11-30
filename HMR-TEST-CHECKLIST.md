@@ -133,3 +133,11 @@ build, hardware, feature state, and observed result for each live run.
   returned to the same folder. Both G2 temples acknowledged all three
   swaps and the combined restore in the same Q25 process and Bluetooth
   session.
+- The live Glanceboard Preview changed divider shade without leaving the
+  clock widget. The clock advanced at the next minute boundary after the
+  swap and again after restoring the normal shade.
+- In Notifications, the selected fixture card stayed selected as its
+  border changed. Opening and dismissing it left the second fixture in
+  the list. A third fixture posted while the Q25 was locked stayed hidden
+  on the G2 until unlock. Both temples acknowledged the updated frames
+  in the same process and Bluetooth session.
