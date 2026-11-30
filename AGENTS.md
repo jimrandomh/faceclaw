@@ -1,0 +1,64 @@
+# Faceclaw HMR continuation
+
+## Branch and tracking
+
+- Continue on `codex/stock-launcher-hmr` in the `RimbyCarkey/faceclaw-hmr`
+  fork. Check the branch and remotes before pushing. Keep HMR work on the
+  fork until the owner approves work in the upstream repository.
+- Use the [milestone worksheet](HMR-Milestones.xlsx) for status and the
+  [test checklist](HMR-TEST-CHECKLIST.md) for hardware evidence.
+  Record each test pass in the local worksheet. Refresh the GitHub copy
+  when a full milestone passes or when the owner asks to publish a snapshot.
+
+## Where to resume
+
+The 2026-11-30 snapshot has 25 of 42 checks complete. The fork and hardware
+baseline, stock launcher, and shared grids, menus, and display are complete.
+In-process apps and shell (M4) is at 3 of 5.
+
+- M4.01 passed. Calculator retained a draft on both displays and submitted
+  it after reload. Calendar retained the selected fixture event and scroll.
+- M4.02 passed. Compass kept tracking, Weather kept the selected forecast
+  period, and Files kept its folder and selection. The test file opened
+  and returned to the same folder.
+- M4.03 passed. Glanceboard's clock kept updating in Preview. Notifications
+  retained focus, opened and dismissed a fixture, and hid the lock-test
+  notification until unlock.
+- **Next is M4.04, Timers and Settings.** Use a disposable running timer and
+  a reversible setting. Check that the countdown and tray keep updating,
+  the Settings selection and preference persist, and subscriptions do not
+  multiply. Restore the setting and clear the disposable timer afterward.
+- M4.05 covers Onboarding, Developer, and EvenHub. Follow the worksheet for
+  fixture registration, local tools, close and reopen, and cleanup. Media
+  and network state, worker apps, and compatibility and release checks
+  follow M4.
+
+## Live test workflow
+
+1. Use the Q25 and Rev 45 G2 with the stock launcher. The last run ended
+   with both temples connected to the fixture-free **HMR Test** build.
+   Verify current pairing and confirm the glasses timeout is set to Never
+   before the next run.
+2. Keep Android test branding local. Use the label **HMR Test** and package
+   `com.faceclaw.hmrtest` with the existing debug signing key. The regular
+   Faceclaw app uses `com.faceclaw.app`. Apply the test ID in
+   `nativescript.config.ts` and the label in the Android resources and
+   phone page. Preserve the installed test app's data and saved pairing.
+3. With Node, NativeScript and the Android toolchain available, source
+   `scripts/before_build.sh` from Bash. Run
+   `nativescript run android --device <adb-device-id>` with an explicit
+   Q25 ID and keep the watcher alive for the batch.
+4. Start with a small presentation module. Follow the existing
+   `module.hot.accept` handlers in the window owners and their
+   `hmr-core` exclusions in `webpack.config.js`. Keep the live state
+   owner, session, and subscriptions in place. Use disposable app data and
+   restore the normal appearance in the same session.
+5. Compare the Q25 preview with what the wearer sees on the G2. Use scoped
+   logs to confirm that the same process survives the swap and that both
+   lens acknowledgments arrive in the same Bluetooth session. Record
+   what worked and any checks that still need hardware confirmation.
+6. Run `npx tsc --noEmit`, scoped `./lint.sh`, and `npm test`.
+   The latest host run had 1,505 passing tests and 7 skipped. Remove
+   temporary styling, fixtures, and test branding from the commit.
+   Verify a fixture-free HMR Test install and both temple connections
+   whenever replacing a build that contained fixtures.
