@@ -32,6 +32,16 @@ import {
   type G1Side,
 } from "../g1/flash-plan";
 import { loadPairedGlassesIdentity } from "../g2/device-addresses";
+import { RayNeoFlasher } from "../native/rayneo-flasher";
+import { RAYNEO_FIRMWARE } from "../rayneo/firmware/cfw-patches";
+import {
+  RAYNEO_FLASH_INSTRUCTIONS,
+  rayneoCfwRevision,
+  rayneoFirmwareState,
+  rayneoStockVersion,
+  type RayNeoFirmwareReport,
+  type RayNeoFirmwareState,
+} from "../rayneo/flash-plan";
 import { glassesTypeSetting } from "../ui/dashboard-settings";
 import { setOnboardingCompleted, setPreviewOnlyMode } from "./onboarding-state";
 import { formatErrorMessage } from "../util/format-error";
@@ -40,6 +50,8 @@ type CheckPhase = "checking" | "fonts" | "custom" | "flashable" | "newer-validat
 
 const G1_LOCATE_MS = 30_000;
 const G1_CHECK_CONNECT_MS = 45_000;
+/** Includes the wait for pairing mode, which the wearer may need to find. */
+const IO_CHECK_CONNECT_MS = 90_000;
 
 export class OnboardingFirmwareCheckViewModel extends Observable {
   private _phase: CheckPhase = "checking";
@@ -197,6 +209,10 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
         await this.checkG1(generation);
         return;
       }
+      if (glassesTypeSetting.get() === "rayneo-io") {
+        await this.checkIo(generation);
+        return;
+      }
       const stored = loadDeviceAddresses();
       if (!isValidMacAddress(stored.right)) {
         this.toError("No glasses address is configured. Go back and set the device addresses.");
@@ -278,6 +294,62 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
     } else {
       this.headline = "Firmware Update Available";
       this.status = `Your glasses run Faceclaw's firmware ${found.version ?? ""}, and this version of Faceclaw comes with ${G1V0_IMAGE.version}.\n\n${G1_CASE_INSTRUCTIONS}`;
+    }
+  }
+
+  /** One link, one SoC: connect as the session does, read the OS version, and QUERY the custom firmware's link. */
+  private async checkIo(generation: number): Promise<void> {
+    const address = loadDeviceAddresses().right;
+    if (!isValidMacAddress(address)) {
+      this.toError("No glasses address is configured. Go back and pair your RayNeo iO.");
+      return;
+    }
+    const flasher = new RayNeoFlasher({ address, mode: "probe", connectWindowMs: IO_CHECK_CONNECT_MS });
+    this.probeInstance = flasher;
+    flasher.onState((state, detail) => {
+      if (generation !== this.generation) return;
+      if (state === "pairing") this.status = detail;
+      else if (state === "checking") this.status = "Reading the firmware version...";
+    });
+    const report = await flasher.run();
+    if (generation !== this.generation) return;
+    this.disposeProbe();
+    const version = rayneoStockVersion(report.osVersion);
+    const state = rayneoFirmwareState(report, REQUIRED_FACECLAW_FIRMWARE_VERSION, RAYNEO_FIRMWARE.cfwRevision);
+    if (state === "current") {
+      this.applyClassification("custom", version, { kind: "faceclaw", version: report.ident!.faceclawRevision });
+      return;
+    }
+    this.showIoInstall(state, report, version);
+  }
+
+  private showIoInstall(state: RayNeoFirmwareState, report: RayNeoFirmwareReport, version: string): void {
+    this.busy = false;
+    this.setPhase("flashable");
+    const battery = report.battery === null ? "" : report.battery < 50
+      ? ` Their battery is at ${report.battery}%: charge them to at least 50% first.`
+      : ` Their battery is at ${report.battery}%.`;
+    if (state === "stock") {
+      this.headline = "Ready to Install";
+      // 1.0.5.12 → 1.0.4.12 was accepted on hardware: the glasses ask for the version but don't refuse an older one.
+      const older = version && version !== RAYNEO_FIRMWARE.stockVersion
+        ? ` Faceclaw's firmware is built on RayNeo's ${RAYNEO_FIRMWARE.stockVersion}, so installing it also takes your glasses back to ` +
+          `that version; RayNeo's app can update them again if you return to its firmware.`
+        : "";
+      this.status = `Your glasses run RayNeo's firmware${version ? ` ${version}` : ""}.${older}${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else if (state === "update-available") {
+      this.headline = "Firmware Update Available";
+      const installed = rayneoCfwRevision(report.ident!);
+      this.status = `Your glasses run ${installed ? `build ${installed}` : "an earlier build"} of Faceclaw's firmware; this version of ` +
+        `Faceclaw has build ${RAYNEO_FIRMWARE.cfwRevision}.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else if (state === "older-faceclaw") {
+      this.headline = "Firmware Update Available";
+      this.status = `Your glasses run Faceclaw's firmware revision ${report.ident!.faceclawRevision}, and this version of Faceclaw ` +
+        `needs revision ${REQUIRED_FACECLAW_FIRMWARE_VERSION}.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else {
+      this.headline = "Other Custom Firmware";
+      this.status = `Your glasses run ${report.ident!.name || "other custom firmware"}. Faceclaw needs its own firmware; installing ` +
+        `it replaces that one.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
     }
   }
 

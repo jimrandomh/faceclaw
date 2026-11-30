@@ -533,10 +533,15 @@ internal fun GlassesSessionCore.ioSuspend(): Boolean {
     return true
 }
 
-/** Reopen the page; the drive loop resends the desired frame once it is open. */
+/**
+ * Reopen the page after [ioSuspend] (or the wearer closing it); the drive loop resends the desired
+ * frame once it is open. The dashboard also calls this on every wake, suspended or not: then there
+ * is nothing to do, as on the G2, and the page, the queue and what the glasses hold stay as they are.
+ */
 internal fun GlassesSessionCore.ioResume(): Boolean {
     monitor.withLock {
         if (!running || !sessionReady) return false
+        if (!shutdownRequested && io.pageWanted) return true
         shutdownRequested = false
         io.pageWanted = true
         io.pageRequestSentAtMs = 0
@@ -729,8 +734,8 @@ private fun GlassesSessionCore.ioHandlePage(payload: ByteArray) {
                 ioResetBrightnessLocked()
             }
         } else if (state == 0 && fixedLayoutCreated) {
-            // The page closed under us (lease, the wearer's long press): the firmware freed
-            // this session's resources, so start over once it reopens.
+            // The page closed under us (its lease ran out, or the launcher took the panel): the
+            // firmware freed this session's resources, so start over once it reopens.
             lost = true
             fixedLayoutCreated = false
             clearAllMessagesLocked("RayNeo iO page closed (reason $reason)")

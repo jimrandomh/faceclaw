@@ -82,6 +82,10 @@ internal const val BRIGHTNESS_TICK_MS = 40
  * starts the fade here, ahead of its frame, and the frame waits the fade out: the fade's own
  * length, whatever the Screen fade speed makes it, and the tick it can take to start. A wake
  * that comes first never sends the frame at all.
+ *
+ * A RayNeo iO whose firmware owns its brightness does the same (faceclaw-rayneo-cfw
+ * fc_glue.c, bright.c); it acts on the command at once, so the tick is only slack there.
+ * One without has no fade of its own: the command is never queued and the frame goes out.
  */
 internal fun GlassesSessionCore.blankFrameHoldMsLocked(now: Long): Long {
     val desired = desiredFingerprintSnapshot()
@@ -96,7 +100,7 @@ internal fun GlassesSessionCore.blankFrameHoldMsLocked(now: Long): Long {
         return 0L
     }
     if (blankFrameHeldUntilMs == 0L) {
-        if (!isG2 || brightnessSentVisible != true || brightnessPolicy.fadeMs <= 0
+        if (!(isG2 || isIo) || brightnessSentVisible != true || brightnessPolicy.fadeMs <= 0
                 || desired == lastEnqueuedFingerprint) return 0L
         enqueueBrightnessLocked(false)
         // Not queued (the display path is not ready): the frame goes out as usual.

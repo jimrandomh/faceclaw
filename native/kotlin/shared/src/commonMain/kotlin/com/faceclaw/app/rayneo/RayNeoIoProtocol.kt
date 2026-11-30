@@ -24,6 +24,11 @@ object RayNeoIoBle {
     const val WRITE_CHAR_UUID = "ea8b70d5-2bd3-49ab-9c31-9c38b2c3c4f9"
     /** Glasses -> phone, notifications. */
     const val NOTIFY_CHAR_UUID = "7db3e235-3608-41f3-a03c-955fcbd2ea4b"
+    /**
+     * The MTU asked for, and the most [RayNeoIoProtocol.writes] uses of a larger one: 509-byte writes are what has
+     * been run against the glasses (faceclaw-rayneo-cfw tools/rayneo-io-mac Link.swift, RayNeoIOBLE.DEFAULT_CHUNK:
+     * keep in sync).
+     */
     const val REQUESTED_MTU = 512
     /** Advertised manufacturer data company id; the payload is `[07][MAC x6]...` (not in pairing mode). */
     const val MANUFACTURER_ID = 0x5716
@@ -95,10 +100,13 @@ object RayNeoIoProtocol {
         return frame
     }
 
-    /** Split a frame into ATT writes of at most `mtu - 3` bytes. */
+    /**
+     * Split a frame into ATT writes, each as long as the link allows ([attWriteCapacity]) up to what
+     * [RayNeoIoBle.REQUESTED_MTU] would. Android 14 and later negotiate 517 whatever is requested, which the iO grants.
+     */
     @JvmStatic
     fun writes(frame: ByteArray, mtu: Int): List<ByteArray> {
-        val chunk = (mtu - 3).coerceAtLeast(20)
+        val chunk = attWriteCapacity(minOf(mtu, RayNeoIoBle.REQUESTED_MTU))
         return (frame.indices step chunk).map { frame.copyOfRange(it, minOf(it + chunk, frame.size)) }
     }
 

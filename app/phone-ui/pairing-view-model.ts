@@ -370,9 +370,13 @@ export class PairingViewModel extends Observable {
         pairedAtMs: Date.now(),
       });
       this.dispose();
-      if (this.onboarding) setPreviewOnlyMode(false);
-      // The G2 firmware check/flash pages don't apply; the session reports
-      // incompatible firmware if the iO lacks the Faceclaw build.
+      if (this.onboarding) {
+        // Onboarding checks the iO's firmware next, and installs Faceclaw's if it isn't there.
+        setPreviewOnlyMode(false);
+        Frame.topmost()?.navigate({ moduleName: "phone-ui/onboarding-firmware-check-page" });
+        return;
+      }
+      // The session reports incompatible firmware if the iO lacks Faceclaw's build.
       finishOnboardingNavigation();
       return;
     }

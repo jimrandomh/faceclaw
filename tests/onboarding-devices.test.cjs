@@ -118,9 +118,10 @@ test('the disclaimer and firmware steps name only the chosen glasses', () => {
   assert.doesNotMatch(g1.firmware.body, /reconnecting|G2/);
   assert.equal(g2.firmware.primaryLabel, 'Flash Firmware');
   assert.equal(g1.firmware.primaryLabel, 'Flash Firmware');
-  // The app has no flasher for an iO.
-  assert.equal(io.firmware.primaryLabel, 'Pair Glasses');
-  assert.doesNotMatch(io.firmware.body, /Flash Firmware|Even/);
+  // An iO is flashed from the app too, and goes back to RayNeo's firmware from it.
+  assert.equal(io.firmware.primaryLabel, 'Flash Firmware');
+  assert.match(io.firmware.body, /return to RayNeo's firmware later from Faceclaw's menu/);
+  assert.doesNotMatch(io.firmware.body, /can't install|Even/);
 
   // Preview Only moved to Your Devices: the firmware step only goes forward or back.
   for (const { firmware } of [g2, g1, io]) {

@@ -34,13 +34,11 @@ const WARRANTY_NOTE = "Installing custom firmware is not covered by warranty.";
 const PREVIEW_HINT = "Not ready? Go back to Your Devices and choose Preview Only to explore Faceclaw on your phone's screen instead.";
 
 function firmwareBody(glasses: GlassesType): string {
-  // Pairing skips the firmware pages for an iO: the app has no flasher for it.
-  if (glasses === "rayneo-io") {
-    return `Faceclaw only runs on a RayNeo iO that has Faceclaw's custom firmware installed. This app can't install it on an iO, so that has to be done separately before you pair your glasses. ${WARRANTY_NOTE}\n\n${PREVIEW_HINT}`;
-  }
   const restore = glasses === "g1"
     ? `You can return to the official firmware later from Faceclaw, as version ${EVEN_G1_RESTORE.version}.`
-    : "You can uninstall and return to the official firmware later, by reconnecting the official Even Realities app.";
+    : glasses === "rayneo-io"
+      ? "You can return to RayNeo's firmware later from Faceclaw's menu."
+      : "You can uninstall and return to the official firmware later, by reconnecting the official Even Realities app.";
   return `Faceclaw only runs on ${GLASSES_MAKER[glasses].product} glasses that have Faceclaw's custom firmware installed. Next, Faceclaw will pair with your glasses, check their firmware, and install the custom firmware if it isn't there yet.\n\nFlashing replaces the official firmware. ${restore} ${WARRANTY_NOTE}\n\n${PREVIEW_HINT}`;
 }
 
@@ -72,7 +70,7 @@ function stepContent(step: OnboardingStep, glasses: GlassesType, previewOnly: bo
         headline: "Custom Firmware Required",
         tagline: "",
         body: firmwareBody(glasses),
-        primaryLabel: glasses === "rayneo-io" ? "Pair Glasses" : "Flash Firmware",
+        primaryLabel: "Flash Firmware",
         secondaryLabel: "Back",
         splash: false,
         showSecondary: true,

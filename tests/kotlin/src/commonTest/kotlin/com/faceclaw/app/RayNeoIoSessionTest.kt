@@ -458,6 +458,40 @@ class RayNeoIoSessionTest {
     }
 
     @Test
+    fun aWakeWithoutASuspendLeavesThePageAndItsContentsAlone() {
+        val s = IoSession()
+        s.core.configureBrightness(false, 70, 2, 100, "0:0,1000:100", 280)
+        s.core.configureCompositorScreen(540, 220)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        fun opens() = s.glasses.controls.count { it == RayNeoIoProtocol.CTRL_PAGE_OPEN }
+        try {
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { s.pageUp() }, s.tail())
+            s.submitFrame(0x7f, 1)
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() }, "frame never displayed:\n" + s.tail())
+            // The dashboard resumes the session on every wake. Nothing was suspended: no PAGE_OPEN, nothing
+            // cleared, nothing sent again (each wake used to evict and re-upload every resource).
+            val opened = opens()
+            val sent = s.glasses.messages.size
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(s.pageUp() && s.displayedMatchesDesired())
+            s.core.interruptibleSleep.interrupt()
+            sleepMs(300)
+            assertEquals(opened, opens())
+            assertEquals(sent, s.glasses.messages.size)
+
+            // a real suspend closes the page, and its resume reopens it and repaints
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.glasses.controls.last() == RayNeoIoProtocol.CTRL_PAGE_CLOSE }, s.tail())
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.pageUp() && opens() == opened + 1 }, "page not reopened:\n" + s.tail())
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() && s.glasses.messages.size > sent }, s.tail())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
     fun gesturesPageLossAndKeepalive() {
         val s = IoSession()
         s.core.configureCompositorScreen(540, 220)

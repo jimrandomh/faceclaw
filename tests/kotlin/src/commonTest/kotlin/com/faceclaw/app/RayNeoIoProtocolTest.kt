@@ -25,6 +25,29 @@ class RayNeoIoProtocolTest {
     }
 
     @Test
+    fun writesFitTheLinkAndAnAttributeValue() {
+        // A Pixel on Android 14+ gets an MTU of 517 from the iO; a 514-byte write made its GATT stack throw
+        // ("value should not be longer than max length of an attribute value") at the OTA manifest, 2026-11-29.
+        assertEquals(512, attWriteCapacity(517))
+        assertEquals(512, attWriteCapacity(515))
+        assertEquals(509, attWriteCapacity(512))
+        assertEquals(182, attWriteCapacity(185))
+        assertEquals(20, attWriteCapacity(23))
+        assertEquals(20, attWriteCapacity(0))
+        // To the iO, no more than the Mac flasher's 509 bytes, which is what the glasses have been sent.
+        val frame = RayNeoIoProtocol.encodeFrame(7, 9, ByteArray(51_200) { (it * 7).toByte() })
+        val writes = RayNeoIoProtocol.writes(frame, 517)
+        assertTrue(writes.all { it.size <= 509 })
+        assertEquals(509, writes.first().size)
+        assertEquals(182, RayNeoIoProtocol.writes(frame, 185).first().size)
+        assertContentEquals(frame, writes.reduce { all, next -> all + next })
+        assertEquals(listOf(7), RayNeoIoProtocol.FrameReassembler().let { r -> writes.flatMap { r.ingest(it) } }.map { it.messageNumber })
+        // MCUmgr frames to a G1 arm are split the same way.
+        assertTrue(G1Smp.split(ByteArray(2000), 517).all { it.size <= ATT_MAX_VALUE_BYTES })
+        assertEquals(244, G1Smp.split(ByteArray(2000), 247).first().size)
+    }
+
+    @Test
     fun reassemblerSpansNotificationsAndSkipsJunk() {
         val a = RayNeoIoProtocol.encodeFrame(1, 15, ByteArray(300) { it.toByte() })
         val b = RayNeoIoProtocol.encodeFrame(2, 0xf0, hex("0195000001070024cf"))

@@ -68,6 +68,23 @@ enum class GattWriteMode {
     WITHOUT_RESPONSE,
 }
 
+/** The ATT MTU of a link nobody has negotiated. */
+const val ATT_DEFAULT_MTU = 23
+
+/** What an ATT write spends of the MTU on itself: the opcode and the attribute handle. */
+const val ATT_WRITE_HEADER_BYTES = 3
+
+/** The longest value an attribute can hold, whatever the MTU (Bluetooth Core, Vol 3 Part F, 3.2.9). */
+const val ATT_MAX_VALUE_BYTES = 512
+
+/**
+ * The longest value one ATT write can carry on a link with this MTU. The MTU alone is not the limit: Android 14 and
+ * later ask for an MTU of 517 whatever the app requests, a peer that grants it leaves room for 514 bytes, and
+ * BluetoothGatt.writeCharacteristic throws on anything past [ATT_MAX_VALUE_BYTES]. (CoreBluetooth's
+ * maximumWriteValueLength has both limits in it already.)
+ */
+fun attWriteCapacity(mtu: Int): Int = minOf(maxOf(mtu, ATT_DEFAULT_MTU) - ATT_WRITE_HEADER_BYTES, ATT_MAX_VALUE_BYTES)
+
 /** Keeps message callbacks independent of java.lang.Runnable. */
 fun interface MessageCallback {
     fun run()
