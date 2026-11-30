@@ -1,3 +1,4 @@
+import { setMenuHighlightRepaint } from "../ui/menu-core";
 import { startRemoteInput } from "../remote/service";
 import { acceptInput, resetRingInputFilter } from "../ui/input-monitor";
 import { Application, Dialogs, ImageSource } from "@nativescript/core";
@@ -400,6 +401,10 @@ class DashboardController {
   private haltedDisconnectPending = false;
 
   constructor() {
+    setMenuHighlightRepaint(() => {
+      shell.foregroundWindow()?.requestRender();
+      this.requestShellRender();
+    });
     const sharedActions = {
       disconnect: () => this.disconnect(),
       startTextSettingEdit: (setting: ConfigSettingString) => this.startTextSettingEdit(setting),

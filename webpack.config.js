@@ -6,12 +6,13 @@ module.exports = (env) => {
 
 	if (env.hmr) {
 		webpack.chainWebpack((config) => {
-			// Let the launcher accept the update so it can repaint its live grids.
+			// Let the owners accept these leaf updates and repaint their live UI.
 			config.module.rule('hmr-core').exclude
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-entry-icon.ts'))
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-chrome.ts'))
 				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-transition.ts'))
-				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-layout.ts'));
+				.add(resolve(__dirname, 'app/apps/launcher/_launcher-folder-layout.ts'))
+				.add(resolve(__dirname, 'app/ui/_menu-highlight-style.ts'));
 		});
 	}
 

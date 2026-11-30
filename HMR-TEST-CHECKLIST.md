@@ -43,6 +43,14 @@ before measuring a hot update.
   lock and unlock, taps and swipes, Bluetooth reconnect, and restarting on
   the same saved pairing.
 
+## Shared grid and menu coverage
+
+| Shared code | Representative consumers and checks |
+| --- | --- |
+| IconGrid | Stock launcher and Files. Keep the selection and scroll position while changing the highlight. Exercise rest, scrolling, and retained draw replay. |
+| Menu and MenuLayer | Settings and the launcher’s Move to folder menu. Keep the menu and selection open. Exercise focus, scrolling, and leaving the menu. Check document, media, and worker consumers before extending live coverage. |
+| Selection painting | Glanceboard, onboarding, document views, and EvenHub. Check focused fill, unfocused outline, and clipping on representative screens. |
+
 ## Apps and services to cover as their code or dependencies change
 
 | Area | Coverage |
@@ -73,4 +81,14 @@ build, hardware, feature state, and observed result for each live run.
   stock dimensions were restored in the same app process. Both temples
   acknowledged the resize. A Q25 tap in the former margin closed Games.
   The host regression also covers launching from a visible tile in the
-  resized panel. The live inside-tile launch still needs a clean retest.
+  resized panel. Freecell opened in the resized folder using glasses input. The phone tap
+  retest was waived. Games and Prototypes both opened and closed after
+  restoring stock dimensions. Q25 watch-style swipes passed. A paired watch
+  was unavailable.
+- The shared highlight brightened around Glanceboard in the stock grid.
+  Restoring the regular colors dimmed the highlight around Voice input
+  while the System menu stayed open. Each selection held and both temples
+  acknowledged the updated frames in the same app process and Bluetooth
+  session. The host menu regression also preserves scroll position and
+  checks the unfocused outline. Scrolled grids and menus still need live
+  coverage.
