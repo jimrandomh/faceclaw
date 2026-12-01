@@ -8,6 +8,19 @@ import { Menu } from "../menu-core";
 import { LIST_ROW_TEXT_INSET, lineStep, listRowHeight } from "../metrics";
 import { shell } from "../shell/shell";
 import type { Viewport } from "../viewport";
+import * as defaultStyle from "./_settings-panel-style";
+
+let panelStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_settings-panel-style", () => {
+    panelStyle = require("./_settings-panel-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.appId === "settings") window.requestRender();
+  });
+}
 
 /**
  * One left-column entry. `items` are the right-column rows (reusing the shared
@@ -174,7 +187,7 @@ export class SettingsPanelLayer implements Layer {
       appFocused && this.focus === "left");
 
     // Column divider (a light rule, not a full border).
-    image.drawLine(divX, top, divX, listBottom, 40);
+    image.drawLine(divX, top, divX, listBottom, panelStyle.columnDividerValue);
 
     // Right column: the highlighted section's contents.
     let rightTop = top;

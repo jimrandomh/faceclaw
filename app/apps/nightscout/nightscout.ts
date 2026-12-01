@@ -24,6 +24,20 @@ import { formatAgeShortFromTimestamp, formatTimestamp } from "~/util/date-util";
 import { type MenuItem } from "../../ui/menu";
 import { openSettingsSubMenu } from "../../ui/dashboard/settings-panel";
 import { lineStep } from "../../ui/metrics";
+import * as defaultStyle from "./_nightscout-style";
+
+let style = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_nightscout-style", () => {
+    style = require("./_nightscout-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "nightscout") window.requestRender();
+  });
+}
 
 const nightscoutLargeFont = getDefaultLargeFont();
 export const NIGHTSCOUT_STALE_MS = 15 * 60 * 1000;
@@ -324,7 +338,7 @@ export class NightscoutLayer implements Layer {
     const top = padding.top;
     const right = width - padding.right;
     const bottom = height - padding.bottom;
-    image.drawText(font, left, top, "Nightscout", 220);
+    image.drawText(font, left, top, "Nightscout", style.headingValue);
 
     const messageY = top + PAGE_MESSAGE_OFFSET_Y;
     if (!isNightscoutSettingsConfigured() || nightscout.configurationMissing) {

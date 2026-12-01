@@ -60,6 +60,7 @@ function compass(width = 576, height = 260, glasses = 'g2', viewport = bordered(
     '../../graphics/image': { GrayImage: RecordingImage }, '../../native/compass-types': compassTypes, './calibration': calibration,
   });
   const app = load('app/apps/compass/compass-app.ts', {
+    './_heading-style': load('app/apps/compass/_heading-style.ts', {}),
     '../../graphics/ui-fonts': { getDefaultSmallFont: () => small, getDefaultLargeFont: () => large },
     '../../graphics/image': { GrayImage: RecordingImage }, '../../graphics/textwrap': textwrap,
     './compass-rose': rose,

@@ -26,6 +26,8 @@ const MAX_HISTORY = 20;
 export type KeyboardInputSession = {
   /** The send destinations, in the glasses menu's row order. */
   readonly targets: ReadonlyArray<{ id: string; label: string }>;
+  /** Draft text survives a phone editor being recreated during this session. */
+  readonly draftText: string;
   /** Replace the message with what the phone's text field now holds. */
   setText(text: string): void;
   /**
@@ -132,6 +134,10 @@ export class KeyboardInputLayer implements Layer, KeyboardInputSession {
     } finally {
       this.hiding = false;
     }
+  }
+
+  get draftText(): string {
+    return this.text;
   }
 
   setText(text: string): void {
