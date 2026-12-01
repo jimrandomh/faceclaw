@@ -1927,7 +1927,7 @@ class GlassesSessionCore(
     // EvenHub page lifecycle
 
     fun sendShutdown(exitMode: Int): Boolean {
-        if (isIo) return ioSuspend()
+        if (isIo) return ioSuspend(sleep = false)
         if (isG1) return g1Suspend()
         return sendShutdownInternal(exitMode, true)
     }
@@ -2031,7 +2031,7 @@ class GlassesSessionCore(
      * reconnecting Bluetooth here would defeat the power-saving mode.
      */
     fun suspendEvenHubSession(): Boolean {
-        if (isIo) return ioSuspend()
+        if (isIo) return ioSuspend(sleep = true)
         if (isG1) return g1Suspend()
         // The resource cache, root list and screen buffer outlive the plugin task: the glasses
         // free them only when the framebuffer lease ends (released, lapsed or a CFW cleanup),

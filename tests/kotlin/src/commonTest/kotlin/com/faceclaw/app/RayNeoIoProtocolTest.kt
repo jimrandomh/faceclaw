@@ -142,6 +142,20 @@ class RayNeoIoProtocolTest {
         assertTrue(bright.brightnessControl)
         // a Glassly build with no display lists has no brightness control, whatever else it says
         assertFalse(RayNeoIoProtocol.Ident(540, 220, 240, 13, 0x7f, "x", -1, listOf("bright30", "als16")).brightnessControl)
+        // FaceclawCFW-IO/18 as it answers QUERY (67 bytes): its page can sleep
+        val sleepy = RayNeoIoProtocol.parseIdent(hex("11121c02dc00f00000011200ff46616365636c61774346572d494f2f3138001946616365636c61772f343500627269676874333020616c73313620736c656570333200"))!!
+        assertEquals("FaceclawCFW-IO/18", sleepy.name)
+        assertEquals(18, sleepy.revision)
+        assertEquals(45, sleepy.faceclawRevision)
+        assertEquals(listOf("bright30", "als16", "sleep32"), sleepy.features)
+        assertTrue(sleepy.pageSleep && sleepy.brightnessControl)
+        assertFalse(bright.pageSleep)
+        assertFalse(RayNeoIoProtocol.Ident(540, 220, 240, 18, 0x7f, "x", -1, listOf("sleep32")).pageSleep)
+        assertContentEquals(hex("10002001"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_PAGE_SLEEP, RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP))
+        assertContentEquals(hex("10002000"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_PAGE_SLEEP, RayNeoIoProtocol.PAGE_SLEEP_ARG_WAKE))
+        assertEquals(RayNeoIoProtocol.PAGE_REASON_ASLEEP, RayNeoIoProtocol.parsePageReason(hex("130120")))
+        assertEquals(0, RayNeoIoProtocol.parsePageReason(hex("130100")))
+        assertEquals(0, RayNeoIoProtocol.parsePageReason(hex("1301")))
 
         val als = ByteArray(25)
         als[0] = 0x1f; als[1] = 65; als[2] = 76; als[3] = 1
