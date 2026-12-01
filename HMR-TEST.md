@@ -1,13 +1,3 @@
-# Faceclaw HMR test checklist
-
-Use the Q25 and Rev 45 G2 as the primary hardware pair for this branch. Install
-development builds under a separate Android app ID. Leave the regular Faceclaw
-install and its settings alone. Check the test app's pairing and screen timeout
-before measuring a hot update.
-
-The [milestone worksheet](HMR-Milestones.xlsx) on this branch is refreshed
-when a milestone passes.
-
 ## Every reloadable module
 
 - [ ] Run TypeScript, lint the changed code, and run the host suite. Add a
