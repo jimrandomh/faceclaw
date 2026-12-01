@@ -12,9 +12,8 @@
 
 ## Where to resume
 
-The worksheet has 31 of 42 checks complete. The fork and hardware
-baseline, stock launcher, shared grids, menus, and display, in-process
-apps and shell, and media, speech, and network state (M5) are complete.
+The worksheet has 37 of 42 checks complete. Milestones M1 through M6
+are complete.
 
 - M4.01 passed. Calculator retained a draft on both displays and submitted
   it after reload. Calendar retained the selected fixture event and scroll.
@@ -43,8 +42,12 @@ apps and shell, and media, speech, and network state (M5) are complete.
 - M5.04 passed. Health retained the heart-rate page and refreshed its
   fictional samples. Nightscout kept its cached reading through a local
   endpoint failure and updated on retry. Both cleaned up on close.
-- **Next is M6.01, Define worker reload behavior.** Document when a worker
-  must reopen and which state can be restored safely.
+- M6 passed. The games, Navigate, Roam, Terminal, and T3 Code were
+  exercised on the Q25 and G2. Rapid reopen waited for the old worker
+  to stop and produced one visible replacement window.
+- **Next is M7.01, Check affected device and input variants.** Cover
+  supported glasses and iOS where available, plus the affected watch,
+  ring, and keyboard paths.
 
 ## Live test workflow
 
@@ -71,7 +74,7 @@ apps and shell, and media, speech, and network state (M5) are complete.
    lens acknowledgments arrive in the same Bluetooth session. Record
    what worked and any checks that still need hardware confirmation.
 6. Run `npx tsc --noEmit`, scoped `./lint.sh`, and `npm test`.
-   The latest host run had 1,524 passing tests and 6 skipped. Remove
+   The latest host run had 1,526 passing tests and 6 skipped. Remove
    temporary styling, fixtures, and test branding from the commit.
    Verify a fixture-free HMR Test install and both temple connections
    whenever replacing a build that contained fixtures.

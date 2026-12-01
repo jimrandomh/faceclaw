@@ -223,3 +223,62 @@ build, hardware, feature state, and observed result for each live run.
 - After M5.04, the fixture-free Android build started with HMR disabled,
   reopened the prior Settings window, and reconnected to both G2 temples
   using the saved pairing.
+
+## Worker reload behavior
+
+Main-thread HMR applies to accepted shell or presentation modules. A redraw
+can request a frame from the existing worker and preserve its in-memory state.
+A worker bundle edit requires closing its windows and waiting for that worker
+to finish shutdown before reopening. Reopen with a regular development
+restart if the app is still needed by a background feature or if LiveSync
+reports that it could not apply the change.
+
+The last window sends `close-window` before `check-idle`. If the app still
+owns background work, the host keeps the existing worker. If the worker
+reports idle and still has no windows, the host sends `shutdown` and clears
+its tray, published state, and host-side navigation sensors. App-owned
+resources and the isolate's settings observer are released before
+`worker-stopped`. A five-second timeout terminates an unresponsive worker.
+Concurrent reopen requests during shutdown share one replacement, and its
+messages queue until `worker-ready`. A reopen before an idle reply can reuse
+the original worker.
+
+| App | State available after a fresh worker opens |
+| --- | --- |
+| Blocks and Freecell | A new board. In-progress pieces, deals, and undo history live in the worker. |
+| Flappy and Pinball | Saved high score. The current run or ball starts fresh. |
+| Minesweeper | Saved difficulty. The current board starts fresh. |
+| Navigate and Roam | Saved preferences and destinations where supported. Start live navigation or exploration again after worker shutdown. |
+| Terminal and T3 Code | Saved connection or environment configuration. Reattach through the remote service to sessions or threads that service still owns. Local buffers, sockets, and in-flight calls belong to the old worker. |
+
+### M6 on the Q25 and Rev 45 G2
+
+- Blocks ran and paused with its frame held. Flappy advanced and paused
+  and read a disposable high score after reopening. Freecell moved a card,
+  kept the move while its menu was open, and dealt a new board on reopen.
+  Both lenses acknowledged game frames from all three apps.
+- Minesweeper revealed cells, advanced its clock while active, and held
+  its paused frame. Pinball moved the ball and rendered successive frames
+  before pausing. The wearer confirmed the paused view. Reopen restored
+  Minesweeper difficulty and Pinball high score with fresh boards.
+- Navigate advanced along a simulated route in the foreground and
+  offscreen. The offscreen window did not submit new frames. Closing
+  released location, compass, and the tick timer. Roam held its offscreen
+  frame and refreshed a fictional daily note when foregrounded. The
+  wearer confirmed the fictional rows were visible.
+- The Terminal and T3 Code workers used protocol fixtures on a loopback
+  endpoint. Terminal attached to a disposable session and echoed input.
+  T3 Code listed and read a disposable thread and sent a fixture message.
+  Both recovered from a dropped socket and completed I/O again in the
+  same workers. Closing the last windows left zero fixture sockets or
+  app workers. Test connection settings were restored.
+- The open Flappy worker retained its original title through a worker
+  bundle edit. Four close and concurrent reopen cycles verified
+  `close-window`, `check-idle`, `worker-idle`, `shutdown`,
+  `worker-stopped`, then termination. Delaying the stopped reply kept
+  the old host registered with zero windows. Each replacement reached
+  ready with one host, one window, and an empty outbound startup queue.
+  A late initial surface setup had blanked the focused replacement.
+  The fix kept the new frame visible on the Q25 and both G2 lenses.
+- The fixture-free Android build reopened Timers with HMR disabled
+  and both G2 lenses connected on the saved pairing.

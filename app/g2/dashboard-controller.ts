@@ -2782,13 +2782,17 @@ class DashboardController {
   }
 
   /** Get or spawn the worker host for an app. */
-  private ensureWorkerHost(appId: string, createWorker: () => Worker): WorkerAppHost {
-    const existing = this.appHosts.get(appId);
+  private async ensureWorkerHost(appId: string, createWorker: () => Worker): Promise<WorkerAppHost> {
+    let existing = this.appHosts.get(appId);
+    while (existing?.isStopping()) {
+      await existing.whenStopped();
+      existing = this.appHosts.get(appId);
+    }
     if (existing) return existing;
     const host = new WorkerAppHost({
       appId,
       worker: createWorker(),
-      onStopping: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId); },
+      onStopped: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId); },
       configureSurface: (surfaceId, visible, heightMode) =>
         this.configureWindowSurface(surfaceId, visible, heightMode),
       setSurfaceVisible: (surfaceId, visible) => this.setWindowSurfaceVisible(surfaceId, visible),
