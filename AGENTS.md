@@ -12,9 +12,9 @@
 
 ## Where to resume
 
-The 2026-11-30 snapshot has 27 of 42 checks complete. The fork and hardware
-baseline, stock launcher, shared grids, menus, and display, and in-process
-apps and shell (M4) are complete.
+The worksheet has 31 of 42 checks complete. The fork and hardware
+baseline, stock launcher, shared grids, menus, and display, in-process
+apps and shell, and media, speech, and network state (M5) are complete.
 
 - M4.01 passed. Calculator retained a draft on both displays and submitted
   it after reload. Calendar retained the selected fixture event and scroll.
@@ -30,10 +30,21 @@ apps and shell (M4) are complete.
 - M4.05 passed. Onboarding kept the selected text size, Developer kept its
   input history, and the offline EvenHub fixture kept its scroll and WebView.
   The original settings and package registry were restored after testing.
-- **Next is M5.01, Music and Microphones.** Use local test media and audio.
-  Check playback, capture permissions, active media controls, backgrounding,
-  and release of resources. Record each test in the local worksheet and
-  publish the snapshot after the full milestone passes.
+- M5.01 passed. Music retained playback and queue selection, and its
+  transport controls and notification access recovery worked. G2 mic
+  capture stayed live through reload and released on close. The fixture
+  was removed and the original Android permissions were restored.
+- M5.02 passed. AI Chat kept its fixture draft and conversation scroll.
+  Transcribe recovered from a missing recording, then kept its playhead
+  and transcript through reload while transcribing synthetic speech on-device.
+- M5.03 passed. Translate retained French, its draft, and its scroll
+  position. Teleprompter kept its reading position and resumed at the same
+  word after the script was reopened.
+- M5.04 passed. Health retained the heart-rate page and refreshed its
+  fictional samples. Nightscout kept its cached reading through a local
+  endpoint failure and updated on retry. Both cleaned up on close.
+- **Next is M6.01, Define worker reload behavior.** Document when a worker
+  must reopen and which state can be restored safely.
 
 ## Live test workflow
 

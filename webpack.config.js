@@ -24,7 +24,15 @@ module.exports = (env) => {
 				.add(resolve(__dirname, 'app/ui/dashboard/_settings-panel-style.ts'))
 				.add(resolve(__dirname, 'app/apps/onboarding/_text-preview-style.ts'))
 				.add(resolve(__dirname, 'app/apps/developer/_input-events-style.ts'))
-				.add(resolve(__dirname, 'app/apps/evenhub/_scrollbar-style.ts'));
+				.add(resolve(__dirname, 'app/apps/evenhub/_scrollbar-style.ts'))
+				.add(resolve(__dirname, 'app/apps/music/_now-playing-style.ts'))
+				.add(resolve(__dirname, 'app/apps/microphones/_levels-style.ts'))
+				.add(resolve(__dirname, 'app/apps/ai-chat/_conversation-style.ts'))
+				.add(resolve(__dirname, 'app/apps/transcribe/_transcript-style.ts'))
+				.add(resolve(__dirname, 'app/apps/translate/_translation-style.ts'))
+				.add(resolve(__dirname, 'app/apps/teleprompter/_reader-style.ts'))
+				.add(resolve(__dirname, 'app/apps/health/_glance-style.ts'))
+				.add(resolve(__dirname, 'app/apps/nightscout/_nightscout-style.ts'));
 		});
 	}
 

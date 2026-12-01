@@ -171,3 +171,55 @@ build, hardware, feature state, and observed result for each live run.
   background. Restoring the styles while closed took effect on reopen.
 - The fixture-free Android build started with HMR disabled, rendered the
   stock launcher, and reconnected to both G2 temples on the saved pairing.
+- Music kept Tone B highlighted while Tone A played through the divider
+  reload. Its playhead advanced, and both G2 temples acknowledged the update.
+  The local Android media session kept playing while Music was in the
+  background. The glasses controls switched to Tone B, paused with a stable
+  playhead, and resumed. Temporarily denying HMR Test notification access
+  showed the access prompt. Restoring access brought the fixture back.
+- Microphone Levels kept the same G2 capture as its heading dimmed and
+  returned to normal. The wearer confirmed that the meter still responded to
+  sound, and both temples acknowledged the updated frame. The G2 raw tap
+  stayed live in the background and during a temporary denial of Q25 phone
+  microphone access. Captions, translation, and recording stayed off.
+- Music and Microphones picked up changes made while both were closed.
+  Reopening produced one listener per window and one fresh G2 capture.
+  Closing released both listeners, the microphone timers, and the raw tap.
+  The offline player was removed and both Android access settings were restored.
+- After M5.01, the fixture-free build started with HMR disabled. The Q25
+  showed the stock launcher and both G2 temples acknowledged frames on the
+  saved pairing.
+- AI Chat retained the selected fixture conversation, scroll position, and
+  partial draft through an accepted divider reload. The Q25 preview and G2
+  showed the change while the same process, window, and draft stayed active.
+  Synthetic transcript events completed the draft once to a local test sink.
+- Transcribe displayed an error for a missing recording. After the synthetic
+  recording was added, Restart recovered in the same window. Moonshine ran
+  on the Q25, and the playhead and partial results advanced through the
+  text-style reload while existing text stayed in the same transcript model.
+  Both G2 temples acknowledged the updated frames, and the wearer confirmed
+  the visible changes in both apps. The temporary draft, audio, and model
+  were removed after the checks.
+- After M5.02, the fixture-free Android build started with HMR disabled,
+  and both G2 temples reconnected on the saved pairing.
+- Translate retained the French selection, scroll offset, and draft text
+  and translation through the scrollbar reload. The same window and
+  translation job stayed active. A local fixture supplied the partial and
+  final text. Reopening kept French selected and installed one listener.
+- Teleprompter kept the same paused reading position through the footer
+  reload and reopened the disposable script at the same highlighted word.
+  The previous reader released its subscriptions. The Q25 preview and the
+  G2 wearer confirmed the visible updates in both apps. The test script,
+  recents changes, and temporary Translate settings were restored.
+- Health kept its heart-rate page, cached fictional readings, and refresh
+  timer through the Sample data border reload. The existing timer picked up
+  a changed sample on the next refresh and was released when Health closed.
+- Nightscout fetched 12 fictional entries from a local endpoint. A simulated
+  HTTP 503 left reading 117 and its graph visible through the heading reload.
+  Refresh then returned 121. Closing removed the window renderer and kept
+  the shell's shared observers and polling state intact. The Q25 preview and
+  the G2 wearer confirmed both visual changes. The test endpoint and Health
+  samples were removed.
+- After M5.04, the fixture-free Android build started with HMR disabled,
+  reopened the prior Settings window, and reconnected to both G2 temples
+  using the saved pairing.

@@ -3,6 +3,20 @@ import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GESTURE_DOUBLE_CLICK, type InputEvent } from "../../ui/gestures";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { micSession, type MicSessionState } from "./mic-session";
+import * as defaultStyle from "./_levels-style";
+
+let levelsStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_levels-style", () => {
+    levelsStyle = require("./_levels-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "microphones") window.requestRender();
+  });
+}
 
 /** From the title's top to the status line, and to the first meter row. */
 const STATUS_OFFSET_Y = 18;
@@ -35,7 +49,7 @@ export class LevelsLayer implements Layer {
     // the meters run to the right edge's.
     const left = padding.left;
 
-    image.drawText(font, left, padding.top, "Microphone Levels", 220);
+    image.drawText(font, left, padding.top, "Microphone Levels", levelsStyle.headingValue);
     image.drawText(font, left, padding.top + STATUS_OFFSET_Y, state.statusText, 110);
 
     const barX = left + LABEL_COLUMN_WIDTH;
