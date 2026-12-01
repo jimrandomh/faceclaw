@@ -425,6 +425,19 @@ object RayNeoIoProtocol {
      * over with every start).
      */
     const val COMPASS_ARG_FORGET = 0x04
+    /**
+     * `[0x10][stream][32][arg]`: the page asleep ([PAGE_SLEEP_ARG_SLEEP]) or awake again
+     * ([PAGE_SLEEP_ARG_WAKE]), for firmware with [FEATURE_PAGE_SLEEP]. A sleeping page stays open
+     * (its lease, its resources and the wearer's input with it) with the panel powered off; the
+     * wake powers the panel for the frame that follows. Answered with a PAGE reply, whose reason
+     * is [PAGE_REASON_ASLEEP] for as long as the page sleeps. Keep in sync with faceclaw-rayneo-cfw
+     * patches/cfw.h (CTRL_PAGE_SLEEP, PAGE_ASLEEP) and patches/page.c.
+     */
+    const val CTRL_PAGE_SLEEP = 32
+    const val PAGE_SLEEP_ARG_WAKE = 0
+    const val PAGE_SLEEP_ARG_SLEEP = 1
+    /** An open page's PAGE reason while it sleeps. */
+    const val PAGE_REASON_ASLEEP = 32
     /** Records up to this many bytes per packet (IDENT reports the firmware's maxChunk). */
     const val DEFAULT_MAX_CHUNK = 240
     /** The page closes this long after the last PAGE_OPEN/KEEPALIVE. */
@@ -489,6 +502,8 @@ object RayNeoIoProtocol {
     const val FEATURE_BRIGHTNESS = "bright30"
     /** Message 16: the firmware reads the light sensor and sends [KIND_ALS] reports. */
     const val FEATURE_ALS = "als16"
+    /** [CTRL_PAGE_SLEEP]: the page can sleep with the panel off (FaceclawCFW-IO/18). */
+    const val FEATURE_PAGE_SLEEP = "sleep32"
 
     class Ident(
         @JvmField val width: Int,
@@ -507,6 +522,8 @@ object RayNeoIoProtocol {
         val faceclaw: Boolean get() = flags and IDENT_FLAG_FACECLAW != 0 && faceclawRevision > 0
         /** Faceclaw owns brightness and the light sensor, as on the G2 custom firmware. */
         val brightnessControl: Boolean get() = faceclaw && FEATURE_BRIGHTNESS in features && FEATURE_ALS in features
+        /** The page can be put to sleep instead of closed while the display is off. */
+        val pageSleep: Boolean get() = faceclaw && FEATURE_PAGE_SLEEP in features
     }
 
     /** `[11][ver][w u16][h u16][maxChunk u16][storeKiB u16][rev u16][flags]name\0[lineHeight]["Faceclaw/n"\0["features"\0]]`. */
@@ -575,6 +592,9 @@ object RayNeoIoProtocol {
 
     /** PAGE `[13][state][reason]`: state 1 open. */
     @JvmStatic fun parsePageState(payload: ByteArray): Int = if (payload.size >= 2 && payload[0].toInt() == KIND_PAGE) payload[1].toInt() and 255 else -1
+
+    /** A PAGE reply's reason: why a page closed, or [PAGE_REASON_ASLEEP] for an open one that sleeps; 0 when absent. */
+    @JvmStatic fun parsePageReason(payload: ByteArray): Int = if (payload.size >= 3 && payload[0].toInt() == KIND_PAGE) payload[2].toInt() and 255 else 0
 
     class Gesture(@JvmField val eventType: Int, @JvmField val source: Int, @JvmField val tick: Long)
 

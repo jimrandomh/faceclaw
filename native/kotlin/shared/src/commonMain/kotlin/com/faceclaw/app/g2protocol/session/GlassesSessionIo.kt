@@ -16,6 +16,8 @@ enum class GlassesType { G2, RAYNEO_IO, G1 }
  * the existing window expects. What differs lives here: the AA55 envelope, the TLV handshake
  * and guest authentication, IDENT-based capability detection, and the page lease
  * (PAGE_OPEN + KEEPALIVE) that stands in for the G2's EvenHub page and framebuffer lease.
+ * The G2's screen-off power save (the EvenHub page ended, input still relayed) is the page
+ * asleep here: see [sleepWanted].
  * Wire codecs: [RayNeoIoProtocol]; firmware: faceclaw-rayneo-cfw (docs/FACECLAW.md).
  */
 internal class IoSessionState {
@@ -41,6 +43,20 @@ internal class IoSessionState {
     /** Whether the phone wants the page open (false while suspended or after the wearer closed it). */
     var pageWanted = true
     var pageRequestSentAtMs = 0L
+    /**
+     * The display is suspended with its page asleep rather than closed ([ioFirmwareSleepsPage]):
+     * the page stays open, the glasses power the panel down, and the wearer's input still comes,
+     * which is what wakes it. A closed page hands the panel to the glasses' own launcher (its
+     * pairing view, for a phone that only does the guest auth) and nothing the wearer does
+     * reaches the phone. Cleared by a resume and by a new link, which starts awake.
+     */
+    var sleepWanted = false
+    /** Whether the glasses last reported the open page asleep (a PAGE reply's reason). */
+    var pageAsleep = false
+    /** When the page was last told which of the two it should be, 0 = it has yet to be told. */
+    var sleepSentAtMs = 0L
+    /** A resume found the page asleep: wake it before the frame that follows. */
+    var wakePending = false
     var lastKeepaliveAtMs = 0L
     var lastStatusAtMs = 0L
     var refusals = 0
@@ -91,6 +107,10 @@ internal class IoSessionState {
         pageState = -1
         pageReason = 0
         pageRequestSentAtMs = 0
+        sleepWanted = false
+        pageAsleep = false
+        sleepSentAtMs = 0
+        wakePending = false
         lastKeepaliveAtMs = 0
         lastStatusAtMs = 0
         brightnessSentLevel = -1
@@ -152,6 +172,12 @@ internal val GlassesSessionCore.isIo: Boolean get() = glassesType == GlassesType
  * brightness command, which is all it has (see [ioMaintain]).
  */
 internal val GlassesSessionCore.ioFirmwareOwnsBrightness: Boolean get() = io.ident?.brightnessControl == true
+
+/**
+ * The firmware can put the page to sleep (faceclaw-rayneo-cfw page.c, FaceclawCFW-IO/18), so a
+ * suspended display keeps its page. Older firmware has the page closed instead ([ioSuspend]).
+ */
+internal val GlassesSessionCore.ioFirmwareSleepsPage: Boolean get() = io.ident?.pageSleep == true
 
 /** Messages the iO cannot take (stock EvenHub/settings traffic, the G2's other hardware CFW modes). */
 internal fun GlassesSessionCore.ioSupportsMessage(message: OutboundMessage): Boolean {
@@ -408,9 +434,10 @@ internal fun GlassesSessionCore.ioConnectLoopOnce() {
 // ---------------------------------------------------------------------------------------------
 // Session upkeep (worker thread, from driveSession, outside the monitor)
 
-/** Page open/close requests, keepalives, status polls and the screen (launcher brightness). */
+/** Page open/close/sleep requests, keepalives, status polls and the screen (launcher brightness). */
 internal fun GlassesSessionCore.ioMaintain() {
     var ctrl = -1
+    var sleepArg = -1
     var status = false
     var brightness = -1
     var wakeword = -1
@@ -452,6 +479,14 @@ internal fun GlassesSessionCore.ioMaintain() {
         } else if (!io.pageWanted && io.pageState == 1 && now - io.pageRequestSentAtMs >= IoTimings.PAGE_RETRY_MS) {
             ctrl = RayNeoIoProtocol.CTRL_PAGE_CLOSE
             io.pageRequestSentAtMs = now
+        } else if (io.pageWanted && fixedLayoutCreated && ioFirmwareSleepsPage
+                && (io.wakePending || (io.pageAsleep != io.sleepWanted && now - io.sleepSentAtMs >= IoTimings.PAGE_RETRY_MS))) {
+            // Asleep while the display is suspended, awake otherwise: said once, and again while
+            // the glasses' PAGE replies (this control's, and every keepalive's) say otherwise.
+            sleepArg = if (io.sleepWanted) RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP else RayNeoIoProtocol.PAGE_SLEEP_ARG_WAKE
+            io.wakePending = false
+            io.sleepSentAtMs = now
+            io.lastKeepaliveAtMs = now   // the control renews the lease too
         } else if (io.pageWanted && fixedLayoutCreated && now - io.lastKeepaliveAtMs >= IoTimings.KEEPALIVE_MS) {
             ctrl = RayNeoIoProtocol.CTRL_KEEPALIVE
             io.lastKeepaliveAtMs = now
@@ -498,6 +533,10 @@ internal fun GlassesSessionCore.ioMaintain() {
     if (ctrl >= 0) {
         logDebug("RayNeo iO: control $ctrl")
         ioWriteControl(ctrl)
+    }
+    if (sleepArg >= 0) {
+        logLine("RayNeo iO: page " + (if (sleepArg == RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP) "to sleep" else "awake"))
+        ioWriteControl(RayNeoIoProtocol.CTRL_PAGE_SLEEP, sleepArg)
     }
     if (status) ioRequestStatus()
     if (brightness > 0) ioWriteLauncher(RayNeoIoProtocol.LAUNCHER_BRIGHTNESS, RayNeoIoProtocol.launcherBrightness(brightness))
@@ -564,14 +603,30 @@ internal fun GlassesSessionCore.ioSetVoiceWakeEnabled(enabled: Boolean) {
     interruptibleSleep.interrupt()
 }
 
-/** Stop drawing and close the page, keeping the BLE link (the EvenHub suspend analogue). */
-internal fun GlassesSessionCore.ioSuspend(): Boolean {
+/**
+ * Stop drawing, keeping the BLE link (the EvenHub suspend analogue). With [sleep], on firmware
+ * that can ([ioFirmwareSleepsPage]), the page goes to sleep: open, the panel off, the wearer's
+ * input still relayed, and what the glasses hold kept for the wake. Otherwise the page closes,
+ * which gives the display back to the glasses' own launcher: what a shutdown is for, and all
+ * older firmware has.
+ */
+internal fun GlassesSessionCore.ioSuspend(sleep: Boolean): Boolean {
     monitor.withLock {
         if (!running || !sessionReady) return false
         shutdownRequested = true
-        io.pageWanted = false
-        io.pageRequestSentAtMs = 0
-        clearAllMessagesLocked("RayNeo iO suspend")
+        if (sleep && ioFirmwareSleepsPage && io.pageWanted && fixedLayoutCreated) {
+            io.sleepWanted = true
+            io.wakePending = false
+            io.sleepSentAtMs = 0
+            // The page and its resources stay; only a dropped display command costs the model.
+            clearAllMessagesLocked("RayNeo iO sleep", keepResources = true)
+        } else {
+            io.sleepWanted = false
+            io.wakePending = false
+            io.pageWanted = false
+            io.pageRequestSentAtMs = 0
+            clearAllMessagesLocked("RayNeo iO suspend")
+        }
         displayedFingerprint = ""
     }
     interruptibleSleep.interrupt()
@@ -579,19 +634,30 @@ internal fun GlassesSessionCore.ioSuspend(): Boolean {
 }
 
 /**
- * Reopen the page after [ioSuspend] (or the wearer closing it); the drive loop resends the desired
- * frame once it is open. The dashboard also calls this on every wake, suspended or not: then there
- * is nothing to do, as on the G2, and the page, the queue and what the glasses hold stay as they are.
+ * Wake the page [ioSuspend] put to sleep, or reopen the one it (or the wearer) closed; the drive
+ * loop then sends the desired frame: onto what a woken page still holds, from scratch into a
+ * reopened one. The dashboard also calls this on every wake, suspended or not: then there is
+ * nothing to do, as on the G2, and the page, the queue and what the glasses hold stay as they are.
  */
 internal fun GlassesSessionCore.ioResume(): Boolean {
     monitor.withLock {
         if (!running || !sessionReady) return false
         if (!shutdownRequested && io.pageWanted) return true
         shutdownRequested = false
-        io.pageWanted = true
-        io.pageRequestSentAtMs = 0
-        fixedLayoutCreated = false
-        clearAllMessagesLocked("RayNeo iO resume")
+        if (io.sleepWanted) {
+            // Still open (or, lost while it slept, being reopened by ioMaintain, which is a wake
+            // too). The wake goes out ahead of the frame, so the panel is powered when it lands.
+            io.sleepWanted = false
+            io.wakePending = fixedLayoutCreated
+            io.sleepSentAtMs = 0
+            // The frame goes out again even if it is the one the glasses hold: a wake fades in on a PRESENT.
+            lastEnqueuedFingerprint = ""
+        } else {
+            io.pageWanted = true
+            io.pageRequestSentAtMs = 0
+            fixedLayoutCreated = false
+            clearAllMessagesLocked("RayNeo iO resume")
+        }
         displayedFingerprint = ""
         imageRetryAfterMs = 0
     }
@@ -775,16 +841,18 @@ private fun GlassesSessionCore.ioHandleCfw(address: String, frame: RayNeoIoProto
 
 private fun GlassesSessionCore.ioHandlePage(payload: ByteArray) {
     val state = RayNeoIoProtocol.parsePageState(payload)
-    val reason = if (payload.size >= 3) payload[2].toInt() and 255 else 0
+    val reason = RayNeoIoProtocol.parsePageReason(payload)
     var lost = false
     monitor.withLock {
         io.pageState = state
         io.pageReason = reason
         io.pageReplies++
+        io.pageAsleep = state == 1 && reason == RayNeoIoProtocol.PAGE_REASON_ASLEEP
         lastIncomingAtMs = now()
         if (state == 1) {
             if (io.pageWanted && !fixedLayoutCreated && sessionReady) {
-                // (Re)opened: the drive loop resends the desired frame from scratch.
+                // (Re)opened: the drive loop resends the desired frame from scratch. A page opens awake.
+                io.wakePending = false
                 fixedLayoutCreated = true
                 displayedFingerprint = ""
                 imageRetryAfterMs = 0
