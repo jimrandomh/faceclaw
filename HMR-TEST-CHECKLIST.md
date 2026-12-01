@@ -282,3 +282,73 @@ the original worker.
   The fix kept the new frame visible on the Q25 and both G2 lenses.
 - The fixture-free Android build reopened Timers with HMR disabled
   and both G2 lenses connected on the saved pairing.
+
+### M7 compatibility and release checks
+
+- All 30 apps in the branch registry had live Q25/G2 coverage. The
+  launcher and 20 in-process apps and shell surfaces had presentation
+  hot reload checks. The nine worker apps had lifecycle checks, and
+  Flappy also verified that a worker code edit appeared after reopening.
+- On the Q25 and Rev 45 G2, Calculator kept the keyboard draft `48+13`
+  through a presentation hot reload in the same process and glasses
+  session. The wearer confirmed the retained draft. Submitting it from
+  the phone gave `61`. Injected ring, Wear OS, and keyboard inputs reached
+  the expected shell destinations. Android enumerated the on-device
+  virtual HID keyboard as external on bus `0x0005`, and its reports
+  entered `48+13` into Faceclaw. The Q25 did not list the advertised
+  radio keyboard. Bluetooth discovery and pairing remain unverified.
+  The owner has no R1 or other supported glasses available for M7.
+- The Wear OS 5.1 emulator booted on Linux with KVM. The watch and
+  phone test APKs had the same application ID and signing certificate.
+  Faceclaw launched on the watch, and the pad tray and Status screen
+  worked. The direct Q25 connection did not complete the Wear Data
+  Layer handshake. The watch paired with a disposable Google Play phone
+  emulator after the owner approved Wear OS setup with optional
+  diagnostics and location disabled. The watch received an affirmative
+  state-request acknowledgement, showed the mirrored app list, and sent
+  battery state. Swipe-right, swipe-up, and tap reached the phone, which
+  returned the expected disconnected-glasses response for each gesture.
+  The paired emulator test covered the transport and app response.
+  The prior Q25/G2 test covered shell navigation via injected watch
+  input. Direct watch-to-Q25-to-G2 coverage remains unverified.
+- The standalone iPhone simulator builds launched for the HMR branch
+  and upstream. With HMR disabled, the branch rendered `48+13` in Preview
+  and the UI test verified that Discard closed the keyboard. With
+  LiveSync enabled, the control run held the draft. An accepted launcher
+  icon update retained the same process but closed the keyboard field,
+  so the draft retention test failed. On retest, the presentation-only
+  LiveSync guard kept the same root and process. The keyboard still showed
+  `48+13` after the accepted launcher update and Discard closed it.
+- An earlier direct Xcode build with Watch embedding trapped in
+  NativeScript's V8 startup on the phone. The NativeScript build now
+  clears its Watch marker before prepare and recreates it afterward.
+  Two consecutive builds contained the Watch bundle, and the combined
+  iPhone app cold-started in the simulator. The paired Watch opened
+  Calculator and passed both the gesture and typing UI tests. Switching
+  embedding on and off produced the expected bundle each time.
+  The Apple Watch native gesture and message tests passed, and the
+  simulator tray test opened the app list. With the standalone phone
+  build running, the paired Watch opened Calculator, sent gestures
+  confirmed in the phone log, and passed the typing test. The Watch
+  settings UI test still expects a vibration switch that the unchanged
+  screen no longer exposes. A temporary test of the current Crown
+  sensitivity control verified that its changed value survived relaunch.
+- A clean Android build and all 449 Android Kotlin tests passed. On the
+  Mac, Kotlin and Go built for iOS devices and the simulator. The iOS
+  Kotlin test target initially stopped during compilation because upstream
+  `G1FlashTest.kt` calls `toSortedMap` from common test code. All 455 iOS
+  Kotlin tests passed after replacing it with a portable entry sort in
+  the disposable test checkout.
+- TypeScript and scoped lint passed. The host suite passed all 1,534
+  tests after the iPhone LiveSync fix. The clean Android install started
+  with HMR disabled and both G2 lenses reconnected on the saved pairing.
+- The audit against upstream main at `ade261f7` found the intended HMR
+  changes, related fixes, tests, and documentation. The patch passed
+  `git diff --check`. Temporary branding, visual changes for live
+  tests, and diagnostic hooks were absent.
+- The owner accepted iPhone and Apple Watch simulator results as
+  complete for M7. The R1 and other glasses were unavailable. The
+  Q25/G2, virtual keyboard, and paired Wear OS emulator checks are
+  recorded. The owner signed off on M7 and deferred direct
+  Wear-to-Q25-to-G2 testing, over-the-air Bluetooth keyboard pairing,
+  the R1, and other glasses.

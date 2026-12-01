@@ -12,8 +12,8 @@
 
 ## Where to resume
 
-The worksheet has 37 of 42 checks complete. Milestones M1 through M6
-are complete.
+The worksheet has 42 of 42 checks complete. Milestones M1 through M7
+are complete within the signed-off test scope.
 
 - M4.01 passed. Calculator retained a draft on both displays and submitted
   it after reload. Calendar retained the selected fixture event and scroll.
@@ -45,9 +45,10 @@ are complete.
 - M6 passed. The games, Navigate, Roam, Terminal, and T3 Code were
   exercised on the Q25 and G2. Rapid reopen waited for the old worker
   to stop and produced one visible replacement window.
-- **Next is M7.01, Check affected device and input variants.** Cover
-  supported glasses and iOS where available, plus the affected watch,
-  ring, and keyboard paths.
+- M7 passed. The owner accepted the Apple and paired Wear OS simulator
+  coverage, and the Q25 passed virtual HID keyboard input. Direct
+  Wear-to-Q25-to-G2, over-the-air Bluetooth keyboard pairing, the R1,
+  and other glasses were deferred.
 
 ## Live test workflow
 
@@ -74,7 +75,7 @@ are complete.
    lens acknowledgments arrive in the same Bluetooth session. Record
    what worked and any checks that still need hardware confirmation.
 6. Run `npx tsc --noEmit`, scoped `./lint.sh`, and `npm test`.
-   The latest host run had 1,526 passing tests and 6 skipped. Remove
+   The latest host run had 1,534 passing tests. Remove
    temporary styling, fixtures, and test branding from the commit.
    Verify a fixture-free HMR Test install and both temple connections
    whenever replacing a build that contained fixtures.
