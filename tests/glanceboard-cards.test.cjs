@@ -17,6 +17,9 @@ const G2_CARD = { width: layout.QUADRANT_LAYOUT.slots[0].rect.width, height: lay
   padding: layout.QUADRANT_LAYOUT.padding, notificationIcon: NOTIFICATION_ICON_SIZE };
 const IO_CARD = { width: layout.RAYNEO_IO_QUADRANT_LAYOUT.slots[0].rect.width, height: layout.RAYNEO_IO_QUADRANT_LAYOUT.slots[0].rect.height,
   padding: layout.RAYNEO_IO_QUADRANT_LAYOUT.padding, notificationIcon: RAYNEO_IO_NOTIFICATION_ICON_SIZE };
+// And the cards beside an EvenHub app's card: a G2's, at the 223 columns that card leaves.
+const NARROW_CARD = { width: layout.EVEN_CARD_LAYOUT.slots[0].rect.width, height: layout.EVEN_CARD_LAYOUT.slots[0].rect.height,
+  padding: layout.EVEN_CARD_LAYOUT.padding, notificationIcon: NOTIFICATION_ICON_SIZE };
 // Line heights of the small, medium and large font roles at each glasses'
 // default UI font (Roboto Light 16 and 12; medium and large have floors of 20 and 26).
 const G2_FONTS = { small: 19, medium: 20, large: 27 };
@@ -240,6 +243,28 @@ test('the music card shrinks its art to a shorter card and drops the lines its l
   assert.ok(bare.text.slice(0, 4).every((line) => line.x === 4));
   const total = bare.text.find((line) => line.text === '5:37');
   assert.equal(total.x + total.width, 269 - 4);
+});
+
+test('the system and music cards fit the narrower cards beside an EvenHub app\'s card', () => {
+  assert.deepEqual([NARROW_CARD.width, NARROW_CARD.height], [223, 144]);
+  for (const settings of [{}, { 'glanceboard.systemCard.flipHorizontal': true }, { 'glanceboard.systemCard.flipVertical': true }]) {
+    const name = `system card ${Object.keys(settings).join()}`;
+    const { all, text } = systemCard(NARROW_CARD, G2_FONTS, { timers: [timer('Tea', 3), timer('Pasta', 9), timer('Laundry', 40)], notifications: 6, settings });
+    assertInside(all, NARROW_CARD, name);
+    assertApart(all, name);
+    // Nothing gives way to the narrower card: the clock, the date, the weather and a timer are all there.
+    for (const line of ['9:41', 'Mon Nov 30', '72°', 'Tea']) assert.ok(text.some((drawn) => drawn.text === line), `${name}: ${line}`);
+  }
+  for (const [name, options] of [
+    ['music', {}],
+    ['music, long names', { media: { title: 'A Considerably Longer Song Title Than Fits', artist: 'An Artist With A Long Name Too', album: 'The Album Of The Long Names' } }],
+    ['music, no art', { showArt: false }],
+  ]) {
+    const { all, text } = musicCard(NARROW_CARD, G2_FONTS, options).paint();
+    assertInside(all, NARROW_CARD, name);
+    assertApart(all, name);
+    assert.deepEqual(text.slice(-2).map((line) => line.text), ['1:01', '5:37'], name);
+  }
 });
 
 // The host that shows the board while the shell sleeps, over a recording display.

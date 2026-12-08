@@ -64,6 +64,7 @@ test('local package runtimes unpack independently and clean up after closing or 
     './session': { EvenHubSession: Session }, './evenhub-window': { createEvenHubWindow: () => ({}) },
     './webview': { createEvenHubWebView: () => ({ evaluateJs() {}, destroy() {} }) },
     '../../ui/shell/shell': {}, './installed-apps': { readEvenHubPackageManifest: () => ({ packageId: 'test.app' }) },
+    './widget/card-window': { closeEvenHubCard() {} },
   });
   const manager = load('app/apps/evenhub/manager.ts'), ctx = { appendLog() {}, launchInProcessApp: async () => {} };
   await manager.launchPackage(ctx, '/test.ehpk'); await manager.launchPackage(ctx, '/test.ehpk');
@@ -319,7 +320,7 @@ test('zeroed installed packages are discarded with their registry entry kept; re
     '../../native/file-access': { readBinaryFile: path => files.get(path) ?? null, readTextFile() {}, writeBinaryFile() {},
       appFilesDirPath: () => '/app', deletePathRecursively: path => { deleted.push(path); files.delete(path); } },
     '../../native/settings-store': { getStringSetting: (_key, fallback) => fallback, setStringSetting() {} },
-    '../../native/icon-image': {}, '../../graphics/icons': {}, '../../graphics/image': {},
+    '../../native/icon-image': {}, '../../graphics/icons': {}, '../../graphics/image': {}, 'upng-js': require('upng-js'),
   })('app/apps/evenhub/installed-apps.ts');
   const path = installed.installedEvenHubPackagePath('test.app');
   files.set(path, pack({ 'app.json': '{"package_id":"test.app"}' }));

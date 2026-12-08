@@ -1,4 +1,5 @@
 import { RAYNEO_IO_HEIGHT, RAYNEO_IO_WIDTH } from "../../graphics/image";
+import { WIDGET_VIEW_SIZES } from "../evenhub/widget/view-size";
 
 /**
  * Board geometry. A layout names its slots and places them on the board;
@@ -11,6 +12,25 @@ export const GLANCEBOARD_HEIGHT = 288;
 
 export type GlanceSlotRect = { x: number; y: number; width: number; height: number };
 
+/**
+ * What a slot takes: one of the Glanceboard's own widgets, or the dashboard
+ * card of an installed EvenHub app (evenhub/widget), which is laid out for
+ * one size only and so has a slot of exactly that size.
+ */
+export type GlanceSlotKind = "widget" | "even-card";
+
+export type GlanceSlot = {
+  label: string;
+  rect: GlanceSlotRect;
+  kind: GlanceSlotKind;
+  /**
+   * The setting that holds the slot's choice. Slots of different layouts that
+   * are the same place on the board share one, so a choice survives a change
+   * of layout (or of glasses).
+   */
+  storageKey: string;
+};
+
 export type GlanceLayout = {
   id: string;
   width: number;
@@ -21,10 +41,17 @@ export type GlanceLayout = {
    * slot after it.
    */
   gap: number;
+  /** Columns left between side-by-side slots, where that differs from `gap`. */
+  columnGap?: number;
   /** Distance each widget keeps between its card's edges and its content. */
   padding: number;
-  slots: readonly { label: string; rect: GlanceSlotRect }[];
+  slots: readonly GlanceSlot[];
 };
+
+/** The setting for a slot of `layoutId` that no other layout shares. */
+function slotStorageKey(layoutId: string, index: number): string {
+  return `glanceboard.${layoutId}.slot.${index}`;
+}
 
 /** Padding of a card with room to spare, and of one on a screen without. */
 const CARD_PADDING = 8;
@@ -34,6 +61,9 @@ const COMPACT_CARD_PADDING = 4;
 const DIVIDER_THICKNESS = 1;
 
 const COLUMN_LABELS = ["left", "right"] as const;
+
+/** The first layout's id: every grid's slots are stored under it (see GRID_LAYOUTS). */
+const QUADRANT_LAYOUT_ID = "quadrants";
 
 /**
  * A grid of equal slots, two to a row: a row per name in `rowLabels`, top
@@ -54,9 +84,11 @@ function gridLayout(options: {
     height: rowLabels.length * slotHeight + (rowLabels.length - 1) * gap,
     gap,
     padding,
-    slots: rowLabels.flatMap((row, rowIndex) => COLUMN_LABELS.map((column, columnIndex) => ({
+    slots: rowLabels.flatMap((row, rowIndex) => COLUMN_LABELS.map((column, columnIndex): GlanceSlot => ({
       label: `${row} ${column}`,
       rect: { x: columnIndex * (slotWidth + gap), y: rowIndex * (slotHeight + gap), width: slotWidth, height: slotHeight },
+      kind: "widget",
+      storageKey: slotStorageKey(QUADRANT_LAYOUT_ID, rowIndex * COLUMN_LABELS.length + columnIndex),
     }))),
   };
 }
@@ -64,7 +96,7 @@ function gridLayout(options: {
 const G2_SLOT = { slotWidth: GLANCEBOARD_WIDTH / 2, slotHeight: GLANCEBOARD_HEIGHT / 2, gap: 0, padding: CARD_PADDING };
 
 /** The first layout: four equal quadrants, each 288x144. */
-export const QUADRANT_LAYOUT: GlanceLayout = gridLayout({ id: "quadrants", ...G2_SLOT, rowLabels: ["Top", "Bottom"] });
+export const QUADRANT_LAYOUT: GlanceLayout = gridLayout({ id: QUADRANT_LAYOUT_ID, ...G2_SLOT, rowLabels: ["Top", "Bottom"] });
 
 /** Six 288x144 slots: the same first two rows, plus a third at the bottom. */
 export const SIX_SLOT_LAYOUT: GlanceLayout = gridLayout({ id: "six-slots", ...G2_SLOT, rowLabels: ["Top", "Middle", "Bottom"] });
@@ -94,16 +126,59 @@ export const RAYNEO_IO_QUADRANT_LAYOUT: GlanceLayout = gridLayout({
  */
 export const GRID_LAYOUTS: readonly GlanceLayout[] = [QUADRANT_LAYOUT, SIX_SLOT_LAYOUT, RAYNEO_IO_QUADRANT_LAYOUT];
 
+/**
+ * An EvenHub app's dashboard card on the right, at the 352x288 it is laid
+ * out for, and two widgets in the column that leaves on the left: the split
+ * of the stock firmware's own home screen. The line between the columns has
+ * a pixel column of its own, so the card keeps all of its width and the
+ * widgets get 223; the line between the two widgets takes the lower one's
+ * first row, as on the other G2 layouts.
+ *
+ * The left slots are the quadrants' left column, under the same settings.
+ * A RayNeo iO's screen is shorter than a card, so the layout is not for it.
+ */
+export const EVEN_CARD_LAYOUT: GlanceLayout = (() => {
+  const id = "even-card";
+  const card = WIDGET_VIEW_SIZES.card;
+  const columnWidth = GLANCEBOARD_WIDTH - card.width - DIVIDER_THICKNESS;
+  const slotHeight = GLANCEBOARD_HEIGHT / 2;
+  const leftSlot = (row: number): GlanceSlot => ({
+    label: QUADRANT_LAYOUT.slots[row * COLUMN_LABELS.length]!.label,
+    rect: { x: 0, y: row * slotHeight, width: columnWidth, height: slotHeight },
+    kind: "widget",
+    storageKey: QUADRANT_LAYOUT.slots[row * COLUMN_LABELS.length]!.storageKey,
+  });
+  const slots = [leftSlot(0), leftSlot(1)];
+  return {
+    id,
+    width: GLANCEBOARD_WIDTH,
+    height: GLANCEBOARD_HEIGHT,
+    gap: 0,
+    columnGap: DIVIDER_THICKNESS,
+    padding: CARD_PADDING,
+    slots: [
+      ...slots,
+      {
+        label: "Right",
+        rect: { x: columnWidth + DIVIDER_THICKNESS, y: 0, width: card.width, height: card.height },
+        kind: "even-card",
+        storageKey: slotStorageKey(id, slots.length),
+      },
+    ],
+  };
+})();
+
 /** Values of the Layout setting (glanceboard-settings.ts glanceLayoutSetting). */
-export type GlanceLayoutChoice = "2x2" | "2x3";
+export type GlanceLayoutChoice = "2x2" | "2x3" | "even-card";
 
 /**
- * The board's layout: the Layout setting's on glasses with room for three
- * rows, and the RayNeo iO's quadrants there.
+ * The board's layout: the Layout setting's on glasses with room for it, and
+ * the RayNeo iO's quadrants there.
  */
 export function glanceLayoutFor(choice: string, rayNeoIo: boolean): GlanceLayout {
   if (rayNeoIo) return RAYNEO_IO_QUADRANT_LAYOUT;
-  return choice === "2x3" ? SIX_SLOT_LAYOUT : QUADRANT_LAYOUT;
+  if (choice === "2x3") return SIX_SLOT_LAYOUT;
+  return choice === "even-card" ? EVEN_CARD_LAYOUT : QUADRANT_LAYOUT;
 }
 
 /** Whether two slots stack vertically with matching width (one region if merged). */
@@ -176,9 +251,10 @@ export type GlanceDivider = { x0: number; y0: number; x1: number; y1: number };
  */
 export function slotDividers(layout: GlanceLayout, regions: readonly GlanceRegion[]): GlanceDivider[] {
   const { gap } = layout;
+  const columnGap = layout.columnGap ?? gap;
   const dividers: GlanceDivider[] = [];
   layout.slots.forEach(({ rect }, index) => {
-    const lineX = rect.x - gap;
+    const lineX = rect.x - columnGap;
     const lineY = rect.y - gap;
     if (rect.x > 0) dividers.push({ x0: lineX, y0: rect.y > 0 ? lineY : rect.y, x1: lineX, y1: rect.y + rect.height - 1 });
     if (rect.y === 0) return;

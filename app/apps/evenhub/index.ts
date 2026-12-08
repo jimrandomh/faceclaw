@@ -17,8 +17,11 @@ import { launchPackage, launchUrl, normalizeAppUrl } from "./manager";
 import { createInProcessWindow, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { renderEvenRealitiesLogo } from "../../graphics/even-realities-logo";
 import { makeImageWindowIcon, windowIcon } from "../../ui/shell/chrome-layer";
-import { type InstalledEvenHubApp } from "./installed-apps";
+import { checkNextInstalledEvenHubWidget, type InstalledEvenHubApp } from "./installed-apps";
 import { isEvenHubStoreAvailable } from "./glasses-compat";
+import { openEvenHubCard } from "./widget/card-window";
+import { evenCardPackageId, installedEvenCardApp } from "./widget/cards";
+import { keepGlanceboardCardsCurrent } from "./widget/widget-runtime";
 
 const EVENHUB_STORE_WINDOW_ID = "evenhub:store";
 const EVENHUB_STORE_SURFACE_ID = "window:evenhub:store";
@@ -43,6 +46,20 @@ export function openEvenHubUrl(ctx: AppContext, url: string): Promise<void> {
 /** Whether a string can be loaded by openEvenHubUrl, for validating input. */
 export function isLoadableAppUrl(url: string): boolean {
   return normalizeAppUrl(url) !== null;
+}
+
+/**
+ * Open the window of an installed app's dashboard card (its widget's
+ * Expanded view), if `appId` is a card's id (widget/cards.ts) and the app is
+ * still installed with one. Returns whether `appId` was a card's id, opened
+ * or not: such an id launches nothing else.
+ */
+export async function launchEvenHubCard(ctx: AppContext, appId: string): Promise<boolean> {
+  if (evenCardPackageId(appId) === null) return false;
+  const app = installedEvenCardApp(appId);
+  if (app) await openEvenHubCard(ctx, app);
+  else ctx.appendLog(`evenhub: no card to open for ${appId}`);
+  return true;
 }
 
 /** The open store window, so a second launch focuses it and deep links can reach its layer. */
@@ -103,11 +120,28 @@ export async function openEvenHubStoreForPackage(ctx: AppContext, installed: Ins
   window.requestRender();
 }
 
+/** How long after startup, and then apart, packages installed before widgets were read are checked for one. */
+const WIDGET_CHECK_DELAY_MS = 5000;
+const WIDGET_CHECK_SPACING_MS = 250;
+
+/** Check those packages one at a time, off the startup path: each check reads a whole package. */
+function checkInstalledWidgetsSoon(delayMs = WIDGET_CHECK_DELAY_MS): void {
+  setTimeout(() => {
+    if (checkNextInstalledEvenHubWidget()) checkInstalledWidgetsSoon(WIDGET_CHECK_SPACING_MS);
+  }, delayMs);
+}
+
 const evenhubApp: AppDefinition = {
   appId: "evenhub",
   title: "EvenHub",
   icon: "package",
   renderIcon: renderEvenRealitiesLogo,
+  // Installed apps' dashboard cards work without the store window, or any
+  // app, being open.
+  boot: () => {
+    keepGlanceboardCardsCurrent();
+    checkInstalledWidgetsSoon();
+  },
   // Off the launcher with a RayNeo iO paired. A store window that opens
   // anyway (restored from before a re-pair, or the launcher's route for an
   // installed app whose package is missing) says why instead of loading.

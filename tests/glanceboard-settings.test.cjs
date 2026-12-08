@@ -22,6 +22,8 @@ function harness() {
   const listeners = new Set();
   const live = new Set();
   const glasses = { haveCompass: true, rayNeoIo: false };
+  // Installed EvenHub apps with a dashboard card, as the card slot's picker lists them.
+  const cards = [];
   // What each painted widget was told about its card, by widget id.
   const painted = new Map();
   class Setting {
@@ -47,6 +49,7 @@ function harness() {
   const settings = load('app/apps/glanceboard/glanceboard-settings.ts', {
     '../../graphics/screen-size': { isRayNeoIoConfigured: () => glasses.rayNeoIo },
     '../../ui/dashboard-settings': config, './layout': layout, './widgets': widgets,
+    '../evenhub/widget/cards': { installedEvenCards: () => cards },
   });
   class GrayImage {
     constructor(width, height) { this.width = width; this.height = height; }
@@ -60,7 +63,7 @@ function harness() {
     './divider-list': require('../.test-build/app/apps/glanceboard/divider-list.js'),
     './glanceboard-settings': settings, './layout': layout, './widgets': widgets,
   });
-  return { settings, GlanceBoard, values, listeners, live, glasses, painted, notify: () => [...listeners].forEach((listener) => listener()) };
+  return { settings, GlanceBoard, values, listeners, live, glasses, painted, cards, notify: () => [...listeners].forEach((listener) => listener()) };
 }
 
 test('layout defaults to 2x2; expanding preserves stored slots and remembers the extra row', () => {
@@ -206,4 +209,69 @@ test('a board hands each widget its region\'s size and its layout\'s padding, an
   assert.deepEqual(h.painted.get('music'), { width: 269, height: 109, padding: 4 });
   assert.deepEqual(h.painted.get('calendar'), { width: 269, height: 219, padding: 4 });
   board.stop();
+});
+
+test('the Even card layout keeps the quadrants\' left column and adds a slot for an installed EvenHub app\'s card', () => {
+  const h = harness();
+  const s = h.settings;
+  s.glanceSlotSettings()[2].set('nightscout');
+  s.glanceLayoutSetting.set('even-card');
+  assert.equal(s.glanceLayout(), layout.EVEN_CARD_LAYOUT);
+  assert.equal(s.glanceLayoutSetting.formatValue('even-card'), 'Even card');
+  // Top left and bottom left are what 2x2 had there; the card slot starts empty.
+  assert.deepEqual(Array.from(s.glanceSlotSettings(), (slot) => slot.get()), ['system-card', 'nightscout', 'none']);
+  assert.deepEqual(Array.from(s.glanceSlotSettings()[2].values), ['none']);
+
+  // The card slot offers the cards of installed apps, by the app's name, and nothing else; a widget slot offers no cards.
+  h.cards.push({ id: 'evenhub-card:com.example.parcels', name: 'Parcels' }, { id: 'evenhub-card:com.example.text', name: 'Daily Text' });
+  const card = s.glanceSlotSettings()[2];
+  assert.deepEqual(Array.from(card.values), ['none', 'evenhub-card:com.example.parcels', 'evenhub-card:com.example.text']);
+  assert.equal(card.formatValue('evenhub-card:com.example.text'), 'Daily Text');
+  assert.equal(card.formatValue('none'), 'Empty');
+  assert.ok(Array.from(s.glanceSlotSettings()[0].values).every((value) => !value.startsWith('evenhub-card:')));
+  // Which app is installed is not a setting to report.
+  assert.equal(card.reportInAnalytics, false);
+  assert.equal(s.glanceSlotSettings()[0].reportInAnalytics, undefined);
+
+  card.set('evenhub-card:com.example.text');
+  assert.equal(s.glanceSlotSettings()[2].get(), 'evenhub-card:com.example.text');
+  // A widget chosen on the left leaves the card alone, and shows in 2x2's left column too.
+  s.glanceSlotSettings()[0].set('music');
+  assert.deepEqual(Array.from(s.clearConflictingSlots(s.glanceLayout(), 0, 'music')), []);
+  assert.deepEqual(Array.from(s.glanceSlotSettings(), (slot) => slot.get()), ['music', 'nightscout', 'evenhub-card:com.example.text']);
+  s.glanceLayoutSetting.set('2x2');
+  assert.deepEqual(Array.from(s.glanceSlotSettings(), (slot) => slot.get()), ['music', 'calendar', 'nightscout', 'calendar']);
+
+  // Uninstalling the app empties the slot; installing it again brings the card back.
+  s.glanceLayoutSetting.set('even-card');
+  h.cards.length = 0;
+  assert.equal(s.glanceSlotSettings()[2].get(), 'none');
+  h.cards.push({ id: 'evenhub-card:com.example.text', name: 'Daily Text' });
+  assert.equal(s.glanceSlotSettings()[2].get(), 'evenhub-card:com.example.text');
+});
+
+test('on the Even card layout the board paints two 223-wide widgets and the card at its own 352x288', () => {
+  const h = harness();
+  h.cards.push({ id: 'evenhub-card:com.example.parcels', name: 'Parcels' });
+  h.settings.glanceLayoutSetting.set('even-card');
+  const slots = h.settings.glanceSlotSettings();
+  slots[1].set('nightscout');
+  slots[2].set('evenhub-card:com.example.parcels');
+  const board = new h.GlanceBoard(() => {});
+  board.start();
+  const image = board.paint();
+  assert.deepEqual([image.width, image.height], [576, 288]);
+  assert.deepEqual(h.painted.get('system-card'), { width: 223, height: 144, padding: 8 });
+  assert.deepEqual(h.painted.get('nightscout'), { width: 223, height: 144, padding: 8 });
+  assert.deepEqual(h.painted.get('evenhub-card:com.example.parcels'), { width: 352, height: 288, padding: 8 });
+  assert.ok(h.live.has('evenhub-card:com.example.parcels'));
+
+  // A tall widget in both left slots is one 223x288 card.
+  slots[0].set('calendar');
+  slots[1].set('calendar');
+  h.notify();
+  board.paint();
+  assert.deepEqual(h.painted.get('calendar'), { width: 223, height: 288, padding: 8 });
+  board.stop();
+  assert.equal(h.live.size, 0);
 });

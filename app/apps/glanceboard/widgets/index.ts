@@ -1,6 +1,7 @@
 import { type GlanceWidgetDefinition, type GlanceWidgetId } from "../widget";
 import { CalendarWidget } from "./calendar-widget";
 import { CompassWidget } from "./compass-widget";
+import { evenCardWidgetDefinition } from "./even-card-widget";
 import { MusicWidget, musicSettingsMenuItems } from "./music-widget";
 import { NightscoutWidget } from "./nightscout-widget";
 import { SystemCardWidget, systemCardSettingsMenuItems } from "./system-card";
@@ -8,7 +9,7 @@ import { T3CodeWidget } from "./t3code-widget";
 import { TerminalWidget } from "./terminal-widget";
 import { HealthWidget } from "./health-widget";
 
-/** Every widget a board slot can hold. */
+/** The Glanceboard's own widgets. An installed EvenHub app's card is a widget too, found by findGlanceWidget. */
 export const GLANCE_WIDGETS: readonly GlanceWidgetDefinition[] = [
   { id: "system-card", label: "System card", settingsMenuItems: systemCardSettingsMenuItems, create: () => new SystemCardWidget() },
   { id: "calendar", label: "Calendar", tall: true, create: () => new CalendarWidget() },
@@ -21,7 +22,7 @@ export const GLANCE_WIDGETS: readonly GlanceWidgetDefinition[] = [
 ];
 
 export function findGlanceWidget(id: GlanceWidgetId | (string & {})): GlanceWidgetDefinition | null {
-  return GLANCE_WIDGETS.find((widget) => widget.id === id) ?? null;
+  return GLANCE_WIDGETS.find((widget) => widget.id === id) ?? evenCardWidgetDefinition(id);
 }
 
 /** Whether a slot choice may span two vertically adjacent slots (see GlanceWidgetDefinition.tall). */

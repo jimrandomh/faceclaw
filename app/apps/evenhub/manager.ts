@@ -24,6 +24,7 @@ import { EvenHubSession } from "./session";
 import { createEvenHubWindow } from "./evenhub-window";
 import { liveDeviceStatusSource } from "./device-status-source";
 import { createEvenHubWebView, type EvenHubWebView } from "./webview";
+import { closeEvenHubCard } from "./widget/card-window";
 import { shell } from "../../ui/shell/shell";
 import { GrayImage } from "../../graphics/image";
 import { grayImageToWhiteIconSource } from "../../native/gray-image-preview";
@@ -216,12 +217,13 @@ export function launchInstalledPackage(ctx: AppContext, app: InstalledEvenHubApp
   });
 }
 
-/** Close every running instance before an installed package is removed. */
+/** Close every running instance, and the card's window, before an installed package is removed or replaced. */
 export function closeRunningPackage(packageId: string): void {
   const windowIds = Array.from(running.values())
     .filter((app) => app.packageId === packageId)
     .map((app) => app.windowId);
   for (const windowId of windowIds) shell.closeWindow(windowId);
+  closeEvenHubCard(packageId);
 }
 
 /** Overlay one app's phone UI over the dashboard (from its window menu). */

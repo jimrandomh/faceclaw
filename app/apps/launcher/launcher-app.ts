@@ -29,6 +29,8 @@ export type LauncherAppEntry = {
   label: string;
   icon: IconName;
   uninstallable?: boolean;
+  /** For an app with a dashboard card: the app id that opens the card in a window of its own. */
+  cardAppId?: string;
   /** Dynamic artwork for installed apps; icon remains the fallback. */
   renderIcon?: (size: number) => GrayImage | null;
   iconKey?: string;
@@ -234,7 +236,20 @@ class LauncherGridLayer implements Layer {
   menuItems(): MenuItem[] {
     const entry = this.folder ? this.folder.selectedApp : this.grid.selectedItem;
     if (!entry || entry.kind !== "app") return [];
+    const app = this.options.apps().find((candidate) => candidate.appId === entry.appId);
+    const cardAppId = app?.cardAppId;
     return [
+      ...(cardAppId
+        ? [{
+            label: "Open card",
+            onSelect: async (ctx: LayerContext) => {
+              ctx.stack.pop();
+              // As for an app launched from a folder: the folder is simply gone.
+              this.closeFolder(ctx.stack, false);
+              await this.launch(cardAppId);
+            },
+          } satisfies MenuItem]
+        : []),
       {
         label: "Move to folder",
         onSelect: (ctx) => {
@@ -244,7 +259,7 @@ class LauncherGridLayer implements Layer {
           );
         },
       },
-      ...(this.options.apps().find((app) => app.appId === entry.appId)?.uninstallable
+      ...(app?.uninstallable
         ? [{
             label: "Uninstall",
             onSelect: (ctx: LayerContext) => {

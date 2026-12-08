@@ -61,6 +61,10 @@ const HOME_ROW_TEXT_X = 10;
 // entry page's items never use it (they act via ctx only).
 const NO_MENU = new MenuLayer(null, []);
 
+/** The preview's name for a card slot with no card in it, and the picker's line when no installed app has one. */
+const EMPTY_CARD_SLOT_LABEL = "Even card";
+const NO_CARDS_HINT = "No installed EvenHub app has a card";
+
 const INTRO =
   "Your Glanceboard is a display for things you want to look at quickly. Starting " +
   "from the screen being off, you can show the glanceboard with a tap or " +
@@ -292,7 +296,8 @@ function drawSlotPreview(
     label(scaled(region.rect), glanceSlotChoiceLabel(region.choice as GlanceSlotChoice), 210);
   }
   layout.slots.forEach((slot, index) => {
-    if (!covered.has(index)) label(scaled(slot.rect), "Empty", 90);
+    // An empty card slot says what it is for: it takes no widget.
+    if (!covered.has(index)) label(scaled(slot.rect), slot.kind === "even-card" ? EMPTY_CARD_SLOT_LABEL : "Empty", 90);
   });
 }
 
@@ -305,13 +310,17 @@ function drawDottedLine(image: GrayImage, x0: number, y0: number, x1: number, y1
   }
 }
 
-/** The picker for one slot: every widget, the current one marked; choosing applies the one-per-board rule. */
+/**
+ * The picker for one slot: everything it can hold (widgets, or for a card
+ * slot the cards of installed EvenHub apps), the current one marked;
+ * choosing applies the one-per-board rule.
+ */
 function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
   const layout = glanceLayout();
   const setting = glanceSlotSettings(layout)[slotIndex];
   if (!setting) return;
   const current = setting.get();
-  const items: MenuItem[] = setting.values.map((value) => ({
+  const items: MenuItem[] = setting.values.map((value): MenuItem => ({
     label: setting.displayValue(value),
     onSelect: (menuCtx) => {
       setting.set(value);
@@ -322,6 +331,10 @@ function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
       image.drawText(getDefaultSmallFont(), x, y + LIST_ROW_TEXT_INSET, `${setting.displayValue(value)}${setting.get() === value ? " *" : ""}`, 200);
     },
   }));
+  // A card slot with nothing to pick says where its choices come from.
+  if (layout.slots[slotIndex]?.kind === "even-card" && setting.values.length <= 1) {
+    items.push({ label: NO_CARDS_HINT, disabled: true, onSelect: () => {} });
+  }
   openModalMenu(ctx, setting.label, items, Math.max(0, setting.values.indexOf(current)));
 }
 
@@ -387,7 +400,7 @@ function widgetSettingsMenuItems(): MenuItem[] {
   return Array.from(widgets, (widget): MenuItem => {
     const settingsMenuItems = widget.settingsMenuItems;
     if (!settingsMenuItems) {
-      return { label: widget.label, description: `${widget.label} has no settings.`, disabled: true, onSelect: () => {} };
+      return { label: widget.label, description: widget.settingsNote ?? `${widget.label} has no settings.`, disabled: true, onSelect: () => {} };
     }
     return submenuItem(widget.label, (ctx) => {
       ctx.stack.push(new MenuLayer(`${widget.label} settings`, settingsMenuItems(), PAGE_MENU_LAYOUT));

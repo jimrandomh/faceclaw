@@ -17,7 +17,6 @@
  *    shutDown/setLocalStorage -> boolean; getLocalStorage -> string;
  *    getUserInfo/getGlassesInfo -> plain JSON objects (not strings).
  */
-import { ApplicationSettings } from "@nativescript/core";
 import { GrayImage } from "../../graphics/image";
 import { EvenHubFont } from "../../graphics/evenhub-font";
 import { type InputEvent, type InputSource } from "../../ui/gestures";
@@ -63,6 +62,7 @@ import { stockPayloadError } from "./payload-validation";
 import { decodeImageRgba } from "../../native/image-rgba";
 import { stepListSelection } from "./list-menu";
 import { type EvenHubManifest } from "./ehpk";
+import { getEvenHubStorage, setEvenHubStorage } from "./local-storage";
 import { permissionsIncludeMicrophone, permissionsInclude } from "./permissions";
 import { evenHubMicRouter, type EvenHubMicClient } from "./mic-router";
 import { evenHubImuRouter, type EvenHubImuClient } from "./imu-router";
@@ -932,10 +932,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       case "shutDownPageContainer":
         return this.shutDown(readNumber(data, "exitMode", 0));
       case "setLocalStorage":
-        ApplicationSettings.setString(this.storageKey(readString(data, "key", "")), readString(data, "value", ""));
+        setEvenHubStorage(this.manifest.packageId, readString(data, "key", ""), readString(data, "value", ""));
         return true;
       case "getLocalStorage":
-        return ApplicationSettings.getString(this.storageKey(readString(data, "key", "")), "");
+        return getEvenHubStorage(this.manifest.packageId, readString(data, "key", ""));
       case "getUserInfo":
         return { uid: 0, name: "Faceclaw", avatar: "", country: "" };
       case "getGlassesInfo": {
@@ -1153,15 +1153,6 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     // close() only tears the webview down after its own delay).
     setTimeout(() => this.close(), 200);
     return true;
-  }
-
-  private storageKey(key: string): string {
-    // The package ID must end at the first ':' so that no other package can
-    // reach this one's keys (manifest IDs are unvalidated: package "a" asking
-    // for key "b:ls:c" must not read package "a:ls:b"'s "c"). IDs containing
-    // ':' or '%' are encoded, so they can't collide with the plain IDs either.
-    const id = this.manifest.packageId;
-    return `evenhub:${/[:%]/.test(id) ? encodeURIComponent(id) : id}:ls:${key}`;
   }
 
   // ----- pushes (host -> web) -----

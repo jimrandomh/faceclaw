@@ -5,7 +5,7 @@ import { bindIosNotifications, iosNotificationsChanged, onIosNotificationPopup, 
 import { launcherEntries } from '../apps/launcher'
 import { discardZeroedEvenHubPackage, getInstalledEvenHubAppById, installedEvenHubPackageId, uninstallEvenHubPackage } from '../apps/evenhub/installed-apps'
 import { isInstalledPackagePresent } from '../apps/evenhub/updates'
-import { openEvenHubStoreForPackage } from '../apps/evenhub'
+import { launchEvenHubCard, openEvenHubStoreForPackage } from '../apps/evenhub'
 import { launchInstalledPackage, closeRunningPackage, onPhoneShownChanged, phoneUiButton, showOnPhone, type PhoneUiButton } from '../apps/evenhub/manager'
 import { registerSystemTools } from '../assistant/system-tools'
 import { registerWindowTools } from '../assistant/window-tools'
@@ -742,6 +742,12 @@ export class IosPreviewController {
     if (!app) {
       const installed = getInstalledEvenHubAppById(id)
       const host = ALL_APPS.find(candidate => candidate.appId === 'evenhub')
+      // An installed EvenHub app's dashboard card, in a window of its own.
+      if (host && !installed) {
+        try { await launchEvenHubCard(this.buildAppContext({ ...host, appId: id }), id) }
+        catch (error) { this.fail(error) }
+        return
+      }
       if (installed && host) {
         try {
           if (isInstalledPackagePresent(installed.packageId)) {

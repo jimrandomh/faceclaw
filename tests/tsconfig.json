@@ -86,6 +86,8 @@
     "../app/apps/evenhub/device-status.ts",
     "../app/apps/evenhub/font-spec.ts",
     "../app/apps/evenhub/window-icon.ts",
+    "../app/apps/evenhub/widget/widget-manifest.ts",
+    "../app/apps/evenhub/widget/widget-bindings.ts",
     "../app/apps/timer/timer-model.ts",
     "../app/apps/teleprompter/script-tracker.ts",
     "../app/apps/nightscout/nightscout-alerts.ts",

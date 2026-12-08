@@ -173,6 +173,18 @@ function imageDataBytes(raw: unknown): Uint8Array | null {
   return out;
 }
 
+/**
+ * Decode an image file: PNG and plain BMP here, the other formats (and any
+ * file these two fail on) natively. Null for bytes that are no known format
+ * or don't decode.
+ */
+export function decodeEncodedImage(bytes: Uint8Array, decodeNative: NativeImageDecoder): RgbaImage | null {
+  const format = detectImageFormat(bytes);
+  if (format === "raw") return null;
+  const decoded = (format === "png" ? decodePng(bytes) : format === "bmp" ? decodeBmp(bytes) : null) ?? decodeNative(bytes);
+  return decoded && decoded.width > 0 && decoded.height > 0 ? decoded : null;
+}
+
 export type PreparedImage = {
   result: number;
   /** 4-bit levels (0..15), row-major, when result is success. */
@@ -234,9 +246,8 @@ export function prepareImageUpdate(request: ImageRequest): PreparedImage {
     return { result: IMAGE_SUCCESS, levels, width, height, format, reason: "" };
   }
 
-  let decoded = format === "png" ? decodePng(bytes) : format === "bmp" ? decodeBmp(bytes) : null;
-  decoded ??= request.decodeNative(bytes);
-  if (!decoded || decoded.width <= 0 || decoded.height <= 0) return fail(IMAGE_EXCEPTION, `${format} decode failed`, format);
+  let decoded = decodeEncodedImage(bytes, request.decodeNative);
+  if (!decoded) return fail(IMAGE_EXCEPTION, `${format} decode failed`, format);
   if (inRange(width, height) && (decoded.width !== width || decoded.height !== height)) {
     decoded = resizeRgbaCover(decoded, width, height);
   }

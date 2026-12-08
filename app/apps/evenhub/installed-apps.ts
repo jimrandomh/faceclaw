@@ -16,7 +16,8 @@ import { getStringSetting, setStringSetting } from "../../native/settings-store"
 import { loadIconImage } from "../../native/icon-image";
 import { renderSvgIcon } from "../../graphics/icons";
 import { type GrayImage } from "../../graphics/image";
-import { openEhpk, parseManifest, utf8Decode, type EhpkIndex, type EvenHubManifest } from "./ehpk";
+import { openEhpk, parseManifest, utf8Decode, utf8Encode, type EhpkIndex, type EvenHubManifest } from "./ehpk";
+import { parseEvenHubWidget, widgetLayoutFilename } from "./widget/widget-manifest";
 
 const STORAGE_KEY = "evenhub.installedApps.v1";
 const APP_ID_PREFIX = "evenhub-installed:";
@@ -28,7 +29,22 @@ export type InstalledEvenHubApp = {
   installedAt: string;
   /** Filename beneath the installed package directory, when artwork is available. */
   iconFile?: string;
+  /**
+   * Whether the package declares a Dashboard widget Faceclaw can show (see
+   * widget/). Absent on an install from before widgets were read, until
+   * checkNextInstalledEvenHubWidget has looked.
+   */
+  widget?: boolean;
 };
+
+/** Where an archive keeps its widget, beside the entrypoint. */
+const WIDGET_ARCHIVE_DIR = "dist/widget";
+/** The widget's two files, as stored beside an installed package, and the last data it showed. */
+const WIDGET_FILE = "widget.json";
+const WIDGET_DATA_FILE = "widget-data.json";
+
+/** A widget's manifest.json and layout.json, JSON-decoded. */
+export type EvenHubWidgetFiles = { manifest: unknown; layout: unknown };
 
 export type EvenHubInstallIcon = {
   bytes: Uint8Array;
@@ -81,6 +97,7 @@ function parseInstalledIndex(raw: string): InstalledEvenHubApp[] {
         version: stringValue(item.version).trim() || "0",
         installedAt: stringValue(item.installedAt),
         iconFile: safeIconFilename(stringValue(item.iconFile)),
+        widget: typeof item.widget === "boolean" ? item.widget : undefined,
       });
     }
     return apps.sort((a, b) => a.name.localeCompare(b.name));
@@ -138,6 +155,7 @@ export function installEvenHubPackageBytes(
     version: manifest.version,
     installedAt: new Date().toISOString(),
     iconFile: iconFile && readBinaryFile(`${root}/${iconFile}`) ? iconFile : undefined,
+    widget: storeWidget(manifest.packageId, archive),
   };
   const apps = getInstalledEvenHubApps().filter((app) => app.packageId !== installed.packageId);
   apps.push(installed);
@@ -174,6 +192,73 @@ export function readEvenHubPackageManifestBytes(bytes: Uint8Array): EvenHubManif
   } catch {
     return null;
   }
+}
+
+/**
+ * Keep a copy of the package's widget declaration beside it, if it has one
+ * that parses, so showing the widget never means opening the package. What
+ * the previous version of the package last showed goes. Returns whether
+ * there is a widget.
+ */
+function storeWidget(packageId: string, archive: EhpkIndex): boolean {
+  const root = installedRoot(packageId);
+  deletePathRecursively(`${root}/${WIDGET_DATA_FILE}`);
+  deletePathRecursively(`${root}/${WIDGET_FILE}`);
+  const manifestBytes = archive.files.get(`${WIDGET_ARCHIVE_DIR}/manifest.json`);
+  if (!manifestBytes) return false;
+  try {
+    const manifest: unknown = JSON.parse(utf8Decode(manifestBytes));
+    const layoutFile = widgetLayoutFilename(manifest);
+    const layoutBytes = archive.files.get(`${WIDGET_ARCHIVE_DIR}/${layoutFile}`);
+    if (!layoutBytes) throw new Error(`widget/${layoutFile}: missing file`);
+    const files: EvenHubWidgetFiles = { manifest, layout: JSON.parse(utf8Decode(layoutBytes)) };
+    parseEvenHubWidget(files.manifest, files.layout);
+    return writeBinaryFile(`${root}/${WIDGET_FILE}`, utf8Encode(JSON.stringify(files)));
+  } catch (error) {
+    console.warn(`evenhub: ${packageId}: widget ignored: ${error instanceof Error ? error.message : error}`);
+    return false;
+  }
+}
+
+/** An installed package's widget declaration; null when it has none. */
+export function readInstalledEvenHubWidgetFiles(packageId: string): EvenHubWidgetFiles | null {
+  const text = readTextFile(`${installedRoot(packageId)}/${WIDGET_FILE}`);
+  if (!text) return null;
+  try {
+    const files = JSON.parse(text) as EvenHubWidgetFiles;
+    return files && typeof files === "object" ? files : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The file an installed package's widget keeps its last data in. It goes with the package. */
+export function installedEvenHubWidgetDataPath(packageId: string): string {
+  return `${installedRoot(packageId)}/${WIDGET_DATA_FILE}`;
+}
+
+/**
+ * Look for a widget in one package installed before widgets were read, and
+ * record the answer. Returns whether it looked, in which case there may be
+ * more to check. One at a time because it reads the whole package; a
+ * package that is missing (a registry imported after a reinstall) is left
+ * for its reinstall to settle.
+ */
+export function checkNextInstalledEvenHubWidget(): boolean {
+  const apps = getInstalledEvenHubApps();
+  for (const app of apps) {
+    if (app.widget !== undefined) continue;
+    const bytes = readBinaryFile(installedEvenHubPackagePath(app.packageId));
+    if (!bytes) continue;
+    try {
+      app.widget = storeWidget(app.packageId, openEhpk(bytes));
+    } catch {
+      app.widget = false;
+    }
+    saveInstalledApps(apps);
+    return true;
+  }
+  return false;
 }
 
 /**

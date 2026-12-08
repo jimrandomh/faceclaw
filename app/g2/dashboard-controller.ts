@@ -98,7 +98,8 @@ import {
   showOnPhone as showEvenHubPhoneUi,
   type PhoneUiButton,
 } from "../apps/evenhub/manager";
-import { openEvenHubStoreForPackage } from "../apps/evenhub";
+import { launchEvenHubCard, openEvenHubStoreForPackage } from "../apps/evenhub";
+import { installedEvenCardApp } from "../apps/evenhub/widget/cards";
 import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from "../apps/notifications/notifications-app";
 import { isInstalledPackagePresent } from "../apps/evenhub/updates";
 import { wearerVerificationOptions } from "../apps/microphones/speakers";
@@ -2856,7 +2857,7 @@ class DashboardController {
     this.suppressOpenAppsPersist = true;
     try {
       for (const appId of saved.open) {
-        if (!known.has(appId) && !getInstalledEvenHubAppById(appId)) continue;
+        if (!known.has(appId) && !getInstalledEvenHubAppById(appId) && !installedEvenCardApp(appId)) continue;
         try {
           await this.launchApp(appId);
         } catch (error) {
@@ -2893,9 +2894,11 @@ class DashboardController {
       await app.launch(this.buildAppContext(app), params);
       return;
     }
+    const host = ALL_APPS.find((entry) => entry.appId === "evenhub")!;
+    // An installed EvenHub app's dashboard card, in a window of its own.
+    if (await launchEvenHubCard(this.buildAppContext({ ...host, appId }), appId)) return;
     const installed = getInstalledEvenHubAppById(appId);
     if (installed) {
-      const host = ALL_APPS.find((entry) => entry.appId === "evenhub")!;
       if (!isInstalledPackagePresent(installed.packageId)) {
         // The registry knows the app but its package is gone (a settings
         // import after a reinstall): offer the store's Reinstall page.
