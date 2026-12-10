@@ -227,8 +227,8 @@ export type WorkerWindowSpec = {
 export type WorkerAppHostOptions = {
   appId: string;
   worker: Worker;
-  /** Drop this host from the app cache as soon as shutdown begins. */
-  onStopping?: () => void;
+  /** Drop this host from the app cache after the worker terminates. */
+  onStopped?: () => void;
   navigationSensors?: { handle(request: NavigationSensorRequest): void; stop(): void };
   openUrl?: (url: string) => void;
   playBuzzerSequence?: (payload: Uint8Array) => Promise<void> | void;
@@ -291,6 +291,8 @@ export class WorkerAppHost {
   private readonly queuedMessages: WorkerAppMessage[] = [];
   private stopping = false;
   private terminated = false;
+  private resolveStopped!: () => void;
+  private readonly stopped = new Promise<void>((resolve) => { this.resolveStopped = resolve; });
   private shutdownTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly publishedStateKeys = new Set<string>();
 
@@ -470,10 +472,17 @@ export class WorkerAppHost {
     return this.openWindows.size;
   }
 
+  isStopping(): boolean {
+    return this.stopping;
+  }
+
+  whenStopped(): Promise<void> {
+    return this.stopped;
+  }
+
   private shutdown(): void {
     if (this.stopping) return;
     this.stopping = true;
-    this.options.onStopping?.();
     this.queuedMessages.length = 0;
     this.options.navigationSensors?.stop();
     shell.setTrayIcon(this.options.appId, null);
@@ -491,12 +500,15 @@ export class WorkerAppHost {
     if (this.shutdownTimer !== null) clearTimeout(this.shutdownTimer);
     this.shutdownTimer = null;
     this.options.worker.terminate();
+    this.options.onStopped?.();
+    this.resolveStopped();
   }
 
   /** Open a window of this app and register it with the shell. */
   openWindow(spec: WorkerWindowSpec): ShellWindow {
     if (this.stopping) throw new Error(`Worker ${this.options.appId} is shutting down`);
     let closed = false;
+    let surfaceReady = false;
     const surfaceId = `window:${spec.windowId}`;
     const heightMode = spec.heightMode ?? "min";
     this.openWindows.add(spec.windowId);
@@ -552,6 +564,7 @@ export class WorkerAppHost {
         });
       },
       requestRender: () => {
+        if (!surfaceReady) return;
         this.post({ type: "render", windowId: spec.windowId, focused: shell.isWindowFocused(spec.windowId) });
       },
       receiveTextInput: (text, options) => {
@@ -565,6 +578,7 @@ export class WorkerAppHost {
           }
         : {}),
       setForeground: (foreground) => {
+        if (!surfaceReady) return;
         this.options.setSurfaceVisible(surfaceId, foreground);
         if (foreground) {
           shell.setWindowAttention(spec.windowId, false);
@@ -589,11 +603,17 @@ export class WorkerAppHost {
     // Configure the surface before any foregrounding so the worker's first
     // frame has somewhere to land.
     void this.options
-      .configureSurface(surfaceId, false, heightMode)
+      .configureSurface(surfaceId, () => !closed && shell.foregroundWindow() === window, heightMode)
       .then(() => {
         if (closed || this.stopping) return;
-        if (spec.focus) {
-          shell.focusWindow(spec.windowId);
+        surfaceReady = true;
+        // A second launch may have focused this window while setup was
+        // pending. That earlier focus could not notify the worker yet.
+        const alreadyForeground = shell.foregroundWindow() === window;
+        if (spec.focus) shell.focusWindow(spec.windowId);
+        if (alreadyForeground) {
+          window.setForeground?.(true);
+          window.requestRender();
         }
         this.options.requestShellRender();
       })

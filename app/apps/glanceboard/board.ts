@@ -1,13 +1,10 @@
 import { GrayImage, grayToNibble } from "../../graphics/image";
 import { onAnySettingChanged } from "../../ui/dashboard-settings";
 import { glanceLayout, glanceShowLinesSetting, glanceSlotSettings } from "./glanceboard-settings";
-import { dividerFadeList } from "./divider-list";
+import { DEFAULT_DIVIDER_VALUE, dividerFadeList } from "./divider-list";
 import { dividerLines, resolveGlanceRegions, type GlanceLayout, type GlanceRegion } from "./layout";
 import { type GlanceWidget } from "./widget";
 import { findGlanceWidget, glanceWidgetSpans } from "./widgets";
-
-/** Brightness of the hairlines between regions: the dimmest shade that survives 4bpp quantization. */
-const DIVIDER_VALUE = 20;
 
 type LiveRegion = { region: GlanceRegion; key: string; widget: GlanceWidget | null };
 
@@ -103,7 +100,7 @@ export class GlanceBoard {
   }
 
   /** Paint the whole board (layout-sized). Widgets each get a fresh canvas of their region's size. */
-  paint(): GrayImage {
+  paint(dividerValue = DEFAULT_DIVIDER_VALUE): GrayImage {
     const image = new GrayImage(this.layout.width, this.layout.height, 0);
     for (const live of this.regions) {
       if (!live.widget) continue;
@@ -117,7 +114,7 @@ export class GlanceBoard {
       canvas.composeInto(image, rect.x, rect.y);
     }
     if (glanceShowLinesSetting.get()) {
-      drawDividers(image, this.layout, this.regions.map((live) => live.region));
+      drawDividers(image, this.layout, this.regions.map((live) => live.region), dividerValue);
     }
     return image;
   }
@@ -130,11 +127,11 @@ export class GlanceBoard {
  * and as it fades out they shrink back. The phone's mirror, which doesn't
  * fade, shows the lines whole.
  */
-function drawDividers(image: GrayImage, layout: GlanceLayout, regions: readonly GlanceRegion[]): void {
+function drawDividers(image: GrayImage, layout: GlanceLayout, regions: readonly GlanceRegion[], dividerValue: number): void {
   const lines = dividerLines(layout, regions);
   if (!lines.length) return;
   for (const line of lines) {
-    image.drawLine(line.x0, line.y0, line.x1, line.y1, DIVIDER_VALUE);
+    image.drawLine(line.x0, line.y0, line.x1, line.y1, dividerValue);
   }
-  image.drawDisplayList(dividerFadeList(lines, grayToNibble(DIVIDER_VALUE)), 0, 0, layout.width, layout.height);
+  image.drawDisplayList(dividerFadeList(lines, grayToNibble(dividerValue)), 0, 0, layout.width, layout.height);
 }

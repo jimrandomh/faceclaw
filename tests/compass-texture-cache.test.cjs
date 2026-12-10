@@ -37,6 +37,7 @@ const rose = load('app/apps/compass/compass-rose.ts', {
 export { rotatingRoseBounds, drawPlaneGrid, drawDiscWall, drawTiltedRing, drawHeadingTick };
 `);
 const compass = load('app/apps/compass/compass-app.ts', {
+  './_heading-style': load('app/apps/compass/_heading-style.ts', {}),
   '../../graphics/ui-fonts': { getDefaultSmallFont: () => small, getDefaultLargeFont: () => large },
   '../../graphics/image': graphics,
   '../../graphics/textwrap': textwrap,

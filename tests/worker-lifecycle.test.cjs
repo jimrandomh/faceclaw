@@ -5,7 +5,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture() {
   const sent = [], stopped = [], removed = [], focused = [], timers = new Map(), published = [];
-  let kills = 0, resolveSurface;
+  let kills = 0, resolveSurface, foreground;
+  const visible = [];
   const worker = { postMessage: message => sent.push(message), terminate: () => kills++ };
   const shellWindows = new Map();
   const load = loader({ global: {}, setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; }, clearTimeout: fn => timers.delete(fn) }, {
@@ -13,14 +14,25 @@ function fixture() {
     '../../assistant/tool-registry': { toolRegistry: { removeAppTools() {} } },
     './geometry': { appViewport: () => ({ width: 576, height: 288 }) },
     '../../native/frame-timings': {}, './worker-state': { publishWorkerState: (...args) => published.push(args) },
-    './shell': { shell: { registerWindow: w => shellWindows.set(w.windowId, w), setTrayIcon() {},
-      focusWindow: id => focused.push(id), isWindowFocused: () => false } },
+    './shell': { shell: { registerWindow: w => shellWindows.set(w.windowId, w), setTrayIcon() {}, setWindowAttention() {},
+      focusWindow: id => {
+        focused.push(id);
+        const next = shellWindows.get(id);
+        if (foreground === next) return;
+        foreground = next;
+        foreground?.setForeground(true);
+        foreground?.requestRender();
+      },
+      foregroundWindow: () => foreground, isWindowFocused: id => foreground?.windowId === id } },
   });
   const { WorkerAppHost } = load('app/ui/shell/worker-window.ts');
-  const host = new WorkerAppHost({ appId: 'game', worker, onStopping: () => stopped.push(host),
-    configureSurface: () => new Promise(resolve => { resolveSurface = resolve; }),
-    setSurfaceVisible() {}, removeSurface: id => removed.push(id), requestShellRender() {} });
-  return { host, sent, stopped, timers, removed, focused, published, get kills() { return kills; },
+  const host = new WorkerAppHost({ appId: 'game', worker, onStopped: () => stopped.push(host),
+    configureSurface: (id, show) => new Promise(resolve => {
+      resolveSurface = () => { visible.push([id, typeof show === 'function' ? show() : show]); resolve(); };
+    }),
+    setSurfaceVisible: (id, show) => visible.push([id, show]), removeSurface: id => removed.push(id), requestShellRender() {} });
+  return { host, sent, stopped, timers, removed, focused, published, visible,
+    focus: id => { foreground = shellWindows.get(id); foreground.setForeground(true); foreground.requestRender(); }, get kills() { return kills; },
     ready: () => worker.onmessage({ data: { type: 'worker-ready' } }),
     reply: data => worker.onmessage({ data }),
     open: id => host.openWindow({ windowId: id, title: id, focus: true }),
@@ -34,13 +46,15 @@ test('last window drains close cleanup, then exits the worker and releases its c
   b.close(); assert.deepEqual(f.sent.slice(-2).map(m => m.type), ['close-window', 'check-idle']);
   f.reply({ type: 'publish-state', key: 'test', state: 1 });
   f.reply({ type: 'worker-idle' });
-  assert.equal(f.stopped.length, 1); assert.equal(f.kills, 0);
+  assert.equal(f.stopped.length, 0); assert.equal(f.kills, 0);
+  assert.equal(f.host.isStopping(), true);
   assert.equal(f.sent.at(-1).type, 'shutdown');
   assert.deepEqual(f.published.at(-1), ['test', undefined]);
   f.reply({ type: 'open-window-request', windowId: 'late', title: 'late' });
   assert.equal(f.host.windowCount(), 0);
   f.reply({ type: 'worker-stopped' }); f.reply({ type: 'worker-stopped' });
   assert.equal(f.kills, 1); assert.equal(f.timers.size, 0);
+  assert.equal(f.stopped.length, 1);
   assert.throws(() => f.open('reopen'), /shutting down/);
 });
 
@@ -58,7 +72,7 @@ test('a late idle report cannot kill a reopened window, and background ownership
   const reopened = f.open('second'); f.reply({ type: 'worker-idle' });
   assert.equal(f.stopped.length, 0);
   reopened.close(); f.reply({ type: 'worker-idle' });
-  assert.equal(f.stopped.length, 1);
+  assert.equal(f.stopped.length, 0);
   for (const timeout of [...f.timers.keys()]) timeout();
   assert.equal(f.kills, 1, 'a hung shutdown cannot leave the thread alive');
 });
@@ -125,22 +139,82 @@ test('every app worker answers idle checks and shutdown; Terminal releases contr
   }
 });
 
-test('both controllers remove only the retiring host and create a fresh worker on relaunch', () => {
+test('both controllers wait for termination and share one replacement on concurrent relaunch', async () => {
   const fs = require('node:fs'), vm = require('node:vm'), ts = require('typescript');
   for (const platform of ['dashboard', 'ios-preview']) {
     const path = `app/g2/${platform}-controller.ts`;
     const source = ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
     const controller = source.statements.find(s => ts.isClassDeclaration(s) && s.name.text.endsWith('Controller'));
     const method = controller.members.find(s => s.name?.getText(source) === 'ensureWorkerHost');
-    const context = { exports: {}, WorkerAppHost: class { constructor(options) { this.options = options; } } };
+    const context = { exports: {}, WorkerAppHost: class {
+      constructor(options) {
+        this.options = options;
+        this.stopping = false;
+        this.stopped = new Promise(resolve => { this.finish = resolve; });
+      }
+      isStopping() { return this.stopping; }
+      whenStopped() { return this.stopped; }
+    } };
     vm.runInNewContext(ts.transpileModule(`export class Controller { ${method.getText(source)} }`, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     }).outputText, context);
     const host = new context.exports.Controller(); host.appHosts = new Map();
-    const first = host.ensureWorkerHost('flappy', () => ({}));
-    assert.equal(host.ensureWorkerHost('flappy', assert.fail), first);
-    first.options.onStopping(); assert.equal(host.appHosts.size, 0);
-    const next = host.ensureWorkerHost('flappy', () => ({})); assert.notEqual(next, first);
-    first.options.onStopping(); assert.equal(host.appHosts.get('flappy'), next);
+    const first = await host.ensureWorkerHost('flappy', () => ({}));
+    assert.equal(await host.ensureWorkerHost('flappy', assert.fail), first);
+    first.stopping = true;
+    let created = 0;
+    const factory = () => { created++; return {}; };
+    const reopening = host.ensureWorkerHost('flappy', factory);
+    const duplicate = host.ensureWorkerHost('flappy', factory);
+    await flush();
+    assert.equal(created, 0);
+    assert.equal(host.appHosts.get('flappy'), first);
+    first.options.onStopped();
+    first.finish();
+    const [next, shared] = await Promise.all([reopening, duplicate]);
+    assert.notEqual(next, first);
+    assert.equal(next, shared);
+    assert.equal(created, 1);
+    first.options.onStopped();
+    assert.equal(host.appHosts.get('flappy'), next);
   }
+});
+
+test('concurrent app launches register one window on the replacement worker', async () => {
+  const windows = [];
+  const focused = [];
+  const { launchWorkerAppWindow } = loader({}, {
+    '../ui/shell/shell': { shell: {
+      getWindows: () => windows,
+      focusWindow: id => focused.push(id),
+    } },
+  })('app/apps/app-definition.ts');
+  let finishShutdown;
+  const workerReady = new Promise(resolve => { finishShutdown = resolve; });
+  const ctx = {
+    appId: 'blocks',
+    ensureWorkerHost: () => workerReady,
+    requestShellRender() {},
+    appendLog() {},
+  };
+  const options = { windowId: 'blocks:main', title: 'Blocks' };
+  const first = launchWorkerAppWindow(ctx, options);
+  const second = launchWorkerAppWindow(ctx, options);
+  assert.deepEqual(windows, []);
+  finishShutdown({ openWindow: spec => windows.push({ ...spec, appId: ctx.appId }) });
+  await Promise.all([first, second]);
+  assert.equal(windows.length, 1);
+  assert.deepEqual(focused, ['blocks:main']);
+});
+
+test('focusing a worker twice during surface setup leaves the replacement visible', async () => {
+  const f = fixture();
+  f.ready();
+  f.open('loading');
+  f.focus('loading');
+  assert.deepEqual(f.sent.map(m => m.type), ['open-window']);
+  f.surfaceReady();
+  await flush();
+  assert.deepEqual(f.visible, [['window:loading', true], ['window:loading', true]]);
+  assert.deepEqual(f.sent.map(m => m.type), ['open-window', 'foreground', 'render']);
 });

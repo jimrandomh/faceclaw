@@ -101,6 +101,7 @@ test('Input events captures while visible, pauses for history, and unsubscribes 
     '../../graphics/ui-fonts': { getDefaultSmallFont: () => font },
     '../../graphics/image': { GrayImage: RecordingImage }, '../../graphics/textwrap': textwrap,
     '../../ui/input-monitor': monitor, '../../ui/menu': { drawListScrollbar() {} },
+    './_input-events-style': load('app/apps/developer/_input-events-style.ts', {}),
   });
   let visible = true, renders = 0, removed = 0, pops = 0;
   const layer = new InputEventsLayer(() => renders++, () => visible, () => removed++);

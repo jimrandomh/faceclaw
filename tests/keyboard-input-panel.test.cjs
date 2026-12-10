@@ -9,13 +9,13 @@ function fixture({ choose } = {}) {
     { '@nativescript/core': { Observable, Dialogs } })('app/phone-ui/keyboard-input-view-model.ts');
   const model = new KeyboardInputViewModel(), sent = [], text = [], visibilities = [];
   const session = { targets: [{ id: 'assistant', label: 'Send to Assistant' }, { id: 'app', label: 'Type Into App' }],
-    setText: value => text.push(value), sendTo: id => sent.push(id), discard: () => model.setSession(null),
+    draftText: '', setText(value) { this.draftText = value; text.push(value); }, sendTo: id => sent.push(id), discard: () => model.setSession(null),
     visibility: 'both', setVisibility(value) { visibilities.push(value); this.visibility = value; },
     history: [] };
   model.setSession(session);
   const field = { text: '', focused: 0, selection: null, focus() { this.focused++; }, setSelection(start) { this.selection = start; } };
   const button = { page: { getViewById: id => id === 'keyboardInputField' ? field : undefined } };
-  return { model, session, sent, text, visibilities, dialogs, field, button };
+  return { KeyboardInputViewModel, model, session, sent, text, visibilities, dialogs, field, button };
 }
 test('multiline keyboard editor routes Assistant and App buttons to distinct shell destinations', () => {
   const h = fixture();
@@ -26,6 +26,18 @@ test('multiline keyboard editor routes Assistant and App buttons to distinct she
   h.model.onKeyboardInputSecondarySendTap();
   assert.deepEqual(h.sent, ['assistant', 'app']);
   assert.equal(h.text.at(-1), 'First line\nSecond line');
+});
+test('a recreated phone editor reads and submits the draft from the same shell session', () => {
+  const { KeyboardInputViewModel } = fixture();
+  const { layer, events } = layerFixture();
+  const original = new KeyboardInputViewModel();
+  original.setSession(layer);
+  original.onKeyboardInputTextChange({ object: { text: '48+13' } });
+  const recreated = new KeyboardInputViewModel();
+  recreated.setSession(layer);
+  assert.equal(recreated.keyboardInputText, '48+13');
+  recreated.onKeyboardInputPrimarySendTap();
+  assert.deepEqual(events, ['closed', 'sent:48+13']);
 });
 test('discard and shell-side closure reset the editor; unsupported destinations stay hidden', () => {
   const h = fixture();

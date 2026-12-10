@@ -125,6 +125,7 @@ export class WeatherLayer implements Layer {
   constructor(
     private readonly state: () => WeatherState,
     private readonly requestUpdate: () => void,
+    private readonly readForecastStyle: () => typeof import("./_forecast-style"),
   ) {}
 
   paint(ctx: LayerContext): GrayImage {
@@ -226,7 +227,7 @@ export class WeatherLayer implements Layer {
     const updating = weather.phase === "locating" || weather.phase === "loading" ? " · updating" : "";
     image.drawText(small, textX, cy, `${source}${age ? ` ${age}` : ""}${updating}`, 105);
     const ruleY = page.top + page.rows.rule;
-    image.drawLine(page.textX, ruleY, page.textRight - 1, ruleY, 40);
+    image.drawLine(page.textX, ruleY, page.textRight - 1, ruleY, this.readForecastStyle().ruleValue);
   }
 
   private drawForecast(

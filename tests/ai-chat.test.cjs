@@ -697,6 +697,7 @@ function chatLayerEnv() {
     } },
     '../../ui/shell/shell': { shell: { getAssistantConversations: () => env.store } },
     './voice-draft': { VoiceDraft: class { active = false; text = ''; status = ''; cancel() {} } },
+    './_conversation-style': load('app/apps/ai-chat/_conversation-style.ts', {}),
   });
   createAiChatWindow({ actions: {}, setSurfaceVisible() {}, onClosed() {} });
   const layer = windowOptions.baseLayer;

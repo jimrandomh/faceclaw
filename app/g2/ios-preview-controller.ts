@@ -214,6 +214,7 @@ export class IosPreviewController {
       voiceInputEnabled: true,
       onKeyboardInputChanged: session => this.onKeyboardInputChanged(session ? {
         targets: session.targets,
+        get draftText() { return session.draftText },
         setText: text => { if (this.active && !this.glassesLocked) session.setText(text) },
         send: () => { if (this.active && !this.glassesLocked) session.send() },
         sendTo: id => { if (this.active && !this.glassesLocked) session.sendTo(id) },
@@ -853,15 +854,19 @@ export class IosPreviewController {
     this.inProcessApps.set(windowId, app)
     return { app, surface }
   }
-  private ensureWorkerHost(appId: string, create: () => Worker): WorkerAppHost {
-    const existing = this.appHosts.get(appId)
+  private async ensureWorkerHost(appId: string, create: () => Worker): Promise<WorkerAppHost> {
+    let existing = this.appHosts.get(appId)
+    while (existing?.isStopping()) {
+      await existing.whenStopped()
+      existing = this.appHosts.get(appId)
+    }
     if (existing) return existing
     const worker = create()
     const navigationSensors = appId === 'navigate'
       ? new IosNavigationSensors(event => worker.postMessage({ type: 'navigation-sensors', event })) : undefined
     const host = new WorkerAppHost({
       appId, worker, navigationSensors,
-      onStopping: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId) },
+      onStopped: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId) },
       playBuzzerSequence: payload => this.actions.playBuzzerSequence(payload),
       openUrl: url => { void Utils.openUrl(url) },
       configureSurface: async (id, visible, heightMode) => {

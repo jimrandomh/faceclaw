@@ -116,7 +116,7 @@ export type AppContext = {
     create: (options: InProcessAppOptions) => InProcessWindow,
   ) => { window: InProcessWindow; opened: boolean };
   /** Get this app's shared worker host, spawning the worker on first use. */
-  ensureWorkerHost: (createWorker: () => Worker) => WorkerAppHost;
+  ensureWorkerHost: (createWorker: () => Worker) => Promise<WorkerAppHost>;
   /** Submit a window surface's painted frame, as planes (windows created outside launchInProcessApp). */
   submitWindowFrame: (surfaceId: string, planes: Plane[], paintMs: number, frameId: number) => Promise<void>;
   setWindowSurfaceVisible: (surfaceId: string, visible: boolean) => void;
@@ -192,17 +192,20 @@ export async function launchWorkerAppWindow(
     acceptsKeys?: boolean;
   },
 ): Promise<void> {
-  const existing = shell
-    .getWindows()
-    .find((window) =>
+  const focusExisting = () => {
+    const existing = shell.getWindows().find((window) =>
       options.matchExistingBy === "windowId" ? window.windowId === options.windowId : window.appId === ctx.appId,
     );
-  if (existing) {
+    if (!existing) return false;
     shell.focusWindow(existing.windowId);
     ctx.requestShellRender();
-    return;
-  }
-  const host = ctx.ensureWorkerHost(options.createWorker);
+    return true;
+  };
+
+  if (focusExisting()) return;
+  const host = await ctx.ensureWorkerHost(options.createWorker);
+  // Concurrent launches can share one replacement host.
+  if (focusExisting()) return;
   host.openWindow({
     windowId: options.windowId,
     title: options.title,

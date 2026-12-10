@@ -5,15 +5,15 @@ const build = (name) => require(`../.test-build/app/${name}.js`);
 
 const WIDTH = 576, HEIGHT = 288;
 const LINE_HEIGHT = 21;
-// At Normal menu animation speed (FOLDER_TRANSITION_MS in launcher-app.ts).
+// The stock duration at Normal menu animation speed.
 const TRANSITION_MS = 200;
 const ring = (type) => ({ type });
 const level = (v) => Math.min(15, (v + 8) >> 4);
 
-// ---- folder-transition.ts on its own -----------------------------------
+// ---- _launcher-folder-transition.ts on its own -----------------------------------
 
 test('a folder transition grows the panel out of a point over what it covers, and shrinks it away to nothing', () => {
-  const { folderTransitionList } = build('apps/launcher/folder-transition');
+  const { folderTransitionList } = build('apps/launcher/_launcher-folder-transition');
   const { DrawOp, paintDisplayList } = build('graphics/display-list');
   const panel = { width: 20, height: 10 };
   // The panel's inside is a block of 9s at (2, 2); under the panel the frame was all 5s.
@@ -87,7 +87,7 @@ function stubFont() {
   return font;
 }
 
-function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false } = {}) {
+function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false, hotRenderers } = {}) {
   const clock = { now: 1000 };
   const font = stubFont();
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
@@ -110,7 +110,19 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
   };
-  const load = loader({ Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array }, mocks);
+  const globals = { Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array };
+  if (hotRenderers) {
+    const handlers = new Map();
+    globals.module = { hot: { accept(path, callback) { handlers.set(path, callback); } } };
+    hotRenderers.replace = (path, update) => {
+      assert.ok(handlers.has(path), `expected HMR support for ${path}`);
+      const original = load(`app/apps/launcher/${path.slice(2)}.ts`);
+      mocks[path] = update(original);
+      handlers.get(path)();
+    };
+    shell.shell.foregroundWindow = () => ({ windowId: hotRenderers.foregroundWindowId ?? 'launcher', requestRender: () => { state.renders++; } });
+  }
+  const load = loader(globals, mocks);
   const { GrayImage } = load('app/graphics/image.ts');
   const { LayerStack } = load('app/ui/layers.ts');
   const icons = new Map();
@@ -180,6 +192,106 @@ function panelRect(frame) {
   });
   return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 }
+
+test('stock launcher repaints existing grids with a replacement icon renderer', () => {
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
+  const before = l.shown(l.paint(1000), 1000);
+  const renders = l.state.renders;
+  hotRenderers.replace('./_launcher-entry-icon', () => ({ renderLauncherEntryIcon: () => null }));
+  assert.equal(l.state.renders, renders + 1);
+  assert.notDeepEqual(l.shown(l.paint(1000), 1000), before);
+});
+
+test('a folder chrome update repaints its existing panel and transition without resetting selection', async () => {
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
+  l.paint(1000);
+  await l.openFolder(2000);
+  l.paint(2000);
+  await l.input(ring('click'), 2010);
+  let folder;
+  assert.ok(l.stack.topMatches(layer => { folder = layer; return true; }));
+  const selected = folder.selectedApp?.appId;
+  assert.equal(selected, 'app05');
+  const renders = l.state.renders;
+  const titlePositions = [];
+  hotRenderers.replace('./_launcher-folder-chrome', (original) => ({
+    ...original,
+    drawFolderTitle(image, font, name, x, y, width) {
+      titlePositions.push(x);
+      original.drawFolderTitle(image, font, name, x + 18, y, width - 18);
+    },
+  }));
+  assert.equal(l.state.renders, renders + 1);
+  const frame = l.paint(2020);
+  assert.equal(frame.lists.length, 1);
+  assert.deepEqual(titlePositions, [panelRect(frame).x, 0]);
+  assert.ok(l.stack.topMatches(layer => layer === folder));
+  assert.equal(folder.selectedApp?.appId, selected);
+});
+
+test('a backgrounded launcher uses the updated animation when its next folder opens and closes', async () => {
+  const hotRenderers = { foregroundWindowId: 'compass' };
+  const l = launcher({ hotRenderers });
+  l.paint(1000);
+  const renders = l.state.renders;
+  const transitions = [];
+  hotRenderers.replace('./_launcher-folder-transition', (original) => ({
+    FOLDER_TRANSITION_MS: 800,
+    folderTransitionList(transition, ...args) {
+      transitions.push(transition);
+      return original.folderTransitionList(transition, ...args);
+    },
+  }));
+  assert.equal(l.state.renders, renders);
+  hotRenderers.foregroundWindowId = 'launcher';
+  await l.openFolder(2000);
+  assert.equal(l.paint(2300).lists.length, 1);
+  assert.equal(transitions.at(-1).kind, 'open');
+  assert.equal(transitions.at(-1).durationMs, 800);
+  l.paint(2800);
+  await l.input(ring('double-click'), 3000);
+  assert.equal(l.paint(3300).lists.length, 1);
+  assert.equal(transitions.at(-1).kind, 'close');
+  assert.equal(transitions.at(-1).durationMs, 800);
+});
+
+test('a folder layout update moves live tap targets and preserves selection', async () => {
+  const hotRenderers = {};
+  const l = launcher({ hotRenderers });
+  l.paint(1000);
+  await l.openFolder(2000);
+  const before = panelRect(l.paint(2300));
+  await l.input(ring('click'), 2400);
+  let folder;
+  assert.ok(l.stack.topMatches(layer => { folder = layer; return true; }));
+  const selected = folder.selectedApp?.appId;
+  assert.equal(selected, 'app05');
+  hotRenderers.replace('./_launcher-folder-layout', (original) => ({
+    layoutLauncherFolder(...args) {
+      const layout = original.layoutLauncherFolder(...args);
+      layout.panel.x += 80;
+      layout.panel.width -= 160;
+      layout.box.x += 80;
+      layout.box.width -= 160;
+      return layout;
+    },
+  }));
+  const after = panelRect(l.paint(2500));
+  assert.equal(after.x, before.x + 80);
+  assert.equal(after.width, before.width - 160);
+  assert.ok(l.stack.topMatches(layer => layer === folder));
+  assert.equal(folder.selectedApp?.appId, selected);
+  assert.equal(await l.stack.hitTest(before.x + 30, after.y + 70), true);
+  assert.ok(l.stack.isAtBase(), 'the old panel margin closes the resized folder');
+  assert.deepEqual(l.state.launched, []);
+  l.paint(2800);
+  await l.input(ring('click'), 3000);
+  const reopened = panelRect(l.paint(3300));
+  assert.equal(await l.stack.hitTest(reopened.x + 40, reopened.y + reopened.height - 40), true);
+  assert.deepEqual(l.state.launched, ['app03']);
+});
 
 test('a folder opens as a panel over the top grid, out of its icon, and the last frame is the painted panel', async () => {
   const l = launcher();

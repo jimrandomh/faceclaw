@@ -29,12 +29,10 @@ function historyLabel(text: string): string {
  */
 export class KeyboardInputViewModel extends Observable {
   private session: KeyboardInputSession | null = null
-  private text = ''
 
   setSession(session: KeyboardInputSession | null): void {
     if (session === this.session) return
     this.session = session
-    this.text = ''
     this.notifyPanel(['keyboardInputText', 'keyboardInputVisibility', 'keyboardInputPrimaryTargetLabel',
       'keyboardInputPrimaryTargetVisibility', 'keyboardInputSecondaryTargetLabel', 'keyboardInputSecondaryTargetVisibility',
       'keyboardInputHistoryOpacity'])
@@ -48,8 +46,8 @@ export class KeyboardInputViewModel extends Observable {
       'keyboardInputFieldClass', 'keyboardInputGlassesOnlyVisibility'])
   }
   get keyboardInputVisibility(): 'visible' | 'collapse' { return this.session ? 'visible' : 'collapse' }
-  get keyboardInputText(): string { return this.text }
-  set keyboardInputText(text: string) { this.text = text; this.session?.setText(text) }
+  get keyboardInputText(): string { return this.session?.draftText ?? '' }
+  set keyboardInputText(text: string) { this.session?.setText(text) }
   private targetLabel(index: number): string {
     const label = this.session?.targets[index]?.label ?? ''
     return SHORT_TARGET_LABELS[label] ?? label
@@ -66,7 +64,6 @@ export class KeyboardInputViewModel extends Observable {
   private send(index: number): void {
     const target = this.session?.targets[index]
     if (!target) return
-    this.session.setText(this.text)
     this.session.sendTo(target.id)
   }
   onKeyboardInputDiscardTap(): void { this.session?.discard() }
