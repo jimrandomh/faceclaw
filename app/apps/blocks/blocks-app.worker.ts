@@ -2,8 +2,8 @@
  * Blocks app worker: a falling-blocks game. One singleton window holds the
  * whole game; a gravity interval drives piece descent while the window is
  * foreground, the screen is on, and the window holds input focus (losing any
- * of them auto-pauses: backgrounding, screen-off, the system menu or a
- * notification modal opening over the game, focus going to the sidebar).
+ * of them auto-pauses: backgrounding, screen-off, a notification modal or
+ * the voice dialog opening over the game, focus going to the sidebar).
  *
  * Controls (in play): scroll moves the piece, click rotates, long-press hard
  * drops, double-click pauses. Watch swipes are spatial: left/right move,
@@ -283,9 +283,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
     case "input-focus": {
       const window = windows.get(message.windowId);
       if (!window) break;
-      // Anything that takes input away from the game (the system menu, a
-      // notification modal, the voice dialog, focus back to the sidebar)
-      // pauses it: the player can't steer a piece they aren't in control of.
+      // Anything that takes input away from the game (a notification modal,
+      // the voice dialog, focus back to the sidebar) pauses it: the player can't steer a piece they aren't in control of.
       if (!message.focused && window.phase === "playing") {
         window.phase = "paused";
         updateTickTimer(window);
@@ -347,7 +346,7 @@ function playSfx(window: BlocksWindow, steps: Step[]): void {
   }
 }
 
-/** The window's context menu (sound toggle), offered while paused or over; playing keeps long-press for hard drop. */
+/** The window's own context-menu entries (sound toggle). Tap-then-hold pauses a game in play before the menu opens. */
 function windowMenuItems(window: BlocksWindow): MenuItem[] {
   return [
     {
@@ -368,7 +367,7 @@ function windowMenu(window: BlocksWindow): WindowMenu {
       windowId: window.windowId,
       post,
       title: () => window.title,
-      items: () => (window.phase === "playing" ? [] : windowMenuItems(window)),
+      items: () => windowMenuItems(window),
       claimsLongPress: () => window.phase === "playing",
       size: window.viewport,
       paintBase: () => paintContent(window),
@@ -379,11 +378,11 @@ function windowMenu(window: BlocksWindow): WindowMenu {
 }
 
 function handleInput(window: BlocksWindow, event: InputEvent, frameId: number): void {
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
     void window.menu
-      .handleInput(directionalFallback(event))
+      .handleInput(event)
       .catch((error) => console.error(`blocks menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;
@@ -421,7 +420,9 @@ function handlePlayingInput(window: BlocksWindow, event: InputEvent, frameId: nu
       hardDrop(window);
       break;
     case "short-then-long-press":
-      // No context menu mid-game, so this opens the system menu instead.
+      // The piece must not keep falling under the context menu, so pause first.
+      window.phase = "paused";
+      updateTickTimer(window);
       windowMenu(window).open();
       break;
     case "double-click":

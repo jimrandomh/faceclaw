@@ -83,7 +83,7 @@ export function glanceLayoutSelectable(): boolean {
 /**
  * Whether anything shows the board at all. Off restores the plain behaviour:
  * a tap while asleep does nothing, a head-tilt wakes the regular UI, a wake
- * gesture set to the Glanceboard (Settings > Wake gestures, as a hold is
+ * gesture set to the Glanceboard (Settings > Gestures, as a hold is
  * until changed) does nothing; and the head-up angle goes back to the
  * glasses' own.
  */
@@ -122,7 +122,7 @@ function formatTapDuration(value: GlanceTapDuration): string {
 /**
  * How long a tap keeps the board up; each further tap restarts it. "off"
  * means a single tap does not show the board at all. A double-tap set to the
- * board (Settings > Wake gestures) shows it for this long too, and a
+ * board (Settings > Gestures) shows it for this long too, and a
  * head-tilt showing lasts until the head comes back down, falling back to
  * this duration where the head-down is unlikely to arrive (the default
  * duration when "off", for both).

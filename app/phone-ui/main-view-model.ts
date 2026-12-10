@@ -1041,7 +1041,8 @@ export class MainViewModel extends RemoteControlsViewModel {
   // ---- the phone's own controller: touchpad, d-pad, mirror touch ----
   //
   // Everything here is the watch scheme (origin "watch"): spatial swipes,
-  // tap = select, double-tap / two fingers = back, hold = menu. The ring pad
+  // tap = select, double-tap / two fingers = back, hold = long press, tap
+  // then hold = context menu (a hold on the mirror too). The ring pad
   // above stays on the ring's own scheme.
 
   private padTwoFingerDown = false;

@@ -229,6 +229,52 @@ class DisplayListTest {
         assertEquals(0,left[10*640+12].toInt()); assertEquals(96,left[10*640+10].toInt())
         assertEquals(0,right[10*640+8].toInt()); assertEquals(96,right[10*640+16].toInt())
     }
+    /**
+     * A window's floating menu dims the window under it as the glasses draw (a DIM_UNDERNEATH record ahead of its
+     * depth image), so the screen keeps the window's pixels as painted and nothing is sent again dimmed.
+     */
+    @Test fun aWindowMenuDimsWhatIsUnderItWithoutChangingTheScreenOrDimmingTheShell() {
+        val quarter = 64
+        val c = SurfaceCompositor()
+        c.configureScreen(640, 480)
+        c.configureSurface("app", 32, 40, 576, 260, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        // The frame's drawings: dim to a quarter, then an opaque 8x4 menu at (100, 20) in the window, depth 0.
+        val menu = byteArrayOf(DrawRecordKind.MASKED_IMAGE.toByte()) + DrawProtocol.word(100) + DrawProtocol.word(20) +
+            DrawProtocol.word(8) + DrawProtocol.word(4) + byteArrayOf(0) + DrawProtocol.word(0) + ByteArray(32) { -1 }
+        val draws = byteArrayOf(DrawRecordKind.DIM_UNDERNEATH.toByte()) + DrawProtocol.word(quarter) + menu
+        c.submitSurface("app", ArrayByteReader(ByteArray(576 * 260) { 0xC0.toByte() }), 0, 0, 576, 260, "window", ArrayByteReader(draws))
+        // One white 2x1 shell layer (the chrome) at (10, 10), which dims nothing.
+        val header = listOf(1, 1, 10, 10, 2, 1, 256, 0, 0).flatMap { listOf(it.toByte(), (it shr 8).toByte()) }.toByteArray()
+        c.setShellScene(ArrayByteReader(header + byteArrayOf(-1, -1) + DrawProtocol.word(0)))
+        val composite = c.composite()
+        val scene = composite.shellScene
+        assertEquals(listOf(quarter, RetainedDrawing.DIM_NONE), scene.selections.map { it.dimUnderneath })
+        assertTrue(scene.selections[0].resources.isEmpty())
+        // The dim covers the whole target and comes ahead of the menu's own calls and the shell's layer.
+        val calls = scene.calls(640, 480, intArrayOf(1), intArrayOf(2))
+        val lut = calls.indexOfFirst { it.contentEquals(DrawProtocol.lut(640, 480, quarter)) }
+        assertEquals(1, lut) // right after the screen copy
+        assertEquals(1, calls.count { it.contentEquals(DrawProtocol.lut(640, 480, quarter)) })
+        // Its fingerprint tells a dimmed frame from an undimmed one.
+        c.submitSurface("app", ArrayByteReader(ByteArray(576 * 260) { 0xC0.toByte() }), 0, 0, 576, 260, "window", ArrayByteReader(menu))
+        assertFalse(c.composite().shellScene.fingerprint == scene.fingerprint)
+
+        val screen = BmpUtil.pack4bppFromGray8(composite.screenGray, 640, 480)
+        val glasses = Glasses()
+        glasses.apply(ScenePlanner(ResourceCacheState()).plan(screen, 640, 480, null, scene, 1).commands)
+        // The screen holds the window as it painted it (level 12).
+        assertContentEquals(screen, glasses.screen)
+        assertEquals(12, DisplayListRenderer.Target(glasses.screen, 640, 480).get(300, 200))
+        val output = DisplayListRenderer.Target(glasses.composition, 640, 480)
+        // What is shown: the window at a quarter of its light, the menu and the shell's layer at full.
+        assertEquals(3, output.get(300, 200))
+        assertEquals(15, output.get(32 + 100, 40 + 20))
+        assertEquals(15, output.get(32 + 107, 40 + 23))
+        assertEquals(15, output.get(10, 10))
+        // The phone's mirror shows the same.
+        val preview = scene.preview(composite.screenGray, 640, 480)
+        assertContentEquals(glasses.composition, BmpUtil.pack4bppFromGray8(preview, 640, 480))
+    }
 
     private class Glasses(val right: Boolean = false) {
         val resources=mutableMapOf<Int,ByteArray>(); val screen=ByteArray(640*480/2);val composition=ByteArray(screen.size)

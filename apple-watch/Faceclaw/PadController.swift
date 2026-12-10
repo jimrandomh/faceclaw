@@ -85,7 +85,7 @@ final class PadController {
     /**
      A dark display still takes a tap (the phone's Glanceboard) and the wake
      gestures: a double-click, a hold (with its release) and a short-then-long press
-     each do what the phone's Settings > Wake gestures gives them. Scrolls and
+     each do what the phone's Settings > Gestures gives them. Scrolls and
      swipes mean nothing there, so they're dropped here without a buzz.
      */
     private func gestureAllowed(_ gesture: RingGesture) -> Bool {

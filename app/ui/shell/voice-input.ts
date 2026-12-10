@@ -78,7 +78,7 @@ export type VoiceInputLayerOptions = {
  * button involved: the mic starts immediately and stops when the speaker does,
  * via endpoint detection on the decoded PCM. A click still ends it early.
  *
- * A wake gesture set to voice input (Settings > Wake gestures) opens it in
+ * A wake gesture set to voice input (Settings > Gestures) opens it in
  * whichever of those ways its Listen until setting names: a press still held
  * (heldPress), endpoint detection, or a click.
  */

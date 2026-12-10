@@ -95,7 +95,7 @@ test('adding a keybinding: the key is read from the keyboard, then an action is 
   // The waiting page is gone and the picker for that key is up, with every action in it.
   assert.equal(f.layers.length, 3); assert.equal(f.top().title, 'Volume Up');
   assert.deepEqual(f.labels(), ['Select', 'Back', 'Swipe up', 'Swipe down', 'Swipe left', 'Swipe right',
-    'Scroll up', 'Scroll down', 'System menu', 'App menu', 'Nothing']);
+    'Scroll up', 'Scroll down', 'Long press', 'Context menu', 'Nothing']);
   await f.choose('Scroll up');
   assert.deepEqual(f.service.list, [{ chord: f.chord('AudioVolumeUp'), action: 'scroll-up' }]);
   // Back on the list, on the new row.
@@ -112,13 +112,13 @@ test('a keybinding can be changed or removed, and a chord is one keybinding howe
   assert.deepEqual(f.labels(), ['Shift+Esc', 'Ctrl+Q', 'Add keybinding', 'Default keys']);
   await f.choose('Ctrl+Q');
   // The picker opens on the current action, marks it, and offers removal.
-  assert.equal(f.top().selectedItem.label, 'System menu *'); assert.equal(f.labels().at(-1), 'Remove keybinding');
-  await f.choose('App menu');
+  assert.equal(f.top().selectedItem.label, 'Long press *'); assert.equal(f.labels().at(-1), 'Remove keybinding');
+  await f.choose('Context menu');
   assert.equal(f.service.list[1].action, 'short-then-long-press'); assert.equal(f.service.list.length, 2);
   // Adding the same chord again edits it rather than making a second one.
   await f.choose('Add keybinding');
   f.service.capture(f.chord('KeyQ', { ctrl: true }));
-  assert.equal(f.top().selectedItem.label, 'App menu *');
+  assert.equal(f.top().selectedItem.label, 'Context menu *');
   await f.choose('Back');
   assert.deepEqual(f.service.list.map(b => b.action), ['none', 'double-click']);
   await f.choose('Shift+Esc');

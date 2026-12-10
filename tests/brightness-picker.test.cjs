@@ -126,30 +126,48 @@ test('in a short window (a RayNeo iO\'s) the bar shrinks so the dialog stays ins
   }
 });
 
-test('system menu hides brightness in Auto and opens its picker between Voice input and Debug', async () => {
+test('the System entries hide Brightness in Auto, and picking it opens the picker', async () => {
   const f = fixture('auto');
+  const systemMenu = load('app/ui/system-menu.ts', {
+    '../native/settings-store': { getStringSetting: (key, fallback) => key === 'display.brightness' ? f.value() : fallback },
+  });
   const { shell } = load('app/ui/shell/shell.ts', {
     '../../graphics/image': graphics, '../layers': layers, '../menu': menu, '../gestures': gestures,
     '../dashboard-settings': f.settings, './geometry': f.geometry, './brightness-picker-layer': f.picker,
+    '../system-menu': systemMenu,
     './chrome-layer': { ShellChromeLayer: class {} },
     './notification-modal-queue': load('app/ui/shell/notification-modal-queue.ts'),
   });
-  shell.registerWindow({ windowId: 'test', appId: 'test', closeable: true, handleInput() {} });
-  shell.openSystemMenu('test');
-  let opened = shell.stack.layers.at(-1);
-  assert.deepEqual(Array.from(opened.items, (item) => item.label),
-    ['Close window', 'Focus app switcher', 'Voice input', 'Debug']);
-  shell.stack.clearToBase();
+  shell.registerWindow({ windowId: 'test', appId: 'test', closeable: true, handleInput() {}, requestRender() {} });
+  shell.focusWindow('test');
+  const labels = () => Array.from(shell.systemMenuEntries('test'), (entry) => entry.label);
+  assert.deepEqual(labels(), ['Close window', 'Focus app switcher', 'Voice input', 'Debug']);
   f.settings.brightnessSetting.set('40');
-  shell.openSystemMenu('test');
-  opened = shell.stack.layers.at(-1);
-  assert.deepEqual(Array.from(opened.items, (item) => item.label),
-    ['Close window', 'Focus app switcher', 'Voice input', 'Brightness', 'Debug']);
+  assert.deepEqual(labels(), ['Close window', 'Focus app switcher', 'Voice input', 'Brightness', 'Debug']);
+
+  // The menu the shell draws for a window that does not answer the gesture
+  // lists the same entries and opens on Focus app switcher.
+  const pickerOnTop = () => shell.stack.topMatches((layer) => layer instanceof f.picker.BrightnessPickerLayer);
+  shell.openFallbackSystemMenu('test');
+  const opened = shell.stack.layers.at(-1);
+  assert.deepEqual(Array.from(opened.items, (item) => item.label), labels());
+  assert.equal(opened.selectedItem.label, 'Focus app switcher');
   await shell.stack.handleInput(gestures.makeInputEvent({ type: 'scroll-down' }));
   await shell.stack.handleInput(gestures.makeInputEvent({ type: 'scroll-down' }));
   await shell.stack.handleInput(gestures.makeInputEvent({ type: 'click', source: 'ring' }));
-  assert.ok(shell.stack.topMatches((layer) => layer instanceof f.picker.BrightnessPickerLayer));
+  assert.ok(pickerOnTop());
   await shell.stack.handleInput(gestures.makeInputEvent({ type: 'double-click', source: 'ring' }));
   assert.ok(shell.stack.isAtBase());
+  // Closing it leaves focus in the window: only Focus app switcher moves it.
+  assert.equal(shell.focus, 'window');
+
+  // Picked from the System column of a window's own context menu.
+  shell.runSystemMenuAction('test', 'brightness');
+  assert.ok(pickerOnTop());
+  shell.stack.clearToBase();
+  shell.runSystemMenuAction('test', 'focus-switcher');
   assert.equal(shell.focus, 'sidebar');
+  // A pick from a window that is no longer in front is dropped.
+  shell.runSystemMenuAction('gone', 'brightness');
+  assert.ok(shell.stack.isAtBase());
 });

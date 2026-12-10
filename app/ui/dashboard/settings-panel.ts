@@ -89,6 +89,8 @@ export class SettingsPanelLayer implements Layer {
       rowGap: ROW_GAP,
       highlight: { radius: 6 },
       getHeight: () => listRowHeight(getDefaultSmallFont()),
+      // A heading (menuHeadingItem) labels the rows under it; the highlight skips it.
+      isSelectable: (item) => !item.heading,
       draw: ({ image, item, x, y, width, height, selected }) => {
         const disabled = isMenuItemDisabled(item);
         if (item.render) {

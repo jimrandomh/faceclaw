@@ -21,7 +21,9 @@ class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> 
      * The root list. A nonzero [screenDepth] adds to every positional call's own depth, so the
      * scene moves as one; depths are even (see uiDepthSetting) so the per-lens halves add
      * exactly. Dim LUTs stay put: they cover the whole target, and a shifted one would leave an
-     * undimmed strip at one edge.
+     * undimmed strip at one edge. A retained drawing that dims what is under it (a window's
+     * floating menu) gets its LUT ahead of its calls, so the windows dim and the shell's layers,
+     * drawn after, do not.
      */
     fun calls(width: Int, height: Int, surfaces: IntArray, selected: IntArray): List<ByteArray> {
         val calls = ArrayList<ByteArray>(); var rowId = 0
@@ -29,6 +31,7 @@ class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> 
         fun shifted(call: ByteArray) = DrawProtocol.withAddedDepth(call, screenDepth)
         calls.addAll(DrawProtocol.screenCopy(width, height, screenDepth))
         fun add(row: RetainedDrawing) {
+            if (row.dimUnderneath < RetainedDrawing.DIM_NONE) calls.add(DrawProtocol.lut(width, height, row.dimUnderneath))
             for (call in row.calls(selected.copyOfRange(rowId, rowId + row.resources.size), now)) calls.add(shifted(call))
             rowId += row.resources.size
         }

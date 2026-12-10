@@ -145,8 +145,8 @@ fun RemoteScreen(
     // A dark display still takes a tap (the phone's Glanceboard, for a few
     // seconds) and the wake gestures: a double-click, a hold (with its
     // release) and a short-then-long press each do what the phone's Settings >
-    // Wake gestures gives them. Scrolls and swipes mean nothing there, so
-    // they are dropped here without a buzz.
+    // Gestures gives them. Scrolls and swipes mean nothing there, so they are
+    // dropped here without a buzz.
     fun gestureAllowed(gesture: Gesture): Boolean =
         !glassesScreenIsOff() ||
             gesture == Gesture.DOUBLE_CLICK ||

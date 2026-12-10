@@ -10,7 +10,7 @@ import { appViewportRect } from "./geometry";
 import { lineStep } from "../metrics";
 
 /**
- * Shell-overlay debug dialog (escape menu > Debug): lists the voice assistant
+ * Shell-overlay debug dialog (context menu > System > Debug): lists the voice assistant
  * tools registered for the foreground window's app, including ones whose
  * availability gate currently blocks them. Selecting a tool opens a detail
  * page with its full name, gating state, and description.

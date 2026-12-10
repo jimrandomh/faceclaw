@@ -240,8 +240,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
     case "input-focus": {
       const window = windows.get(message.windowId);
       if (!window) break;
-      // Anything that takes input away (the system menu, a notification
-      // modal, the voice dialog, focus back to the sidebar) pauses, so the
+      // Anything that takes input away (a notification modal, the voice
+      // dialog, focus back to the sidebar) pauses, so the
       // clock stops and the board is hidden while the player can't act.
       if (!message.focused && window.phase === "playing") {
         window.phase = "paused";
@@ -370,11 +370,11 @@ function windowMenu(window: MinesweeperWindow): WindowMenu {
 }
 
 function handleInput(window: MinesweeperWindow, event: InputEvent, frameId: number): void {
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
     void window.menu
-      .handleInput(directionalFallback(event))
+      .handleInput(event)
       .catch((error) => console.error(`minesweeper menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;

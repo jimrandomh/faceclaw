@@ -91,7 +91,7 @@ export const OsEventTypeList = {
  * Synthetic eventType of a display-wake that no gesture is behind (a key on
  * a keyboard paired with the glasses): a plain wake of the regular UI, where
  * DOUBLE_CLICK_EVENT is a physical double tap (the Double-tap wake gesture,
- * Settings > Wake gestures) and HEAD_UP_EVENT a head tilt. Not a firmware
+ * Settings > Gestures) and HEAD_UP_EVENT a head tilt. Not a firmware
  * value.
  */
 export const DISPLAY_WAKE_PLAIN_EVENT = -1;

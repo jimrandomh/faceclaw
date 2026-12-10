@@ -16,7 +16,7 @@ import { openWatchAppInstall, watchAppPrompt, type WatchAppPrompt } from './watc
 
 /** What each input style's touchpad does, under the Phone input style row. */
 const INPUT_STYLE_HINTS: Record<PhoneInputStyle, string> = {
-  watch: "Like the watch remote: swipes navigate, tap selects, double-tap or two fingers goes back, a hold opens the menu.",
+  watch: "Like the watch remote: swipes navigate, tap selects, double-tap or two fingers goes back, a hold is a long press, tap then hold opens the menu.",
   ring: "Like the R1's touch strip: vertical swipes scroll; tap, double-tap and hold are click, double-click and long-press.",
 };
 

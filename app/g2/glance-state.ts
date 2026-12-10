@@ -3,7 +3,7 @@
  * without the display plumbing. The board is an alternate sleep-time display:
  * while the shell is asleep a press (single tap) shows it for a short while,
  * and a head-tilt wake shows it until the head comes back down. A wake
- * gesture set to it (Settings > Wake gestures) shows it too: a hold (a
+ * gesture set to it (Settings > Gestures) shows it too: a hold (a
  * long-press or short-then-long-press) until release, a double-tap for as
  * long as a tap does, or until the next double-tap. A wake gesture set to
  * anything else dismisses it on the way there. GlanceHost feeds these events

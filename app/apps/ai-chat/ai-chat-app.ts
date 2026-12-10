@@ -125,7 +125,7 @@ class AiChatLayer implements Layer {
     const record = this.conversations.current();
     const busy = () => this.draft.active || Boolean(record.session?.isTurnActive());
     const external = assistantBackendSetting.get() === "external";
-    const submenu = (ctx: LayerContext, title: string, items: MenuItem[]) => ctx.stack.push(new WindowMenuLayer(title, items, true));
+    const submenu = (ctx: LayerContext, title: string, items: MenuItem[]) => ctx.stack.push(new WindowMenuLayer(title, items));
     return [
       ...(external ? [{ label: "Sessions and model managed by bridge", disabled: true, onSelect: () => {} }] : []),
       { label: "New session", disabled: () => external || busy(), onSelect: (ctx) => {
@@ -169,8 +169,7 @@ export function createAiChatWindow(options: InProcessAppOptions): InProcessWindo
     appId: "ai-chat", windowId: "ai-chat", title: "AI Chat", iconLetter: "AI", icon: "message-circle", closeable: true,
     baseLayer: layer, holdToTalk: true,
     isVoiceCapturing: () => layer.draft.active,
-    onSystemMenuOpened: () => layer.draft.cancel(),
-    onAppMenuOpened: () => layer.draft.cancel(),
+    onContextMenuOpened: () => layer.draft.cancel(),
     setScreenOn: (on) => { if (!on) layer.draft.cancel(); },
     setSurfaceVisible: (visible) => { if (!visible) layer.draft.cancel(); options.setSurfaceVisible(visible); },
     menuItems: () => layer.menuItems(),

@@ -29,7 +29,7 @@ export type GlanceDisplay = Pick<DisplayTarget,
 export type GlanceHostOptions = {
   getDisplay: () => GlanceDisplay | null;
   getProvider: () => GlanceboardProvider | null;
-  /** Whether the wake gesture is set to show the board (Settings > Wake gestures). */
+  /** Whether the wake gesture is set to show the board (Settings > Gestures). */
   showsOnWakeGesture: (gesture: WakeGesture) => boolean;
   /** Whether a board may show right now (connected or preview, not locked). */
   canShow: () => boolean;

@@ -99,8 +99,10 @@ export type PlacedImage = {
   /**
    * Replayed by the glasses rather than baked into the pixels: a display list, or
    * (mode) a depth image whose pixels are `source` (see presentation-wire.ts).
+   * `dimUnderneath` (a 0..1 brightness factor, default none) dims everything
+   * drawn before it first: how a floating menu dims the window under it.
    */
-  presentation?: { displayList?: DisplayList; mode?: "image" | "masked-image"; depth: number; occlusions?: readonly { x: number; y: number; width: number; height: number }[] };
+  presentation?: { displayList?: DisplayList; mode?: "image" | "masked-image"; depth: number; dimUnderneath?: number; occlusions?: readonly { x: number; y: number; width: number; height: number }[] };
   kind: "image";
   source: GrayImage;
   x: number;
@@ -445,7 +447,7 @@ export class GrayImage {
         hash = mixInt(hash, placed.source.width);
         hash = mixInt(hash, placed.source.height);
         hash = mixInt(hash, placed.source.sourceContentHash32());
-        if (placed.presentation) { const p = placed.presentation; for (const value of [p.depth, p.mode === "image" ? 1 : p.mode === "masked-image" ? 2 : 0]) hash = mixInt(hash, value);
+        if (placed.presentation) { const p = placed.presentation; for (const value of [p.depth, p.mode === "image" ? 1 : p.mode === "masked-image" ? 2 : 0, Math.round((p.dimUnderneath ?? 1) * 256)]) hash = mixInt(hash, value);
           if (p.displayList) hash = mixInt(hash, bytesHash32(encodeDisplayList({ displayList: p.displayList, x: 0, y: 0, width: placed.source.width, height: placed.source.height, depth: p.depth }, p.displayList.timeline?.startedAt ?? 0)));
         }
       } else {

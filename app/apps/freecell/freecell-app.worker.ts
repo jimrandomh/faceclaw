@@ -313,11 +313,11 @@ function windowMenu(window: FreecellWindow): WindowMenu {
 }
 
 function handleInput(window: FreecellWindow, event: InputEvent, frameId: number): void {
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
     void window.menu
-      .handleInput(directionalFallback(event))
+      .handleInput(event)
       .catch((error) => console.error(`freecell menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;

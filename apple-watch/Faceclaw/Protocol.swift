@@ -45,7 +45,7 @@ enum RingGesture: String {
     /** Finger down: the hold lasts until longPressRelease. */
     case longPressStart = "long-press-start"
     case longPressRelease = "long-press-release"
-    /** Tap then hold: opens the app's context menu on the glasses. */
+    /** Tap then hold: opens the context menu on the glasses. */
     case shortThenLongPress = "short-then-long-press"
     /** The spoken "Hey Even": opens the glasses' own voice dialog. */
     case wakeword

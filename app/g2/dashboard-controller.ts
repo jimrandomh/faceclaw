@@ -44,9 +44,15 @@ export type MirrorTouchKind =
   | "swipe-left"
   | "swipe-right";
 
+/**
+ * What a touch on the mirror other than a tap means while the display is
+ * on. A hold opens the context menu, so it is the context-menu gesture
+ * (tap-then-hold) rather than the long press, which Settings > Gestures may
+ * give to voice input.
+ */
 const MIRROR_TOUCH_GESTURES: Record<Exclude<MirrorTouchKind, "tap">, WearRemoteInputKind> = {
   "double-tap": "double-click",
-  "long-press": "long-press",
+  "long-press": "short-then-long-press",
   "swipe-up": "swipe-up",
   "swipe-down": "swipe-down",
   "swipe-left": "swipe-left",
@@ -446,7 +452,7 @@ class DashboardController {
     shell.configure({
       actions: {
         ...sharedActions,
-        // Shell overlays (voice dialog, long-press menu) live on the shell
+        // Shell overlays (voice dialog, notification modals) live on the shell
         // surface, so their repaints go through the shell render path.
         requestRender: () => this.requestShellRender(),
       },
@@ -2050,7 +2056,7 @@ class DashboardController {
   async injectSyntheticRingInput(kind: WearRemoteInputKind, origin: SyntheticInputOrigin = "ring"): Promise<void> {
     // Match the ring while the display is dark: a tap shows the Glanceboard
     // and the wake gestures (double-click, hold, short-then-long) do what
-    // Settings > Wake gestures gives them; scrolls mean nothing. This check
+    // Settings > Gestures gives them; scrolls mean nothing. This check
     // also protects against a watch acting on a stale state snapshot.
     if (origin === "watch" && !shell.isScreenOn() && (kind === "scroll-up" || kind === "scroll-down")) {
       this.appendLog(`${kind} (watch scheme) ignored while display is off`);
@@ -2058,7 +2064,7 @@ class DashboardController {
     }
     if (kind === "long-press") {
       // Hardware delivers a press event and then a release when the finger
-      // lifts; emulate a short hold so the escape-menu countdown never fires.
+      // lifts; emulate a short hold, so nothing is left waiting on a release.
       await this.handleInputEvent(this.buildSyntheticRingInput("long-press", origin));
       await this.handleInputEvent(this.buildSyntheticRingInput("long-press-release", origin));
       return;
@@ -2084,7 +2090,7 @@ class DashboardController {
     if (!shell.isScreenOn()) {
       // Asleep, the mirror offers the sleep gestures: a tap shows the
       // Glanceboard for its timeout, and a double-tap and a hold are wake
-      // gestures (Settings > Wake gestures). The mirror's hold has no real
+      // gestures (Settings > Gestures). The mirror's hold has no real
       // release (the synthetic long-press releases at once, which would only
       // flash a board it showed), so where it is set to the Glanceboard it
       // counts as a tap.
@@ -2388,7 +2394,7 @@ class DashboardController {
   private async prepareVoiceCapture(): Promise<boolean> {
     if (!this.isPreviewDisplayActive()) {
       // The mic belongs to the EvenHub plugin task. A dialog that a wake
-      // gesture opens (Settings > Wake gestures) comes with a wake still
+      // gesture opens (Settings > Gestures) comes with a wake still
       // under way, so it waits for the session that wake is restoring.
       if (this.evenHubSessionSuspended || this.evenHubResumePromise) await this.ensureEvenHubSessionActive();
       return true;

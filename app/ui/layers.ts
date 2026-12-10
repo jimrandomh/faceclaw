@@ -137,7 +137,10 @@ export interface Layer {
    * (only meaningful for layers that call paintBelow). false, the default,
    * leaves the planes below as painted. For the shell's stack the factor also
    * reaches the window surfaces beneath the shell surface (see
-   * LayerStack.baseDim).
+   * LayerStack.baseDim). Under a layer with stereo depth the planes below
+   * are left as painted and the layer's own plane carries the factor
+   * (Plane.dimUnderneath): the glasses dim what is under it as they draw,
+   * so the content beneath is not sent again dimmed.
    */
   readonly dimUnderneath?: false | number;
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage;
@@ -357,7 +360,13 @@ export class LayerStack {
         return canvas;
       }),
     );
-    const ownPlane: Plane = { image, x: 0, y: 0, shellKey: key, depth: layer.depth, dimUnderneath: layer.dimUnderneath === false ? 1 : layer.dimUnderneath };
+    const dim = layer.dimUnderneath || 1;
+    // Whoever composites the planes dims under this one: always for the
+    // shell's scene (raw), and for a plane with stereo depth, which the
+    // glasses draw over the screen rather than into it. Otherwise the planes
+    // below are dimmed here, and this plane asks for no more.
+    const dimsAtComposite = raw || !!layer.depth;
+    const ownPlane: Plane = { image, x: 0, y: 0, shellKey: key, depth: layer.depth, dimUnderneath: dimsAtComposite ? dim : 1 };
     if (index <= 0) {
       this.lastBaseDim = dimSoFar;
       return [ownPlane];
@@ -365,10 +374,9 @@ export class LayerStack {
     if (!belowRequested) {
       return [ownPlane];
     }
-    const dim = layer.dimUnderneath || 1;
     let belowIndex = layer.paintOverBase ? 0 : index - 1;
     while (belowIndex > 0 && layer.replacesLayerBelow?.(this.layers[belowIndex]!)) belowIndex--;
     const below = this.paintLayer(belowIndex, dimSoFar * dim, raw);
-    return [...(!raw && dim < 1 ? dimPlanes(below, dim) : below), ownPlane];
+    return [...(!dimsAtComposite && dim < 1 ? dimPlanes(below, dim) : below), ownPlane];
   }
 }

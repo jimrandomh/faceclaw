@@ -76,10 +76,11 @@ export function createEvenHubWindow(
     ),
     heightMode: "medium",
     keepsScreenOn: () => session.keepsScreenOn(),
-    // The window's context menu doubles as the OS contextual menu EvenHub
-    // apps register with `menuObject` (SDK 0.0.14): the app's own entries come
-    // first, then the host entries. Evaluated at open time, so a rebuild that
-    // changes or clears the menu is reflected on the next press.
+    // The window's column of the context menu doubles as the OS contextual
+    // menu EvenHub apps register with `menuObject` (SDK 0.0.14): the app's
+    // own entries come first, then the host entries. Evaluated at open time,
+    // so a rebuild that changes or clears the menu is reflected on the next
+    // press.
     menuItems: () => [
       ...session.contextMenuItems().map((item) => ({
         label: item.itemName,
@@ -124,11 +125,11 @@ export function createEvenHubWindow(
   });
 
   // LONG_PRESS_EVENT / LONG_PRESS_RELEASE_EVENT (SDK 0.0.14): the app hears
-  // the context-menu gesture (tap-then-hold; a plain long-press is the
-  // shell's and never arrives) as its long-press. Wrapped at the window
-  // rather than handled in the base layer because the press opens the window
-  // menu and so never reaches a layer, and because the release lands on that
-  // menu once it is up.
+  // the context-menu gesture (tap-then-hold; a plain long-press does what
+  // Settings > Gestures says and never arrives) as its long-press. Wrapped
+  // at the window rather than handled in the base layer because the press
+  // opens the context menu and so never reaches a layer, and because the
+  // release lands on that menu once it is up.
   const baseHandleInput = created.window.handleInput;
   created.window.handleInput = async (event, frameId) => {
     if (event.type === "short-then-long-press" || event.type === "long-press-release") {

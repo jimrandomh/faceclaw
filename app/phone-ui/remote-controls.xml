@@ -10,10 +10,11 @@
 
   The touchpad imitates the device picked by Settings > Phone input style.
   Watch is the simulated watch face, on the watch pad's scheme: tap = select,
-  double-tap or two fingers = back, hold = menu, swipes navigate. Ring is a
-  touchpad on the ring's own scheme: vertical swipes scroll, tap/double-tap/
-  hold = click/double-click/long-press. Tap-then-hold on either pad is the G2
-  system-menu gesture.
+  double-tap or two fingers = back, hold = long press, swipes navigate. Ring
+  is a touchpad on the ring's own scheme: vertical swipes scroll, tap/
+  double-tap/hold = click/double-click/long-press. Tap-then-hold on either
+  pad is the G2 context-menu gesture; a long press does what Settings >
+  Gestures says (voice input, by default).
 
   Used by main-page.xml in both orientations on Android and loaded by
   main-page.ios.ts; binds to a RemoteControlsViewModel (Android's
@@ -51,7 +52,7 @@
     <!-- Watch: centered in the leftover height, capped at the 1.5:1 face
          aspect (watchFaceWidth = min(available, 1.5 x face height). The star
          rows center the status line, plus the wake hint under it while the
-         display is off (a double-tap wakes it, unless Settings > Wake gestures
+         display is off (a double-tap wakes it, unless Settings > Gestures
          says otherwise), or
          the charging case's level while the glasses charge in it. -->
     <GridLayout visibility="{{ watchPadVisibility }}" width="{{ watchFaceWidth }}" height="{{ watchFaceHeight }}" rows="*,auto,auto,auto,*" horizontalAlignment="center" verticalAlignment="center" class="touchpad" android:tap="{{ onPadTap }}" android:doubleTap="{{ onPadDoubleTap }}" android:longPress="{{ onPadLongPress }}" android:swipe="{{ onPadSwipe }}" touch="{{ onPadTouch }}">

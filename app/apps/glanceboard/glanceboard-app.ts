@@ -14,7 +14,7 @@ import { appViewportSize } from "../../ui/shell/geometry";
 import { createInProcessWindow, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import type { Viewport } from "../../ui/viewport";
-import { WAKE_GESTURES_SETTINGS_SECTION } from "../../ui/wake-gesture-settings";
+import { GESTURES_SETTINGS_SECTION, WAKE_GESTURES_LINK_LABEL } from "../../ui/wake-gesture-settings";
 import { GlanceBoard } from "./board";
 import { glanceFont } from "./glance-font";
 import {
@@ -363,7 +363,7 @@ function openGlanceSettings(ctx: LayerContext, openSettings: (section: string) =
         : []),
 
       menuHeadingItem("Trigger"),
-      submenuItem(WAKE_GESTURES_SETTINGS_SECTION, () => openSettings(WAKE_GESTURES_SETTINGS_SECTION), {
+      submenuItem(WAKE_GESTURES_LINK_LABEL, () => openSettings(GESTURES_SETTINGS_SECTION), {
         description: "Choose which of double-tap, press and hold, and short-then-long show the Glanceboard, in the Settings app.",
       }),
       enumSettingMenuItem(glanceTapDurationSetting),

@@ -41,6 +41,20 @@ const PAGE_TITLE_GAP = 4;
 const PAGE_SCROLLBAR_GUTTER = 6;
 /** A heading row's text: dimmer than a row's, brighter than a disabled row's. */
 const MENU_HEADING_VALUE = 90;
+/** The outline of a menu's box. */
+export const MENU_BORDER_VALUE = 72;
+/**
+ * A layer with stereo depth, or square corners on the shell surface, reaches
+ * the glasses as one cached image, which holds at most this many bytes of
+ * packed 4bpp pixels: ResourceCacheState.MAX_RESOURCE_SIZE (Kotlin), less
+ * the image's header.
+ */
+const MAX_CACHED_IMAGE_PIXEL_BYTES = 65530;
+
+/** The tallest box of this width that fits one cached image (see MAX_CACHED_IMAGE_PIXEL_BYTES). */
+export function maxCachedImageHeight(width: number): number {
+  return Math.floor(MAX_CACHED_IMAGE_PIXEL_BYTES / Math.ceil(width / 2));
+}
 
 export type MenuLayout = {
   /** Stereo depth of the menu surface, including the selected row. */
@@ -48,6 +62,12 @@ export type MenuLayout = {
   /** Left edge, or "center" to center horizontally on the painted surface. */
   x: number | "center";
   y: number;
+  /**
+   * Measure y from the top of the band within the viewport (Viewport.bandTop)
+   * instead of the viewport's own top, so the menu opens at the same place
+   * on screen in a tall window as in a band one. Default: false.
+   */
+  inBand?: boolean;
   width: number;
   /** Whether to draw the rounded outline around the menu. Default: true. */
   showBorder?: boolean;
@@ -386,10 +406,18 @@ export class MenuLayer implements Layer {
       width: DEFAULT_MENU_WIDTH,
     },
     public readonly paintOverBase = false,
+    /**
+     * Where scrolling past the first or last row leads, for a menu that is
+     * one of several lists (a column of the context menu). Default: the
+     * selection wraps to the other end.
+     */
+    exits?: { top: () => void; bottom: () => void },
   ) {
     this.menu = new Menu<MenuItem>({
       items,
-      wrap: true,
+      wrap: !exits,
+      onExitTop: exits?.top,
+      onExitBottom: exits?.bottom,
       rowGap: 1,
       getHeight: () => listRowHeight(getDefaultSmallFont()),
       isSelectable: (item) => !item.heading,
@@ -422,6 +450,16 @@ export class MenuLayer implements Layer {
     return this;
   }
 
+  /** Move the highlight to the first row that can be selected. */
+  selectFirst(): void {
+    this.menu.select(0);
+  }
+
+  /** Move the highlight to the last row that can be selected. */
+  selectLast(): void {
+    this.menu.select(this.items.length - 1);
+  }
+
   /** The selected row's index, or null when nothing is selectable. */
   get selectedIndex(): number | null {
     return this.menu.selectedIndex;
@@ -445,54 +483,81 @@ export class MenuLayer implements Layer {
     if ("page" in this.layout) return this.paintPage(ctx, this.layout);
     const layout = this.layout;
     const font = getDefaultSmallFont();
-    const rowHeight = listRowHeight(font);
     const base = ctx.stack.getBaseSize();
     const image = layout.opaque ? new GrayImage(base.width, base.height, 0) : paintBelow();
-    const { y, width } = layout;
+    const { width } = layout;
+    const y = layout.y + (layout.inBand ? base.bandTop ?? 0 : 0);
     const x = layout.x === "center" ? ((image.width - width) / 2) | 0 : layout.x;
-    const chromeTop = (this.title ? menuTitleHeight(font) : 0) + MENU_BODY_PADDING;
     const minHeight = layout.minHeight ?? defaultMenuMinHeight();
     // Cap to the surface being painted on: a window's stack image may be much
     // shorter than the full screen (min-height windows).
     const maxHeight = Math.min(
       layout.maxHeight ?? image.height - y - DEFAULT_MENU_Y,
       image.height - y,
-      (layout.squareCorners || this.depth !== 0) ? Math.floor(65530 / Math.ceil(width / 2)) : Infinity,
+      (layout.squareCorners || this.depth !== 0) ? maxCachedImageHeight(width) : Infinity,
     );
     const footerHeight = layout.footer ? MENU_FOOTER_GAP + lineStep(font) : 0;
-    const contentHeight = chromeTop + this.items.length * rowHeight + footerHeight + MENU_BODY_PADDING;
-    const height = clamp(contentHeight, Math.min(minHeight, maxHeight), maxHeight);
-    const visibleRowCount = Math.max(
-      1,
-      ((height - chromeTop - footerHeight - MENU_BODY_PADDING) / rowHeight) | 0,
-    );
+    const height = clamp(this.naturalHeight() + footerHeight, Math.min(minHeight, maxHeight), maxHeight);
 
     // Fill 1, not 0: identical after 4bpp quantization, but 0 is the
     // transparent color key when a menu paints on the shell surface.
     if (layout.squareCorners) image.fillRect(x, y, width, height, 1);
     else image.fillRoundedRect(x, y, width, height, 1);
     if (layout.showBorder !== false) {
-      if (layout.squareCorners) image.drawRect(x, y, width, height, 72);
-      else image.drawRoundedRect(x, y, width, height, 72);
-    }
-    if (this.title) {
-      image.drawText(font, x + 12, y + 8, this.title, 220);
+      if (layout.squareCorners) image.drawRect(x, y, width, height, MENU_BORDER_VALUE);
+      else image.drawRoundedRect(x, y, width, height, MENU_BORDER_VALUE);
     }
     if (layout.footer) {
       image.drawText(font, x + 22, y + height - MENU_BODY_PADDING - font.lineHeight, footerText(layout.footer), 110);
     }
+    this.paintColumn(ctx, image, { x, y, width, height: height - footerHeight }, ctx.stack.isFocused());
+    return image;
+  }
 
-    const bodyY = y + chromeTop;
+  /**
+   * The height this menu takes as a column with every row showing: its
+   * title, the rows, and the padding above and below them.
+   */
+  naturalHeight(): number {
+    const font = getDefaultSmallFont();
+    return this.columnChromeTop(font) + this.items.length * listRowHeight(font) + MENU_BODY_PADDING;
+  }
+
+  /** From a column's top edge down to its first row: the title's band, then padding. */
+  private columnChromeTop(font: UiFont): number {
+    return (this.title ? menuTitleHeight(font) : 0) + MENU_BODY_PADDING;
+  }
+
+  /**
+   * Draw the title, the rows and their scrollbar as a column `box`, in a
+   * menu box the caller has filled and outlined: this menu's own floating
+   * box, or one that holds several menus side by side (the context menu).
+   * `focused` says whether this column takes input, which decides how its
+   * selection is drawn (see drawSelectionHighlight).
+   */
+  paintColumn(
+    ctx: LayerContext,
+    image: GrayImage,
+    box: { x: number; y: number; width: number; height: number },
+    focused: boolean,
+  ): void {
+    const font = getDefaultSmallFont();
+    const rowHeight = listRowHeight(font);
+    const chromeTop = this.columnChromeTop(font);
+    const visibleRowCount = Math.max(1, ((box.height - chromeTop - MENU_BODY_PADDING) / rowHeight) | 0);
+    if (this.title) {
+      image.drawText(font, box.x + 12, box.y + 8, this.title, 220);
+    }
+    const bodyY = box.y + chromeTop;
     const listHeight = visibleRowCount * rowHeight;
     this.paintCtx = ctx;
     try {
-      this.menu.paint(image, { x: x + MENU_ROW_INSET, y: bodyY, width: width - 2 * MENU_ROW_INSET, height: listHeight },
-        ctx.stack.isFocused());
+      this.menu.paint(image, { x: box.x + MENU_ROW_INSET, y: bodyY, width: box.width - 2 * MENU_ROW_INSET, height: listHeight },
+        focused);
     } finally {
       this.paintCtx = null;
     }
-    this.menu.drawScrollbar(image, x + width - 7, bodyY, listHeight - 4);
-    return image;
+    this.menu.drawScrollbar(image, box.x + box.width - 7, bodyY, listHeight - 4);
   }
 
   /** Paint as a page of the window (see MenuPageLayout). */

@@ -1,9 +1,10 @@
 /**
- * Settings > Wake gestures: what a double-tap, a press and hold, and a
+ * Settings > Gestures > Wake: what a double-tap, a press and hold, and a
  * short-then-long press do while the display is off, and how voice input
  * started by one of them stops listening. The rules are in
  * app/g2/wake-gestures.ts; the shell (ui/shell/shell.ts) and the glance host
- * (g2/glance-host.ts) act on what is read here.
+ * (g2/glance-host.ts) act on what is read here. What a long press does while
+ * the display is on is in long-press-settings.ts.
  */
 import { GLANCEBOARD_ENABLED_KEY, isGlanceboardEnabled } from "../apps/glanceboard/configuration";
 import {
@@ -26,7 +27,11 @@ import { getBooleanSetting } from "../native/settings-store";
 import { ConfigSettingEnum } from "./dashboard-settings";
 
 /** The Settings section's label, which is also how other apps deep-link to it. */
-export const WAKE_GESTURES_SETTINGS_SECTION = "Wake gestures";
+export const GESTURES_SETTINGS_SECTION = "Gestures";
+
+/** The heading the wake gestures' rows are grouped under in that section, and what a link to them is called. */
+export const WAKE_GESTURES_GROUP = "Wake";
+export const WAKE_GESTURES_LINK_LABEL = "Wake gestures";
 
 /**
  * Settings this section took over from, read for its defaults until a
@@ -158,7 +163,8 @@ export function wakeGesturesStartVoiceInput(): boolean {
   return wakeGesturesStartVoice(wakeGestures());
 }
 
-const LISTEN_UNTIL_LABELS: Record<ListenUntil, string> = {
+/** The Listen until choices' labels (the long press's Listen until shows them too). */
+export const LISTEN_UNTIL_LABELS: Record<ListenUntil, string> = {
   release: "Release",
   silence: "Silence",
   tap: "Tap",

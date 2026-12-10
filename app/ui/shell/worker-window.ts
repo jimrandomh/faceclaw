@@ -7,6 +7,7 @@ import { appViewport, type WindowHeightMode } from "./geometry";
 import { type Viewport } from "../viewport";
 import * as frameTimings from "../../native/frame-timings";
 import { shell, type ShellWindow } from "./shell";
+import type { SystemMenuAction } from "../system-menu";
 import { publishWorkerState } from "./worker-state";
 
 /**
@@ -122,23 +123,27 @@ export type WorkerAppReply =
     }
   | {
       /**
-       * The window's answer to tap-then-hold when it has no context menu of
-       * its own: open the shell's system menu in its place.
+       * The entry picked from the System column of the window's context
+       * menu, which the window has closed: the shell performs it (see
+       * system-menu.ts).
        */
-      type: "open-system-menu";
+      type: "system-menu-action";
       windowId: string;
+      action: SystemMenuAction;
     }
   | {
       /**
-       * The window's current gesture bindings, posted on change. hasAppMenu:
-       * tap-then-hold opens a context menu with something in it (the system
-       * menu shows its app-menu hint only then). claimsLongPress: the app
-       * gives long-press a meaning of its own, so the shell forwards it
-       * rather than opening the system menu (see ShellWindow).
+       * What the window does with the hold gestures, posted on change.
+       * menuOpen: its context menu (or another menu of its own) is up, so
+       * the hold gestures go to it; turning true is also how the shell
+       * learns the window answered the context-menu gesture.
+       * claimsLongPress: the app gives long-press a meaning of its own, so
+       * the shell forwards it rather than doing what Settings > Gestures
+       * says (see ShellWindow).
        */
       type: "set-window-gestures";
       windowId: string;
-      hasAppMenu: boolean;
+      menuOpen: boolean;
       claimsLongPress: boolean;
     }
   | {
@@ -272,8 +277,8 @@ const TOOL_CALL_HOST_TIMEOUT_MS = 15_000;
 export class WorkerAppHost {
   private readonly openWindows = new Set<string>();
   private readonly windowIconActivity = new Map<string, IconActivity>();
-  /** Per-window gesture bindings, as last reported (see set-window-gestures). */
-  private readonly windowGestures = new Map<string, { hasAppMenu: boolean; claimsLongPress: boolean }>();
+  /** What each window does with the hold gestures, as last reported (see set-window-gestures). */
+  private readonly windowGestures = new Map<string, { menuOpen: boolean; claimsLongPress: boolean }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private nextCallSerial = 1;
   /**
@@ -385,9 +390,9 @@ export class WorkerAppHost {
             this.options.requestShellRender();
           }
           break;
-        case "open-system-menu":
+        case "system-menu-action":
           if (this.openWindows.has(message.windowId)) {
-            shell.openSystemMenu(message.windowId);
+            shell.runSystemMenuAction(message.windowId, message.action);
           }
           break;
         case "set-icon-activity":
@@ -397,10 +402,12 @@ export class WorkerAppHost {
           }
           break;
         case "set-window-gestures":
+          if (!this.openWindows.has(message.windowId)) break;
           this.windowGestures.set(message.windowId, {
-            hasAppMenu: message.hasAppMenu,
+            menuOpen: message.menuOpen,
             claimsLongPress: message.claimsLongPress,
           });
+          if (message.menuOpen) shell.noteContextMenuOpened(message.windowId);
           break;
         case "open-settings":
           this.options.openSettings(message.section);
@@ -517,7 +524,7 @@ export class WorkerAppHost {
         this.post({ type: "resize-window", windowId: spec.windowId, viewport });
       },
       layoutSize: () => viewport,
-      hasAppMenu: () => this.windowGestures.get(spec.windowId)?.hasAppMenu ?? false,
+      contextMenuOpen: () => this.windowGestures.get(spec.windowId)?.menuOpen ?? false,
       claimsLongPress: () => this.windowGestures.get(spec.windowId)?.claimsLongPress ?? false,
       close: () => {
         if (closed) return;

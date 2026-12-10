@@ -22,7 +22,7 @@
  * without one flaps too. Double-click pauses;
  * tap-then-hold opens the window menu. Ready / paused / game over: click or
  * a swipe starts or resumes, double-click yields focus. Losing input focus
- * mid-flight (a shell overlay such as the system menu or a notification,
+ * mid-flight (a shell overlay such as a notification or the voice dialog,
  * focus to the sidebar) pauses, as does backgrounding or screen-off.
  */
 import "@nativescript/core/globals";
@@ -286,8 +286,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
     case "input-focus": {
       const window = windows.get(message.windowId);
       if (!window) break;
-      // Anything that takes input away (the system menu, a notification
-      // modal, the voice dialog, focus back to the sidebar) pauses the
+      // Anything that takes input away (a notification modal, the voice
+      // dialog, focus back to the sidebar) pauses the
       // flight; a death tumble is allowed to finish.
       if (!message.focused && window.phase === "playing") {
         window.phase = "paused";
@@ -401,11 +401,11 @@ function windowMenu(window: FlappyWindow): WindowMenu {
 
 function handleInput(window: FlappyWindow, event: InputEvent, frameId: number): void {
   const followsPress = window.presses.followsPress(event);
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
     void window.menu
-      .handleInput(directionalFallback(event))
+      .handleInput(event)
       .catch((error) => console.error(`flappy menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;

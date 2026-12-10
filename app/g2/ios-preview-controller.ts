@@ -683,7 +683,7 @@ export class IosPreviewController {
       this.onActivity()
       // As on Android, and because the watch may be acting on a stale state snapshot: a dark
       // display takes a tap (Glanceboard) or a wake gesture (double-click, hold, short-then-long:
-      // Settings > Wake gestures), and scrolls mean nothing.
+      // Settings > Gestures), and scrolls mean nothing.
       if (!shell.isScreenOn() && (kind === 'scroll-up' || kind === 'scroll-down')) return
       // A real hold releases when the finger lifts; a discrete long-press releases at once.
       const type = kind === 'long-press-start' ? 'long-press' : kind
