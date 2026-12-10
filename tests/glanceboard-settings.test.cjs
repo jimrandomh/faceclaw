@@ -50,6 +50,7 @@ function harness() {
     '../../graphics/screen-size': { isRayNeoIoConfigured: () => glasses.rayNeoIo },
     '../../ui/dashboard-settings': config, './layout': layout, './widgets': widgets,
     '../evenhub/widget/cards': { installedEvenCards: () => cards },
+    './configuration': { GLANCEBOARD_ENABLED_KEY: 'glanceboard.enabled' },
   });
   class GrayImage {
     constructor(width, height) { this.width = width; this.height = height; }

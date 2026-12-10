@@ -1,6 +1,7 @@
 import { isRayNeoIoConfigured } from "../../graphics/screen-size";
 import { ConfigSettingBoolean, ConfigSettingEnum, glassesHaveCompass } from "../../ui/dashboard-settings";
 import { installedEvenCards, type EvenCardId } from "../evenhub/widget/cards";
+import { GLANCEBOARD_ENABLED_KEY } from "./configuration";
 import {
   glanceLayoutFor,
   QUADRANT_LAYOUT,
@@ -80,18 +81,19 @@ export function glanceLayoutSelectable(): boolean {
 }
 
 /**
- * Whether sleep-time gestures show the board at all. Off restores the plain
- * behaviour: a tap or hold while asleep does nothing, a head-tilt wakes the
- * regular UI, double-tap wakes; and the head-up angle goes back to the glasses'
- * own.
+ * Whether anything shows the board at all. Off restores the plain behaviour:
+ * a tap while asleep does nothing, a head-tilt wakes the regular UI, a wake
+ * gesture set to the Glanceboard (Settings > Wake gestures, as a hold is
+ * until changed) does nothing; and the head-up angle goes back to the
+ * glasses' own.
  */
 export const glanceboardEnabledSetting = new ConfigSettingBoolean({
   id: "glanceboard-enabled",
   label: "Enable Glanceboard",
-  storageKey: "glanceboard.enabled",
+  storageKey: GLANCEBOARD_ENABLED_KEY,
   defaultValue: false,
   description:
-    "While the display is asleep, a tap, a long-press or a head-tilt shows the Glanceboard instead of the regular UI. Double-tap still wakes the regular UI.",
+    "While the display is asleep, a tap, a head-tilt or a wake gesture set to it shows the Glanceboard instead of the regular UI.",
 });
 
 const TAP_DURATION_SECONDS = {
@@ -119,9 +121,11 @@ function formatTapDuration(value: GlanceTapDuration): string {
 
 /**
  * How long a tap keeps the board up; each further tap restarts it. "off"
- * means a single tap does not show the board at all. A head-tilt showing
- * lasts until the head comes back down, falling back to this duration (the
- * default one when "off") where the head-down is unlikely to arrive.
+ * means a single tap does not show the board at all. A double-tap set to the
+ * board (Settings > Wake gestures) shows it for this long too, and a
+ * head-tilt showing lasts until the head comes back down, falling back to
+ * this duration where the head-down is unlikely to arrive (the default
+ * duration when "off", for both).
  */
 export const glanceTapDurationSetting = new ConfigSettingEnum<GlanceTapDuration>({
   id: "glanceboard-tap-duration",
@@ -143,15 +147,6 @@ export function glanceTapTimeoutMs(): number {
   const duration = glanceTapDurationSetting.get();
   return TAP_DURATION_SECONDS[duration === "off" ? DEFAULT_TAP_DURATION : duration] * 1000;
 }
-
-/** A long-press holds the board up until the press is released. */
-export const glanceShowOnLongPressSetting = new ConfigSettingBoolean({
-  id: "glanceboard-show-on-long-press",
-  label: "Show on long press",
-  storageKey: "glanceboard.showOnLongPress",
-  defaultValue: true,
-  description: "A long-press or short-then-long-press while asleep shows the Glanceboard until the press is released.",
-});
 
 /** The head-tilt wake shows the board (until the head comes back down) instead of the regular UI. */
 export const glanceShowOnHeadTiltSetting = new ConfigSettingBoolean({

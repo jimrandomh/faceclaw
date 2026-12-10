@@ -2,6 +2,14 @@ import { isRayNeoIoConfigured } from "../../graphics/screen-size";
 import { getBooleanSetting, getStringSetting } from "../../native/settings-store";
 import { glanceLayoutFor } from "./layout";
 
+/** Where the Enable Glanceboard setting is stored (glanceboard-settings.ts glanceboardEnabledSetting). */
+export const GLANCEBOARD_ENABLED_KEY = "glanceboard.enabled";
+
+/** Whether the Glanceboard is turned on; usable by workers and settings code without loading widget/UI modules. */
+export function isGlanceboardEnabled(): boolean {
+  return getBooleanSetting(GLANCEBOARD_ENABLED_KEY, false);
+}
+
 /**
  * The choices stored for the current layout's slots (configuration only,
  * enabled or not). None of the default slots needs a worker or background
@@ -19,7 +27,7 @@ function isGlanceWidgetConfigured(widgetId: string): boolean {
 
 /** What the board can show: the choices in its slots while the Glanceboard is enabled, none otherwise. */
 export function glanceChoicesInUse(): string[] {
-  return getBooleanSetting("glanceboard.enabled", false) ? configuredGlanceChoices() : [];
+  return isGlanceboardEnabled() ? configuredGlanceChoices() : [];
 }
 
 /** Configuration-only query usable by workers without loading widget/UI modules. */
@@ -29,7 +37,7 @@ export function isTerminalWidgetConfigured(): boolean {
 
 /** Whether the system card can show: it is in a slot and the Glanceboard is enabled. */
 export function isSystemCardWidgetInUse(): boolean {
-  return getBooleanSetting("glanceboard.enabled", false) && isGlanceWidgetConfigured("system-card");
+  return isGlanceboardEnabled() && isGlanceWidgetConfigured("system-card");
 }
 
 /**
@@ -37,5 +45,5 @@ export function isSystemCardWidgetInUse(): boolean {
  * enabled (the T3 worker holds its server connections open only then).
  */
 export function isT3CodeWidgetInUse(): boolean {
-  return getBooleanSetting("glanceboard.enabled", false) && isGlanceWidgetConfigured("t3code");
+  return isGlanceboardEnabled() && isGlanceWidgetConfigured("t3code");
 }

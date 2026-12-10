@@ -1,11 +1,13 @@
 /**
  * The Glanceboard's visibility rules, as a pure reducer so they can be tested
  * without the display plumbing. The board is an alternate sleep-time display:
- * while the shell is asleep a press (single tap) shows it for a short while, a
- * head-tilt wake shows it until the head comes back down, a hold (long-press or
- * short-then-long-press) shows it until release, and a double-tap dismisses it
- * in favour of the regular UI. GlanceHost feeds
- * these events in and applies the resulting visibility to the compositor.
+ * while the shell is asleep a press (single tap) shows it for a short while,
+ * and a head-tilt wake shows it until the head comes back down. A wake
+ * gesture set to it (Settings > Wake gestures) shows it too: a hold (a
+ * long-press or short-then-long-press) until release, a double-tap for as
+ * long as a tap does, or until the next double-tap. A wake gesture set to
+ * anything else dismisses it on the way there. GlanceHost feeds these events
+ * in and applies the resulting visibility to the compositor.
  *
  * No NativeScript imports: this module is compiled and run under plain node
  * by tests/glance-state.test.cjs.
@@ -81,7 +83,9 @@ export type GlanceEvent =
   | { type: "release" }
   /** The auto-hide timer fired. */
   | { type: "timeout" }
-  /** Double-tap (or any other wake of the regular UI): hide now. */
+  /** A double-tap set to the board: show as a press does, or hide if it is showing. */
+  | { type: "toggle" }
+  /** A wake gesture set to something else (or any other wake of the regular UI): hide now. */
   | { type: "dismiss" };
 
 export const GLANCE_HIDDEN: GlanceState = Object.freeze({ visible: false, holding: false, tilted: false, tiltMaxMs: 0, hideAtMs: null });
@@ -117,6 +121,11 @@ export function reduceGlance(
     case "timeout":
       if (!state.visible || state.holding || state.hideAtMs === null || nowMs < state.hideAtMs) return state;
       return GLANCE_HIDDEN;
+    case "toggle":
+      // A hold decides when it ends; otherwise the second double-tap puts the board away.
+      if (state.holding) return state;
+      if (state.visible) return GLANCE_HIDDEN;
+      return { visible: true, holding: false, tilted: false, tiltMaxMs: 0, hideAtMs: nowMs + timeoutMs };
     case "dismiss":
       return GLANCE_HIDDEN;
   }
@@ -128,13 +137,16 @@ function tiltHideAt(nowMs: number, maxMs: number | null): number | null {
 
 /**
  * Which glance event, if any, a shell input gesture means while the screen is
- * off. A double-tap only concerns the board while it is showing (it then
- * dismisses it before waking the regular UI); everything else the shell
- * already handles or ignores while asleep.
+ * off. `showsBoard` says whether a wake gesture (double-click, long-press,
+ * short-then-long-press) is set to the board; it means nothing for the other
+ * gestures. A wake gesture set to something else only concerns the board
+ * while it is showing (it then dismisses it on its way there); everything
+ * else the shell already handles or ignores while asleep.
  */
 export function glanceEventForGesture(
   gesture: "click" | "double-click" | "long-press" | "short-then-long-press" | "long-press-release" | "head-tilt" | "head-down" | (string & {}),
   boardVisible: boolean,
+  showsBoard = false,
 ): GlanceEvent | null {
   switch (gesture) {
     case "click":
@@ -145,10 +157,12 @@ export function glanceEventForGesture(
       return boardVisible ? { type: "head-down" } : null;
     case "long-press":
     case "short-then-long-press":
-      return { type: "hold" };
+      if (showsBoard) return { type: "hold" };
+      return boardVisible ? { type: "dismiss" } : null;
     case "long-press-release":
       return { type: "release" };
     case "double-click":
+      if (showsBoard) return { type: "toggle" };
       return boardVisible ? { type: "dismiss" } : null;
     default:
       return null;

@@ -282,15 +282,16 @@ async function showBoard(screen, boardSize, windowTop, { reset = true } = {}) {
       spanAsync: (_id, _name, fn) => fn(), runWithFrame: (_id, fn) => fn() },
     '../ui/shell/geometry': { minWindowTop: () => windowTop, screenWidth: () => screen.width, screenHeight: () => screen.height },
     '../util/render-freshness': { beginRenderPass() {}, endRenderPass: () => false },
-    './glance-state': build('g2/glance-state'),
+    './glance-state': build('g2/glance-state'), './wake-gestures': build('g2/wake-gestures'),
   }, { Date, setTimeout, clearTimeout });
   const provider = {
-    isEnabled: () => true, showOnTap: () => true, showOnLongPress: () => true, showOnHeadTilt: () => true,
+    isEnabled: () => true, showOnTap: () => true, showOnHeadTilt: () => true,
     tapTimeoutMs: () => 60_000, tiltTimeoutMs: () => null, depth: () => 0,
     createBoard: () => ({ start() {}, stop() {}, paint: () => new GrayImage(boardSize.width, boardSize.height, 200) }),
   };
   const host = new GlanceHost({
-    getDisplay: () => display, getProvider: () => provider, canShow: () => true, ensureSessionActive: async () => true,
+    getDisplay: () => display, getProvider: () => provider, showsOnWakeGesture: () => true,
+    canShow: () => true, ensureSessionActive: async () => true,
     onHiddenWhileAsleep() {}, onVisibilityChanged() {}, appendLog: (message) => assert.fail(message),
   });
   await host.handleEvent(host.eventForGesture('click'), 1);

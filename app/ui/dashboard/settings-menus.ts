@@ -89,7 +89,6 @@ import {
   useMicControlSetting,
   voiceProviderSetting,
   screenTimeoutSetting,
-  wakeToLastAppSetting,
   wakeWordActionSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
@@ -100,6 +99,13 @@ import {
 } from "../dashboard-settings";
 import { watchAppInstall } from "../../native/watch-app-install";
 import { wearBridge } from "../../native/wear-bridge";
+import { WAKE_GESTURES } from "../../g2/wake-gestures";
+import {
+  WAKE_GESTURES_SETTINGS_SECTION,
+  wakeGestureSettings,
+  wakeGesturesStartVoiceInput,
+  wakeListenUntilSetting,
+} from "../wake-gesture-settings";
 import { openSettingsSubMenu, SettingsPanelLayer, type SettingsSection } from "./settings-panel";
 import { watchAppInstallMenuItems } from "./watch-app-install-menu";
 import { uiFontPickerMenuItem } from "../font-picker";
@@ -120,6 +126,7 @@ export function createSettingsPanelLayer(): SettingsPanelLayer {
 function settingsSections(): SettingsSection[] {
   const customizationItems = customizationRows();
   const voiceItems = voiceRows();
+  const wakeGestureItems = wakeGestureRows();
   const sections: SettingsSection[] = [
     {
       label: "Display",
@@ -134,11 +141,20 @@ function settingsSections(): SettingsSection[] {
           },
         }),
         toggleSettingMenuItem(lockScreenEnabledSetting),
-        toggleSettingMenuItem(wakeToLastAppSetting),
         // A band (at one of five heights) / Tall / Full Screen; the
         // dashboard controller moves or reflows windows on change.
         enumSettingMenuItem(displayLayoutSetting),
       ],
+    },
+    {
+      // What a double-tap, a press and hold and a short-then-long do while
+      // the display is off. Also opened from the Glanceboard app's settings
+      // (deep link by label). Listen until only shows while one of them
+      // starts voice input; the panel re-reads the rows each paint.
+      label: WAKE_GESTURES_SETTINGS_SECTION,
+      get items() {
+        return wakeGestureItems();
+      },
     },
     {
       label: "Customization",
@@ -330,6 +346,18 @@ function voiceRows(): () => MenuItem[] {
   const plain = [...top, ...models];
   const withWhisperServer = [...top, ...whisperServer, ...models];
   return () => (voiceProviderSetting.get() === "whisper-server" ? withWhisperServer : plain);
+}
+
+/**
+ * The Wake gestures rows, as a function of the current settings: one per
+ * gesture, then Listen until while some gesture starts voice input. The
+ * same array while that holds, so the panel's menu sees a stable list
+ * between paints.
+ */
+function wakeGestureRows(): () => MenuItem[] {
+  const gestures = WAKE_GESTURES.map((gesture) => enumSettingMenuItem(wakeGestureSettings[gesture]));
+  const withListenUntil = [...gestures, enumSettingMenuItem(wakeListenUntilSetting)];
+  return () => (wakeGesturesStartVoiceInput() ? withListenUntil : gestures);
 }
 
 /**

@@ -7,6 +7,7 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
   let model = initialModel;
   let webSearch = false;
   let voiceProvider = 'onboard';
+  let wakeVoice = false;
   const dummySetting = {
     id: 'setting', label: 'Setting', get: () => '', set() {}, displayValue: () => '',
   };
@@ -78,6 +79,16 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     },
     '../shell/shell': { shell: { noteUserActivity() {} } },
     '../dashboard-settings': dashboardSettings,
+    '../wake-gesture-settings': {
+      WAKE_GESTURES_SETTINGS_SECTION: 'Wake gestures',
+      wakeGestureSettings: {
+        'double-tap': { ...dummySetting, id: 'wake-double-tap', label: 'Double-tap' },
+        hold: { ...dummySetting, id: 'wake-hold', label: 'Press and hold' },
+        'short-then-long': { ...dummySetting, id: 'wake-short-then-long', label: 'Short-then-long' },
+      },
+      wakeListenUntilSetting: { ...dummySetting, id: 'wake-listen-until', label: 'Listen until' },
+      wakeGesturesStartVoiceInput: () => wakeVoice,
+    },
     '../../native/wear-bridge': { wearBridge: {} },
     './settings-panel': {
       SettingsPanelLayer: class { constructor(sections) { this.sections = sections; } },
@@ -101,6 +112,7 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     labels: () => section.items.map(item => item.label),
     voice: panel.sections.find(item => item.label === 'Voice'),
     setVoiceProvider: value => { voiceProvider = value; },
+    setWakeVoice: value => { wakeVoice = value; },
     setUrl: value => { url = value; },
     setModel: value => { model = value; },
     searchSetting,
@@ -210,6 +222,26 @@ test('Whisper server rows appear only while Whisper server is the selected trans
     assert.equal(labels().filter(label => label.startsWith('On-device model')).length, ios ? 0 : 2);
     env.setVoiceProvider('soniox');
     assert.equal(env.voice.items, unselected);
+  }
+});
+
+test('Wake gestures has a row per gesture, and Listen until only while one starts voice input', () => {
+  for (const ios of [false, true]) {
+    const env = settingsEnv('', 'auto', 'g2', { ios });
+    const labels = env.sections.map(item => item.label);
+    assert.equal(labels.indexOf('Wake gestures'), labels.indexOf('Display') + 1);
+    const section = env.sections.find(item => item.label === 'Wake gestures');
+    const rows = () => Array.from(section.items, item => item.label);
+    assert.deepEqual(rows(), ['Double-tap', 'Press and hold', 'Short-then-long']);
+    const withoutVoice = section.items;
+    assert.equal(section.items, withoutVoice, 'the same list between paints while nothing changes');
+    env.setWakeVoice(true);
+    assert.deepEqual(rows(), ['Double-tap', 'Press and hold', 'Short-then-long', 'Listen until']);
+    env.setWakeVoice(false);
+    assert.equal(section.items, withoutVoice);
+    // The setting it took over from is gone from Display.
+    const display = env.sections.find(item => item.label === 'Display');
+    assert.ok(!display.items.some(item => /last app/i.test(item.label)));
   }
 });
 

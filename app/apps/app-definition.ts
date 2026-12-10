@@ -41,8 +41,9 @@ export type AppDefinition = {
   openSharedText?: (ctx: AppContext, title: string, text: string) => void;
   /**
    * Present on the app that supplies the Glanceboard: the sleep-time display
-   * the controller shows on a tap or hold while the shell is asleep (see
-   * app/g2/glance-host.ts). At most one app provides it.
+   * the controller shows on a tap, a head tilt or a wake gesture set to it
+   * while the shell is asleep (see app/g2/glance-host.ts). At most one app
+   * provides it.
    */
   glanceboard?: GlanceboardProvider;
 };
@@ -55,12 +56,10 @@ export type GlanceboardProvider = {
   isEnabled: () => boolean;
   /** Whether a single tap shows the board (for tapTimeoutMs). */
   showOnTap: () => boolean;
-  /** How long a tap keeps the board up (and a head-tilt, when its head-down is unlikely to come). */
+  /** How long a tap or a double-tap keeps the board up (and a head-tilt, when its head-down is unlikely to come). */
   tapTimeoutMs: () => number;
   /** How long a head-tilt showing may last without a head-down (null = no limit). */
   tiltTimeoutMs: () => number | null;
-  /** Whether a long-press holds the board up until released. */
-  showOnLongPress: () => boolean;
   /** Whether the head-tilt wake goes to the board rather than the regular UI. */
   showOnHeadTilt: () => boolean;
   /** Stereo depth (firmware units; positive is nearer) while the board covers the screen. */

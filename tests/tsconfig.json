@@ -52,6 +52,7 @@
     "../app/g2/glasses-artwork.ts",
     "../app/g2/glasses-display-state.ts",
     "../app/g2/glance-state.ts",
+    "../app/g2/wake-gestures.ts",
     "../app/native/imu-types.ts",
     "../app/ui/shell/notification-modal-queue.ts",
     "../app/ui/shell/notification-popup-delay.ts",

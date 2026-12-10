@@ -250,8 +250,12 @@ test('empty capture, rejection and closing never submit stale speech', async () 
   }
 });
 
-function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false } = {}) {
+// Settings > Wake gestures, as it reads on a fresh install (the Glanceboard is the controller's to show), plus Listen until.
+const DEFAULT_WAKE = { 'double-tap': 'switcher', hold: 'glanceboard', 'short-then-long': 'glanceboard', listenUntil: 'release' };
+
+function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false, wake = DEFAULT_WAKE } = {}) {
   const gestures = load('app/ui/gestures.ts', {});
+  const wakeGestureRules = require('../.test-build/app/g2/wake-gestures.js');
   class Image { constructor(width = 576, height = 260) { this.width = width; this.height = height; } }
   const images = { GrayImage: Image, G2_LENS_WIDTH: 640, G2_LENS_HEIGHT: 480 };
   const timings = { spanCurrent: (_, fn) => fn(), span: (_, __, fn) => fn(), spanAsync: (_, __, fn) => fn(),
@@ -280,10 +284,14 @@ function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false } = {})
     './voice-input': { VoiceInputLayer: class {
       constructor(options) { this.options = options; voiceDialogs.push(options); }
       startCapture() {}
+      pressReleased() { this.options.releases = (this.options.releases ?? 0) + 1; }
       onRemoved() { this.options.onClosed(); }
     } }, './keyboard-input': {}, './voice-activity': { voiceActivity: { setActive() {} } }, './assistant': {},
     '../../assistant/conversations': {}, '../../assistant/models': {}, '../../native/settings-store': {},
     '../notifications': {}, '../dashboard-settings': settings, './ambient-cards': {},
+    '../../g2/wake-gestures': require('../.test-build/app/g2/wake-gestures.js'),
+    '../wake-gesture-settings': { wakeGestures: () => wake, wakeGestureDestination: (gesture) => wake[gesture],
+      wakeListenUntil: (gesture) => wakeGestureRules.listenUntilFor(gesture, wake.listenUntil) },
     './chrome-layer': { ShellChromeLayer: class {} }, './modal-layer': {}, './tool-debug-layer': {},
     './brightness-picker-layer': {}, './notification-modal-queue': load('app/ui/shell/notification-modal-queue.ts', {}),
     './notification-popup-timeout': {},
@@ -380,6 +388,114 @@ test('ordinary apps retain long-press system menu and games retain the escape ti
   assert.notEqual(env.shell.escapeMenuTimer, null);
   await env.shell.receiveInput(env.event('long-press-release'));
   assert.equal(env.shell.escapeMenuTimer, null);
+});
+
+test('wake gestures from a dark screen go where Settings > Wake gestures sends them', async () => {
+  const env = shellEnv({ wake: { 'double-tap': 'switcher', hold: 'last-app', 'short-then-long': 'glanceboard' } });
+  env.shell.sleep();
+  // The Glanceboard is the controller's to show: the shell stays asleep. So does it for anything that is no wake gesture.
+  for (const type of ['short-then-long-press', 'click', 'scroll-down', 'long-press-release']) {
+    await env.shell.receiveInput(env.event(type));
+    assert.equal(env.shell.isScreenOn(), false, type);
+  }
+  // The last app: focus goes to its window, which sees neither the press that woke the screen nor its release.
+  await env.shell.receiveInput(env.event('long-press'));
+  assert.equal(env.shell.isWindowFocused('ai-chat'), true);
+  await env.shell.receiveInput(env.event('long-press-release'));
+  assert.deepEqual(env.input, []);
+  assert.deepEqual(env.menus, []);
+  // The next hold is an ordinary one, release included.
+  await env.shell.receiveInput(env.event('long-press'));
+  await env.shell.receiveInput(env.event('long-press-release'));
+  assert.deepEqual(env.input, ['long-press', 'long-press-release']);
+  // The app switcher: awake with focus out of the window.
+  env.shell.sleep();
+  await env.shell.receiveInput(env.event('double-click'));
+  assert.equal(env.shell.isScreenOn(), true);
+  assert.equal(env.shell.getFocus(), 'sidebar');
+});
+
+test('a display wake is the Double-tap gesture when a double tap caused it, and a wake of the regular UI otherwise', async () => {
+  const doubleTapWake = { kind: 'display-wake', eventType: 3, eventSource: 0 };
+  const headUpWake = { kind: 'display-wake', eventType: 12, eventSource: 1 };
+  const keyWake = { kind: 'display-wake', eventType: -1, eventSource: 0 };
+  // Double-tap opens the switcher, a hold the last app: the first of them says where a plain wake lands.
+  let env = shellEnv({ wake: { 'double-tap': 'voice', hold: 'last-app', 'short-then-long': 'switcher', listenUntil: 'silence' } });
+  env.shell.isAssistantAvailable = () => true;
+  assert.equal(env.rawInputEventToInputEvent(doubleTapWake).doubleTap, true);
+  for (const raw of [headUpWake, keyWake]) {
+    env.shell.sleep();
+    const event = env.rawInputEventToInputEvent(raw);
+    assert.equal(event.doubleTap, undefined);
+    await env.shell.receiveInput(event);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(env.shell.isWindowFocused('ai-chat'), true);
+    assert.equal(env.voiceDialogs.length, 0);
+  }
+  env.shell.sleep();
+  await env.shell.receiveInput(env.rawInputEventToInputEvent(doubleTapWake));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.shell.isScreenOn(), true);
+  assert.equal(env.voiceDialogs.length, 1);
+  assert.equal(env.voiceDialogs[0].handsFree, true);
+  // Wake-only: one that arrives with the screen on changes nothing.
+  env.shell.stack.clearToBase();
+  await env.shell.receiveInput(env.rawInputEventToInputEvent(doubleTapWake));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(env.voiceDialogs.length, 1);
+  // Set to a Glanceboard that did not show (it is off), the double tap still wakes: the glasses' display is already up.
+  env = shellEnv({ wake: { 'double-tap': 'glanceboard', hold: 'switcher', 'short-then-long': 'glanceboard' } });
+  env.shell.sleep();
+  await env.shell.receiveInput(env.event('double-click'));
+  assert.equal(env.shell.isScreenOn(), false, 'an ordinary double-click set to the Glanceboard is not the shell\'s');
+  assert.equal(env.shell.applyDisplayWake(env.rawInputEventToInputEvent(doubleTapWake)), true);
+  assert.equal(env.shell.getFocus(), 'sidebar');
+});
+
+test('a wake gesture set to voice input opens the dialog listening as Listen until says', async () => {
+  const held = { heldPress: true, releaseEndsCapture: true, handsFree: false, finishOnClick: true };
+  const silence = { heldPress: false, releaseEndsCapture: false, handsFree: true, finishOnClick: false };
+  const tap = { heldPress: false, releaseEndsCapture: false, handsFree: false, finishOnClick: true };
+  const cases = [
+    ['long-press', 'release', held], ['short-then-long-press', 'release', held],
+    ['long-press', 'silence', silence], ['long-press', 'tap', tap],
+    // A double-tap has no press to let go: it listens until the next choice.
+    ['double-click', 'release', silence], ['double-click', 'tap', tap],
+  ];
+  for (const [gesture, listenUntil, expected] of cases) {
+    const env = shellEnv({ wake: { 'double-tap': 'voice', hold: 'voice', 'short-then-long': 'voice', listenUntil } });
+    env.shell.isAssistantAvailable = () => true;
+    env.shell.sleep();
+    await env.shell.receiveInput(env.event(gesture));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(env.shell.isScreenOn(), true);
+    assert.equal(env.voiceDialogs.length, 1, `${gesture} ${listenUntil}`);
+    const options = env.voiceDialogs[0];
+    for (const [key, value] of Object.entries(expected)) assert.equal(options[key], value, `${gesture} ${listenUntil} ${key}`);
+    assert.equal(options.sendTargets[options.defaultTargetIndex].id, 'assistant');
+    // The dialog hears the release; the window, which never saw the press, does not.
+    await env.shell.receiveInput(env.event('long-press-release'));
+    assert.equal(options.releases, 1);
+    assert.deepEqual(env.input, []);
+    env.shell.stack.clearToBase();
+  }
+});
+
+test('a hold let go while its voice dialog is still opening listens until a tap instead', async () => {
+  const env = shellEnv({ wake: { 'double-tap': 'switcher', hold: 'voice', 'short-then-long': 'switcher', listenUntil: 'release' } });
+  let ready;
+  env.shell.isAssistantAvailable = () => true;
+  env.shell.config.prepareVoiceCapture = () => new Promise(resolve => { ready = resolve; });
+  env.shell.sleep();
+  await env.shell.receiveInput(env.event('long-press'));
+  await env.shell.receiveInput(env.event('long-press-release'));
+  assert.equal(env.voiceDialogs.length, 0);
+  ready(true);
+  await new Promise(resolve => setImmediate(resolve));
+  const [options] = env.voiceDialogs;
+  assert.equal(options.heldPress, false);
+  assert.equal(options.releaseEndsCapture, false);
+  assert.equal(options.finishOnClick, true);
 });
 
 function chatLayerEnv() {

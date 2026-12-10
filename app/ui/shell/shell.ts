@@ -21,7 +21,7 @@ import {
 import type { KeyEvent } from "../../g2/keyboard/keys";
 import { Layer, LayerActions, LayerContext, LayerStack, noopLayerActions } from "../layers";
 import { CONTEXT_MENU_DIM, MenuLayer, type MenuItem } from "../menu";
-import { VoiceInputLayer, type VoiceSendTarget } from "./voice-input";
+import { VoiceInputLayer, type VoiceInputLayerOptions, type VoiceSendTarget } from "./voice-input";
 import { KeyboardInputLayer, type KeyboardInputSession, type KeyboardInputVisibility } from "./keyboard-input";
 import { voiceActivity } from "./voice-activity";
 import { AssistantLayer } from "./assistant";
@@ -56,9 +56,16 @@ import {
   statusBarVisibilitySetting,
   timeFormatSetting,
   wakeWordActionSetting,
-  wakeToLastAppSetting,
   windowBorderSetting,
 } from "../dashboard-settings";
+import {
+  regularUiDestination,
+  wakeGestureForInput,
+  wakeGestureIsHeld,
+  type WakeDestination,
+  type WakeGesture,
+} from "../../g2/wake-gestures";
+import { wakeGestureDestination, wakeGestures, wakeListenUntil } from "../wake-gesture-settings";
 import { onAmbientCardsChanged } from "./ambient-cards";
 import {
   sameStatusItem,
@@ -223,6 +230,11 @@ export type ShellWindow = {
    * and screen-off, so a game can pause on any of them. Sent on change only.
    */
   setInputFocus?: (focused: boolean) => void;
+};
+
+/** How a voice dialog is opened: the VoiceInputLayer options the entry point decides, and where Send is aimed. */
+type VoiceDialogOptions = Pick<VoiceInputLayerOptions, "finishOnClick" | "handsFree" | "heldPress" | "releaseEndsCapture"> & {
+  defaultTarget: "assistant" | "app";
 };
 
 export type ShellConfig = {
@@ -496,6 +508,14 @@ class Shell {
   // notification icons and the battery indicators.
   private readonly trayIcons = new Map<string, { icon: GrayImage; widget?: TrayWidget }>();
   private activeVoiceLayer: VoiceInputLayer | null = null;
+  /**
+   * A press and hold (or short-then-long) woke the screen and is still down.
+   * Its release is the wake's, not the window's: it ends a voice dialog that
+   * listens until release, and is otherwise dropped.
+   */
+  private wakePressHeld = false;
+  /** That press was let go while its voice dialog was still opening (see openWakeVoiceDialog). */
+  private wakePressReleasedEarly = false;
   private activeKeyboardLayer: KeyboardInputLayer | null = null;
   // Messages sent from keyboard dialogs, newest first; in memory only.
   private readonly keyboardInputHistory: string[] = [];
@@ -862,6 +882,7 @@ class Shell {
     if (!this.screenOn) return;
     this.returnFromStatusItem();
     this.cancelEscapeMenuTimer();
+    this.wakePressHeld = false;
     this.screenOn = false;
     this.stack.clearToBase();
     for (const window of this.windows) {
@@ -1068,8 +1089,7 @@ class Shell {
     // "wake". Keep that directionality if delivery is delayed or duplicated.
     if (event.type === "display-wake") {
       this.lastInputAtMs = Date.now();
-      const wokeScreen = !this.screenOn && this.wake(this.userWakeFocus());
-      return { shell: wokeScreen, window: false };
+      return { shell: this.applyDisplayWake(event), window: false };
     }
 
     // The wakeword is handled before the screen-off short-circuit so its
@@ -1106,11 +1126,14 @@ class Shell {
     }
 
     if (!this.screenOn) {
-      if (event.type === "double-click") {
-        this.wake(this.userWakeFocus());
-        return { shell: true, window: false };
-      }
-      return { shell: false, window: false };
+      const gesture = wakeGestureForInput(event.type);
+      return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
+    }
+
+    // A new press: whatever happened to the one that woke the screen, the
+    // release that follows this one is not it.
+    if (event.type === "long-press" || event.type === "short-then-long-press") {
+      this.wakePressHeld = false;
     }
 
     // Long-press is the shell's own gesture: it opens the system menu
@@ -1179,7 +1202,13 @@ class Shell {
       return { shell: true, window: true };
     }
     if (event.type === "long-press-release") {
-      this.activeVoiceLayer?.endCapture();
+      this.activeVoiceLayer?.pressReleased();
+      if (this.wakePressHeld) {
+        // The press that woke the screen: the window never saw it go down.
+        this.wakePressHeld = false;
+        this.wakePressReleasedEarly = true;
+        return { shell: true, window: false };
+      }
       if (this.activeVoiceLayer || !this.stack.isAtBase() || this.focus !== "window") {
         return { shell: true, window: false };
       }
@@ -1211,9 +1240,75 @@ class Shell {
     return { shell: false, window: false };
   }
 
-  /** Where a user's double-tap wake lands: the last app, or the switcher (setting). */
+  /**
+   * Where a wake that is no gesture of the user's own lands (a head tilt, a
+   * key on a paired keyboard): where the first wake gesture set to the app
+   * switcher or the last app does (Settings > Wake gestures).
+   */
   userWakeFocus(): FocusKind {
-    return wakeToLastAppSetting.get() && this.foregroundWindow() ? "window" : "sidebar";
+    return this.wakeFocusFor(regularUiDestination(wakeGestures()));
+  }
+
+  /** Where a wake to `destination` puts focus: the last app only while there is one. */
+  private wakeFocusFor(destination: WakeDestination): FocusKind {
+    return destination === "last-app" && this.foregroundWindow() ? "window" : "sidebar";
+  }
+
+  /**
+   * A wake gesture arrived with the screen off: do what Settings > Wake
+   * gestures gives it. Returns whether the screen came on. The Glanceboard
+   * is not the shell's to show: the controller hands the gesture to the
+   * glance host before the shell sees it, so one that still gets here (the
+   * Glanceboard is turned off) does nothing.
+   */
+  private wakeByGesture(gesture: WakeGesture): boolean {
+    const destination = wakeGestureDestination(gesture);
+    if (destination === "glanceboard") return false;
+    this.wakePressHeld = wakeGestureIsHeld(gesture);
+    this.wakePressReleasedEarly = false;
+    if (destination === "voice") {
+      // As the wakeword does: the dialog opens over the switcher, aimed at
+      // the assistant.
+      this.wake("sidebar");
+      this.openWakeVoiceDialog(gesture);
+    } else {
+      this.wake(this.wakeFocusFor(destination));
+    }
+    return true;
+  }
+
+  /**
+   * The stock display lifecycle woke (see the display-wake input event):
+   * turn the screen on if it is off, and return whether it was. A physical
+   * double tap is the Double-tap wake gesture; anything else is a plain wake
+   * of the regular UI. So is a double tap set to a Glanceboard that did not
+   * show: the glasses' display is already awake and waiting for a page.
+   */
+  applyDisplayWake(event: InputEvent): boolean {
+    if (this.screenOn) return false;
+    if (event.type === "display-wake" && event.doubleTap && this.wakeByGesture("double-tap")) return true;
+    return this.wake(this.userWakeFocus());
+  }
+
+  /**
+   * Open the voice dialog for a wake gesture set to voice input, listening
+   * until what Settings > Wake gestures > Listen until says. Until release
+   * needs the press still down when the mic starts: if it was let go while
+   * the dialog was opening (a microphone-permission prompt, typically), the
+   * dialog listens until a tap instead.
+   */
+  private openWakeVoiceDialog(gesture: WakeGesture): void {
+    const listenUntil = wakeListenUntil(gesture);
+    this.openVoiceDialog(() => {
+      const untilRelease = listenUntil === "release" && !this.wakePressReleasedEarly;
+      return {
+        defaultTarget: "assistant",
+        handsFree: listenUntil === "silence",
+        finishOnClick: listenUntil !== "silence",
+        heldPress: untilRelease,
+        releaseEndsCapture: untilRelease,
+      };
+    });
   }
 
   foregroundWindow(): ShellWindow | undefined {
@@ -1519,11 +1614,12 @@ class Shell {
   // preview-mode permission prompt); a second tap must not queue another open.
   private voiceDialogPending = false;
 
-  private openVoiceDialog(options: {
-    finishOnClick?: boolean;
-    handsFree?: boolean;
-    defaultTarget: "assistant" | "app";
-  }): void {
+  /**
+   * Open the voice dialog once the capture is ready for it. `options` may be
+   * a function, read at that point: what applies can change while a
+   * microphone-permission prompt is up.
+   */
+  private openVoiceDialog(options: VoiceDialogOptions | (() => VoiceDialogOptions)): void {
     if (this.config.voiceInputEnabled === false || this.voiceDialogPending) return;
     this.voiceDialogPending = true;
     void (async () => {
@@ -1538,16 +1634,12 @@ class Shell {
       // Re-checked after the await: another path may have opened a dialog
       // (or torn down the base state) while a permission prompt was up.
       if (!ready || this.activeVoiceLayer || this.activeKeyboardLayer) return;
-      this.openVoiceDialogNow(options);
+      this.openVoiceDialogNow(typeof options === "function" ? options() : options);
       this.config.requestShellRender();
     })();
   }
 
-  private openVoiceDialogNow(options: {
-    finishOnClick?: boolean;
-    handsFree?: boolean;
-    defaultTarget: "assistant" | "app";
-  }): void {
+  private openVoiceDialogNow(options: VoiceDialogOptions): void {
     const targets = this.buildVoiceSendTargets();
     let defaultIndex = targets.findIndex((target) => target.id === options.defaultTarget);
     if (defaultIndex < 0) defaultIndex = 0;
@@ -1576,6 +1668,8 @@ class Shell {
       defaultTargetIndex: defaultIndex,
       finishOnClick: options.finishOnClick ?? false,
       handsFree: options.handsFree ?? false,
+      heldPress: options.heldPress ?? false,
+      releaseEndsCapture: options.releaseEndsCapture,
       autoSend,
     });
     this.activeVoiceLayer = layer;
@@ -2166,7 +2260,7 @@ function rawInputEventToPayload(event: RawInputEvent): InputEventPayload {
   } else if (event.kind === "display-wake") {
     // Outside an EvenHub page the firmware consumes the physical double tap
     // itself and reports only that the stock display lifecycle woke.
-    return { type: "display-wake" };
+    return event.eventType === OsEventTypeList.DOUBLE_CLICK_EVENT ? { type: "display-wake", doubleTap: true } : { type: "display-wake" };
   } else if (event.kind === "text-click") {
     if (event.eventType === OsEventTypeList.SCROLL_BOTTOM_EVENT) {
       return scrollEvent("scroll-down", event.eventSource);

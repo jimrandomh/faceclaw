@@ -16,6 +16,7 @@ import { minWindowTop, screenHeight, screenWidth, type ScreenRect } from "../ui/
 import { beginRenderPass, endRenderPass } from "../util/render-freshness";
 import { type GlanceBoardInstance, type GlanceboardProvider } from "../apps/app-definition";
 import { GLANCE_HIDDEN, glanceEventForGesture, reduceGlance, type GlanceEvent, type GlanceState } from "./glance-state";
+import { wakeGestureForInput, type WakeGesture } from "./wake-gestures";
 
 export const GLANCE_SURFACE_ID = "glance";
 /** Above the shell (1) and every window (0); below the lock screen (1000). */
@@ -28,6 +29,8 @@ export type GlanceDisplay = Pick<DisplayTarget,
 export type GlanceHostOptions = {
   getDisplay: () => GlanceDisplay | null;
   getProvider: () => GlanceboardProvider | null;
+  /** Whether the wake gesture is set to show the board (Settings > Wake gestures). */
+  showsOnWakeGesture: (gesture: WakeGesture) => boolean;
   /** Whether a board may show right now (connected or preview, not locked). */
   canShow: () => boolean;
   /**
@@ -84,17 +87,20 @@ export class GlanceHost {
    * The glance event a sleep-time gesture means under the board's settings,
    * or null when the shell should see the input as usual: nothing while the
    * board is disabled, no press from a tap when "Show on tap" is disabled,
-   * no hold when "Show on long press" is off, no tilt from a head-tilt when
-   * "Show on head tilt" is off (it then wakes the regular UI). A release
-   * always passes so a hold in progress can end.
+   * no tilt from a head-tilt when "Show on head tilt" is off (it then wakes
+   * the regular UI), and from a wake gesture (double-tap, hold,
+   * short-then-long) only what its setting gives the board: showing it when
+   * set to it, dismissing it on the way elsewhere when not. A release always
+   * passes so a hold in progress can end.
    */
   eventForGesture(gesture: "head-tilt" | (string & {})): GlanceEvent | null {
     const provider = this.options.getProvider();
     if (!provider?.isEnabled()) return null;
     if (gesture === "click" && !provider.showOnTap()) return null;
-    if ((gesture === "long-press" || gesture === "short-then-long-press") && !provider.showOnLongPress()) return null;
     if (gesture === "head-tilt" && !provider.showOnHeadTilt()) return null;
-    const event = glanceEventForGesture(gesture, this.isVisible());
+    const wakeGesture = wakeGestureForInput(gesture);
+    const showsBoard = wakeGesture !== null && this.options.showsOnWakeGesture(wakeGesture);
+    const event = glanceEventForGesture(gesture, this.isVisible(), showsBoard);
     return event?.type === "tilt" ? { type: "tilt", maxMs: provider.tiltTimeoutMs() } : event;
   }
 
@@ -120,7 +126,7 @@ export class GlanceHost {
   }
 
   /**
-   * Hide because the regular UI is waking (double-tap, a notification, ...):
+   * Hide because the regular UI is waking (a wake gesture, a notification, ...):
    * the shell's own wake path handles the compositor from here, so no re-blank.
    */
   dismiss(): void {

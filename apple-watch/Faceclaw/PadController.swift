@@ -83,14 +83,15 @@ final class PadController {
     }
 
     /**
-     A dark display still takes a double-click (wake), and a tap or a hold (the
-     phone's Glanceboard). Scrolls, swipes and the menu gesture mean nothing there,
-     so they're dropped here without a buzz.
+     A dark display still takes a tap (the phone's Glanceboard) and the wake
+     gestures: a double-click, a hold (with its release) and a short-then-long press
+     each do what the phone's Settings > Wake gestures gives them. Scrolls and
+     swipes mean nothing there, so they're dropped here without a buzz.
      */
     private func gestureAllowed(_ gesture: RingGesture) -> Bool {
         guard glassesScreenIsOff else { return true }
         switch gesture {
-        case .doubleClick, .click, .longPressStart, .longPressRelease: return true
+        case .doubleClick, .click, .longPressStart, .longPressRelease, .shortThenLongPress: return true
         default: return false
         }
     }
@@ -106,7 +107,8 @@ final class PadController {
             haptics.doubleClick()
             link.sendGesture(.doubleClick)
         case .shortThenLongPress:
-            guard !glassesScreenIsOff else { return }
+            // Its release is sent as a hold's is (longPressEnd below).
+            longPressSent = true
             haptics.heavy()
             link.sendGesture(.shortThenLongPress)
         case .longPressStart:

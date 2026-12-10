@@ -62,8 +62,11 @@ export type InputEventPayload =
   /**
    * The stock display lifecycle woke while no EvenHub page was running. This
    * is wake-only, unlike a normal double-click (which turns an on screen off).
+   * `doubleTap` is set when a physical double tap woke it, which the Double-tap
+   * wake gesture's setting then applies to; otherwise (a head tilt, a key on
+   * a paired keyboard) it is a plain wake of the regular UI.
    */
-  | { type: "display-wake" }
+  | { type: "display-wake"; doubleTap?: boolean }
   /**
    * The on-glasses "Hey Even" wakeword fired. Delivered on sid 0x07 by the
    * stock firmware regardless of CFW; the CFW additionally suppresses the stock

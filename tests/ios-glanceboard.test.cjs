@@ -29,7 +29,7 @@ let glassesType = 'g2';
 function fixture() {
   const relay = { available: true, starts: 0, client: null, message: undefined };
   const observers = new Map(), phoneState = { protectedDataAvailable: true };
-  let settingsChanged, remoteHost, controller, bridge = null;
+  let settingsChanged, remoteHost, wearOptions, controller, bridge = null;
   let now = 1000, nextTask = 0, screenOn = true, shellOptions;
   const agentBridge = [];
   const battery = {};
@@ -39,7 +39,9 @@ function fixture() {
     linkLost(release) { this.calls.push(release ? 'lost+release' : 'lost'); }, retryNow() { this.calls.push('retry'); }, handleUnhandledKey() {} };
   const boardStats = { starts: 0, stops: 0, paints: 0 };
   const registered = [], inProcessApps = [];
-  const settings = { lock: true, enabled: true, tap: true, hold: true, tilt: true, duration: 3000, depth: 0 };
+  const settings = { lock: true, enabled: true, tap: true, tilt: true, duration: 3000, depth: 0 };
+  // Settings > Wake gestures, as before it had settings: a double-tap wakes, either hold shows the Glanceboard.
+  const wake = { 'double-tap': 'switcher', hold: 'glanceboard', 'short-then-long': 'glanceboard' };
   const clock = { Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, ms) => { tasks.set(++nextTask, { fn, at: now + ms }); return nextTask; },
     clearTimeout: id => tasks.delete(id), setInterval: () => ++nextTask, clearInterval() {} };
@@ -49,6 +51,7 @@ function fixture() {
     '../ui/shell/geometry': { minWindowTop: () => 48, screenWidth: () => 640, screenHeight: () => 480 },
     '../util/render-freshness': { beginRenderPass() {}, endRenderPass: () => false },
     './glance-state': require('../.test-build/app/g2/glance-state.js'),
+    './wake-gestures': require('../.test-build/app/g2/wake-gestures.js'),
   }, clock);
   const launcherPixels = new Uint8Array(640 * 480).fill(LAUNCHER_GRAY), fullRect = { x: 0, y: 0, width: 640, height: 480 };
   const window = { windowId: 'launcher', surfaceId: 'launcher', appId: 'launcher', title: 'Apps',
@@ -134,8 +137,7 @@ function fixture() {
     changed() { if (this.phase === 'connected') sent.push(this.getCompositePreview()); }
   }
   const provider = {
-    isEnabled: () => settings.enabled, showOnTap: () => settings.tap,
-    showOnLongPress: () => settings.hold, showOnHeadTilt: () => settings.tilt,
+    isEnabled: () => settings.enabled, showOnTap: () => settings.tap, showOnHeadTilt: () => settings.tilt,
     tapTimeoutMs: () => settings.duration, depth: () => settings.depth,
     createBoard: () => ({ start: () => boardStats.starts++, stop: () => boardStats.stops++,
       paint: () => { boardStats.paints++; return new images.GrayImage(100, 80, 200); } }),
@@ -168,13 +170,14 @@ function fixture() {
     '../native/nightscout-bridge': { nightscoutBridge: { async start() {}, async stop() {} } },
     '../native/weather': { weatherBridge: { setSessionActive() {} } },
     './glance-host': { GlanceHost }, './events': events,
+    '../ui/wake-gesture-settings': { wakeGestureDestination: gesture => wake[gesture] },
     // Whole-panel mirror: the pixel assertions below index the full 640x480 preview.
     './phone-preview-crop': { phonePreviewCrop: () => null, mirrorToPanelFraction: (_crop, nx, ny) => ({ nx, ny }) },
     './lock-screen': { LOCK_SCREEN_SURFACE_ID: 'lock-screen', createLockScreenImage: () => new images.GrayImage(640, 480, 123) },
     './glasses-presence': load('app/g2/glasses-presence.ts', {}),
     './glasses-display-state': require('../.test-build/app/g2/glasses-display-state.js'),
     './device-addresses': { loadDeviceAddresses: () => ({ right: 'AA', left: 'BB', ring: '' }) }, './ios-peripheral-identity': { deviceAddressError: () => null },
-    './wear-remote': { WearRemote: class { schedulePublish() {} } },
+    './wear-remote': { WearRemote: class { constructor(options) { wearOptions = options; } schedulePublish() {} } },
     './firmware-compat': load('app/g2/firmware-compat.ts', {}), './reconnect-policy': load('app/g2/reconnect-policy.ts', {}),
     './ring-connection': { directRingRole: () => 'phone', noteRingSessionMode() {}, handRingBackToGlassesIfNeeded: () => false },
     './keyboard/service': { keyboardService: keyboard },
@@ -200,6 +203,7 @@ function fixture() {
     '../apps/files/text-viewer': {},
     '../ui/shell/shell': { shell, rawInputEventToInputEvent: event => ({
       ringInput: event.ringInput, timestampMs: now,
+      ...(event.kind === 'display-wake' && event.eventType === 3 ? { doubleTap: true } : {}),
       type: event.kind === 'display-wake' ? 'display-wake'
         : ({ 0: 'click', 1: 'scroll-up', 2: 'scroll-down', 3: 'double-click', 9: 'long-press',
           10: 'long-press-release', 11: 'short-then-long-press' })[event.eventType] ?? 'unknown', source: 'ring',
@@ -228,7 +232,8 @@ function fixture() {
   }
   async function render() { await drain(); await advance(33); await drain(); assert.deepEqual(errors, []); }
   async function hardware(type, source = 2, ringTick) {
-    const input = { kind: type === 12 ? 'display-wake' : 'sys-event', containerName: '', eventType: type, eventSource: source,
+    const input = { kind: type === 12 || type === DISPLAY_WAKE_DOUBLE_TAP ? 'display-wake' : 'sys-event', containerName: '',
+      eventType: type === DISPLAY_WAKE_DOUBLE_TAP ? 3 : type, eventSource: source,
       systemExitReasonCode: 0, frameId: 0 };
     if (ringTick !== undefined) input.ringInput = { type: type === 3 ? 2 : 1, tick: ringTick, aux: 0, speed: 0 };
     bridge.emitRing(input);
@@ -236,7 +241,8 @@ function fixture() {
   }
   async function phone(type, origin = 'ring') { controller.gesture(type, origin); await render(); }
   async function connect() { await controller.connect(); await render(); }
-  return { relay, controller, shell, battery, remoteHost, keyboard, keyboardChanged: session => shellOptions.onKeyboardInputChanged(session), settings, phoneState, observers,
+  return { relay, controller, shell, battery, remoteHost, keyboard, keyboardChanged: session => shellOptions.onKeyboardInputChanged(session), settings, wake, phoneState, observers,
+    watch: async kind => { await wearOptions.injectInput(kind); await render(); },
     get shellOptions() { return shellOptions; }, registered, inProcessApps, agentBridge,
     get bridge() { return bridge; }, connect, wear: wearing => bridge.emitWear(wearing), settingsChanged: () => settingsChanged(), sent, previews, received, boardStats, hardware, phone, advance, render };
 }
@@ -272,6 +278,8 @@ test('a link that comes back asks for the notification relay again; a G1 without
   assert.match(f.relay.message, /firmware 0\.5\.65/);
 });
 const assertBlank = pixels => assert.ok(pixels.every(p => p === 0));
+/** For fixture().hardware: a display-wake carrying the double-click event type (a physical double tap on a dark display). */
+const DISPLAY_WAKE_DOUBLE_TAP = 'display-wake-double-tap';
 const assertBoard = pixels => {
   assert.equal(pixels[48 * 640 + 270], 200);
   assert.equal(pixels[0], 0, 'opaque Glanceboard hides the retained app and shell');
@@ -287,6 +295,46 @@ test('phone preview gestures use Glanceboard; losing runtime cleans up holds and
   f.controller.pause(); await f.render(); assert.equal(f.controller.glance.isVisible(), false);
   f.controller.resume(); await f.render(); assertBlank(f.previews.at(-1).pixels);
   assert.equal(f.boardStats.starts, f.boardStats.stops);
+});
+
+test('wake gestures show the Glanceboard only when set to it, and dismiss it on their way elsewhere', async () => {
+  const f = fixture(); f.shell.sleep();
+  // A hold set to something else is the shell's: no board, and its release is not a board event either.
+  f.wake.hold = 'voice'; f.received.length = 0;
+  await f.phone('long-press', 'ring');
+  assert.equal(f.controller.glance.isVisible(), false);
+  assert.deepEqual(f.received.map(input => input.type), ['long-press']);
+  // With the board up (from a tap), that hold dismisses it and still reaches the shell.
+  await f.phone('tap', 'mirror'); assert.equal(f.controller.glance.isVisible(), true);
+  f.received.length = 0;
+  await f.phone('long-press', 'ring');
+  assert.equal(f.controller.glance.isVisible(), false);
+  assert.deepEqual(f.received.map(input => input.type), ['long-press']);
+  // A double-tap set to the board shows it for the tap duration, and the next one puts it away, the shell asleep throughout.
+  f.wake['double-tap'] = 'glanceboard'; f.received.length = 0;
+  await f.phone('double-tap', 'ring'); assertBoard(f.previews.at(-1).pixels);
+  await f.phone('double-tap', 'ring'); assertBlank(f.previews.at(-1).pixels);
+  await f.phone('double-tap', 'ring'); assertBoard(f.previews.at(-1).pixels);
+  await f.advance(f.settings.duration); await f.render(); assertBlank(f.previews.at(-1).pixels);
+  assert.deepEqual(f.received, []);
+  assert.equal(f.shell.isScreenOn(), false);
+  // The watch's short-then-long is no longer dropped while the display is off.
+  await f.watch('short-then-long-press');
+  assert.equal(f.controller.glance.isVisible(), true);
+});
+
+test('a double tap that the glasses report as a display wake is the Double-tap wake gesture', async () => {
+  const f = fixture(); await f.connect();
+  f.shell.sleep(); await f.render();
+  f.wake['double-tap'] = 'glanceboard';
+  await f.hardware(DISPLAY_WAKE_DOUBLE_TAP, 0);
+  assert.equal(f.controller.glance.isVisible(), true);
+  assert.equal(f.shell.isScreenOn(), false);
+  // Set to the regular UI, it reaches the shell, which wakes.
+  f.wake['double-tap'] = 'last-app';
+  await f.hardware(DISPLAY_WAKE_DOUBLE_TAP, 0);
+  assert.equal(f.controller.glance.isVisible(), false);
+  assert.equal(f.shell.isScreenOn(), true);
 });
 
 test('the watch pad names what the next gesture lands on, and reads "Display off" while the display sleeps', async () => {

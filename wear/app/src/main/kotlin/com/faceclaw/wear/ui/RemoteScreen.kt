@@ -142,16 +142,18 @@ fun RemoteScreen(
 
     fun glassesScreenIsOff(): Boolean = currentState?.connected == true && currentState?.screenOn == false
 
-    // A dark display still takes a double-click (wake), and a tap or a hold
-    // (the phone's Glanceboard: a tap shows it for a few seconds, a hold
-    // until released). Scrolls, swipes and the menu gesture mean nothing
-    // there, so they are dropped here without a buzz.
+    // A dark display still takes a tap (the phone's Glanceboard, for a few
+    // seconds) and the wake gestures: a double-click, a hold (with its
+    // release) and a short-then-long press each do what the phone's Settings >
+    // Wake gestures gives them. Scrolls and swipes mean nothing there, so
+    // they are dropped here without a buzz.
     fun gestureAllowed(gesture: Gesture): Boolean =
         !glassesScreenIsOff() ||
             gesture == Gesture.DOUBLE_CLICK ||
             gesture == Gesture.CLICK ||
             gesture == Gesture.LONG_PRESS_START ||
-            gesture == Gesture.LONG_PRESS_RELEASE
+            gesture == Gesture.LONG_PRESS_RELEASE ||
+            gesture == Gesture.SHORT_THEN_LONG_PRESS
 
     fun scroll(gesture: Gesture, steps: Int) {
         if (!gestureAllowed(gesture)) return
@@ -181,8 +183,11 @@ fun RemoteScreen(
             onPress = { link.sendPress() },
             onTap = { _ -> click() },
             onDoubleTap = { _ -> doubleClick() },
+            // Its release is sent as a hold's is (onLongPressEnd below).
             onShortThenLongPress = {
-                if (!glassesScreenIsOff()) { haptics.heavy(); link.sendGesture(Gesture.SHORT_THEN_LONG_PRESS) }
+                longPressSent = true
+                haptics.heavy()
+                link.sendGesture(Gesture.SHORT_THEN_LONG_PRESS)
             },
             // Two fingers = back as well: easier than timing a double-tap.
             onTwoFingerTap = { doubleClick() },

@@ -8,6 +8,8 @@ import { type Menu } from "../menu-core";
 import { createInputDialogMenu, paintInputDialog, type InputDialogRow } from "./input-dialog";
 // After native recognition finishes, a cloud final can still trail in.
 const FOLLOWUP_FINALIZE_TIMEOUT_MS = 1200;
+/** The capture hint while the press that opened the dialog is still held. */
+const HELD_PRESS_HINT = "Release when done";
 
 /**
  * The dialog's lifecycle. "capturing" is the first utterance (push-to-talk or
@@ -45,6 +47,17 @@ export type VoiceInputLayerOptions = {
   finishOnClick?: boolean;
   /** Wakeword flow: mic starts immediately and ends on detected silence. */
   handsFree?: boolean;
+  /**
+   * Opened by a press that is still held (a wake gesture listening until
+   * release): letting go ends the utterance. A click does too, in case the
+   * release never arrives.
+   */
+  heldPress?: boolean;
+  /**
+   * Whether a long-press release ends the utterance (default true). False
+   * for a dialog a held press opened without listening until its release.
+   */
+  releaseEndsCapture?: boolean;
   /** Skip the menu: on capture end, send straight to the default target. */
   autoSend?: boolean;
 };
@@ -64,6 +77,10 @@ export type VoiceInputLayerOptions = {
  * When opened by the "Hey Even" wakeword (handsFree), there is likewise no
  * button involved: the mic starts immediately and stops when the speaker does,
  * via endpoint detection on the decoded PCM. A click still ends it early.
+ *
+ * A wake gesture set to voice input (Settings > Wake gestures) opens it in
+ * whichever of those ways its Listen until setting names: a press still held
+ * (heldPress), endpoint detection, or a click.
  */
 export class VoiceInputLayer implements Layer {
   private phase: VoicePhase = "capturing";
@@ -104,6 +121,8 @@ export class VoiceInputLayer implements Layer {
   private readonly defaultTargetIndex: number;
   private readonly finishOnClick: boolean;
   private readonly handsFree: boolean;
+  private readonly heldPress: boolean;
+  private readonly releaseEndsCapture: boolean;
   private readonly autoSend: boolean;
 
   constructor(options: VoiceInputLayerOptions) {
@@ -113,6 +132,8 @@ export class VoiceInputLayer implements Layer {
     this.sendTargets = options.sendTargets;
     this.finishOnClick = options.finishOnClick ?? false;
     this.handsFree = options.handsFree ?? false;
+    this.heldPress = options.heldPress ?? false;
+    this.releaseEndsCapture = options.releaseEndsCapture ?? true;
     this.autoSend = options.autoSend ?? false;
     const defaultIndex = options.defaultTargetIndex ?? 0;
     this.defaultTargetIndex = Math.min(Math.max(0, defaultIndex), Math.max(0, this.sendTargets.length - 1));
@@ -148,10 +169,16 @@ export class VoiceInputLayer implements Layer {
    * Whether a single click ends the utterance. True when there is no held
    * button to release: opened from the overlay menu (finishOnClick), or
    * hands-free from the wakeword — where it also lets the user cut the
-   * silence-detection wait short.
+   * silence-detection wait short. And under a held press, whose release may
+   * get lost on the way.
    */
   private get clickEndsCapture(): boolean {
-    return this.finishOnClick || this.handsFree;
+    return this.finishOnClick || this.handsFree || this.heldPress;
+  }
+
+  /** A long-press was released: it ends the utterance unless this dialog is not listening for it. */
+  pressReleased(): void {
+    if (this.releaseEndsCapture) this.endCapture();
   }
 
   /** Button released (or click when clickEndsCapture): stop the mic. */
@@ -455,6 +482,7 @@ export class VoiceInputLayer implements Layer {
   private hintText(): string {
     switch (this.phase) {
       case "capturing":
+        if (this.heldPress) return HELD_PRESS_HINT;
         return this.clickEndsCapture
           ? gestureHints([[GESTURE_CLICK, "done"], [GESTURE_DOUBLE_CLICK, "close"]])
           : `${GESTURE_DOUBLE_CLICK} close`;
