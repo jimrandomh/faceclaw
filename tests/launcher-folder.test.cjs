@@ -112,6 +112,8 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
   };
   const load = loader({ Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array }, mocks);
   const { GrayImage } = load('app/graphics/image.ts');
+  mocks['../../ui/hidden-apps'] = load('app/ui/hidden-apps.ts');
+  mocks['./hidden-apps-menu'] = { hiddenAppsMenu: (apps) => ({ hiddenAppsMenuFor: apps.length }) };
   const { LayerStack } = load('app/ui/layers.ts');
   const icons = new Map();
   mocks['../../graphics/icons'] = { renderIcon: (name) => {
@@ -166,7 +168,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     await input(ring('scroll-up'), at);
     await input(ring('click'), at);
   };
-  return { state, stack, paint, shown, plane, input, openFolder, clock, DrawOp, folderStore, listeners };
+  return { state, stack, paint, shown, plane, input, openFolder, clock, DrawOp, folderStore, listeners, hidden: mocks['../../ui/hidden-apps'] };
 }
 
 /** The bounds of the folder panel in a frame: where its one-pixel border (gray 72) is. */
@@ -282,9 +284,9 @@ test('a folder emptied from elsewhere closes; the context menu follows the folde
   l.paint(1000);
   await l.openFolder(2000);
   l.paint(3000);
-  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), [], 'a row of the folder is not one app');
+  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Hidden apps'], 'a row of the folder is not one app');
   await l.input(ring('click'), 3000);
-  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder']);
+  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder', 'Hide', 'Hidden apps']);
   l.folderStore.setAppFolder('app03', null);
   assert.equal(l.stack.isAtBase(), false, 'two apps left');
   l.folderStore.setAppFolder('app04', null);
@@ -317,8 +319,26 @@ test('the watch lands on a single app in a folder, and left from its first colum
   await l.input(watch('click'), 2000); // the first cell: the folder
   assert.equal(l.stack.isAtBase(), false);
   l.paint(2000);
-  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder'], 'one app is selected at once');
+  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder', 'Hide', 'Hidden apps'], 'one app is selected at once');
   await l.input(watch('swipe-left'), 3000);
   assert.equal(l.stack.isAtBase(), true);
   assert.equal(l.state.yielded, 0);
+});
+
+test('Hide takes the selected app out of its folder and the grid, and Hidden apps lists every app', async () => {
+  const l = launcher();
+  l.paint(1000);
+  await l.openFolder(2000);
+  l.paint(3000);
+  await l.input(ring('click'), 3000);
+  const items = Array.from(l.state.menuItems());
+  const popped = [];
+  const ctx = { stack: { pop: () => popped.push('pop'), push: (layer) => popped.push(layer) } };
+  items.find((item) => item.label === 'Hide').onSelect(ctx);
+  assert.equal(l.hidden.getHiddenApps().size, 1, 'the one selected app');
+  assert.equal(l.state.renders > 0, true);
+
+  l.state.menuItems().find((item) => item.label === 'Hidden apps').onSelect(ctx);
+  const page = popped.at(-1);
+  assert.equal(page.hiddenAppsMenuFor, 12, 'every app, hidden or not, so one can be unhidden');
 });

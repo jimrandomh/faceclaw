@@ -304,7 +304,7 @@ function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false, wake =
     '../../graphics/shell-scene': { encodeShellScene: () => new Uint8Array([0, 0]) },
     '../../native/frame-timings': { runWithFrame: (frameId, fn) => fn(), spanCurrent: (name, fn) => fn() },
     '../../graphics/image': images, '../../graphics/plane': {}, '../../graphics/ui-fonts': {}, '../../g2/events': load('app/g2/events.ts', {}),
-    '../gestures': gestures, '../layers': layers, '../menu': { MenuLayer: Menu },
+    '../gestures': gestures, '../layers': layers, '../menu': { MenuLayer: Menu }, '../hidden-apps': { isAppHidden: () => false },
     '../input-monitor': load('app/ui/input-monitor.ts', {}),
     './voice-input': { VoiceInputLayer: class {
       constructor(options) { this.options = options; voiceDialogs.push(options); }
