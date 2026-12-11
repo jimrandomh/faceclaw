@@ -6,6 +6,8 @@ import {
   type MediaBrowserApp,
   type MediaBrowserBridge,
 } from "./media-types";
+import { navidromeLibrary } from "./navidrome";
+import { NAVIDROME_PACKAGE } from "./navidrome-model";
 import { spotifyService } from "./spotify.ios";
 import type { SpotifyLibrary } from "./spotify-library";
 import { SPOTIFY_IOS_BUNDLE_ID } from "./spotify-player";
@@ -77,15 +79,21 @@ export class IosMediaBrowserBridge implements MediaBrowserBridge {
   constructor(
     private readonly appleMusic: AppleMusicBrowserBridge,
     private readonly spotify: () => SpotifyLibrary | null,
+    private readonly navidrome: MediaBrowserBridge | null = null,
   ) {}
 
   listBrowsableApps(): MediaBrowserApp[] {
-    return [...this.appleMusic.listBrowsableApps(), ...(this.spotify()?.listBrowsableApps() ?? [])];
+    return [
+      ...this.appleMusic.listBrowsableApps(),
+      ...(this.spotify()?.listBrowsableApps() ?? []),
+      ...(this.navidrome?.listBrowsableApps() ?? []),
+    ];
   }
 
   connect(app: MediaBrowserApp): Promise<string> {
     this.disconnect();
-    const library = app.packageName === SPOTIFY_IOS_BUNDLE_ID ? this.spotify() : this.appleMusic;
+    const library = app.packageName === NAVIDROME_PACKAGE ? this.navidrome
+      : app.packageName === SPOTIFY_IOS_BUNDLE_ID ? this.spotify() : this.appleMusic;
     if (!library) return Promise.reject(new Error(`${app.appName} can't be browsed`));
     this.current = library;
     return library.connect(app);
@@ -108,4 +116,5 @@ export class IosMediaBrowserBridge implements MediaBrowserBridge {
 export const mediaBrowserBridge: MediaBrowserBridge = new IosMediaBrowserBridge(
   new AppleMusicBrowserBridge(),
   () => spotifyService()?.library ?? null,
+  navidromeLibrary,
 );
