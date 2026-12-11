@@ -58,6 +58,7 @@ function controller(music = fakeMusic()) {
     './media-types': types,
     // Signed out of Spotify: the composite bridge follows Apple Music alone.
     './spotify.ios': { spotifyService: () => null },
+    './navidrome': { navidromeLibrary: { listBrowsableApps: () => [] } }, './navidrome-model': { NAVIDROME_PACKAGE: 'navidrome' },
   }, {
     FaceclawAppleMusic: { shared: () => music },
     FaceclawKitIosProtocol: { new: () => ({ grayPacketBgraGammaDither: (packet, gamma, dither) => {
@@ -160,6 +161,7 @@ function browser(music = fakeMusic()) {
   const api = load('app/native/media-browser.ios.ts', {
     './media-types': types,
     './spotify.ios': { spotifyService: () => null },
+    './navidrome': { navidromeLibrary: { listBrowsableApps: () => [] } }, './navidrome-model': { NAVIDROME_PACKAGE: 'navidrome' },
     './spotify-player': { SPOTIFY_IOS_BUNDLE_ID: 'com.spotify.client' },
   }, {
     FaceclawAppleMusic: { shared: () => music },

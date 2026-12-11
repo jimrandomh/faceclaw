@@ -2,6 +2,8 @@ import { Utils } from "@nativescript/core";
 import { ignoredMediaPackages, isMediaAppEnabled, MEDIA_APPS_KEY, rememberMediaApps } from "./media-apps";
 import { onSettingsStoreChanged } from "./settings-store";
 import { parseMediaBrowseItems, type MediaBrowseItem, type MediaBrowserApp, type MediaBrowserBridge } from "./media-types";
+import { navidromeLibrary } from "./navidrome";
+import { NAVIDROME_PACKAGE } from "./navidrome-model";
 import { spotifyService } from "./spotify";
 import type { SpotifyLibrary } from "./spotify-library";
 import { SPOTIFY_ANDROID_PACKAGE } from "./spotify-player";
@@ -175,19 +177,25 @@ export class AndroidMediaBrowserBridge implements MediaBrowserBridge {
     private readonly services: MediaBrowserBridge,
     private readonly spotify: () => SpotifyLibrary | null,
     private readonly isEnabled: (packageName: string) => boolean = isMediaAppEnabled,
+    private readonly navidrome: MediaBrowserBridge | null = null,
   ) {}
 
   listBrowsableApps(refresh = false): MediaBrowserApp[] {
     const apps = this.services.listBrowsableApps(refresh);
+    const navidrome = this.navidrome?.listBrowsableApps() ?? [];
     const library = this.spotify();
     if (!library || apps.some((app) => app.packageName === SPOTIFY_ANDROID_PACKAGE) || !this.isEnabled(SPOTIFY_ANDROID_PACKAGE)) {
-      return apps;
+      return [...apps, ...navidrome];
     }
-    return [...apps, ...library.listBrowsableApps()];
+    return [...apps, ...library.listBrowsableApps(), ...navidrome];
   }
 
   connect(app: MediaBrowserApp): Promise<string> {
     this.disconnect();
+    if (app.packageName === NAVIDROME_PACKAGE && this.navidrome) {
+      this.current = this.navidrome;
+      return this.current.connect(app);
+    }
     const library = app.packageName === SPOTIFY_ANDROID_PACKAGE ? this.spotify() : null;
     this.current = library ?? this.services;
     return this.current.connect(library ? library.app : app);
@@ -210,4 +218,6 @@ export class AndroidMediaBrowserBridge implements MediaBrowserBridge {
 export const mediaBrowserBridge: MediaBrowserBridge = new AndroidMediaBrowserBridge(
   new FaceclawMediaBrowserBridge(),
   () => spotifyService()?.library ?? null,
+  isMediaAppEnabled,
+  navidromeLibrary,
 );
