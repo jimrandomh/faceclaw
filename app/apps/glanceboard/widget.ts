@@ -41,7 +41,7 @@ export interface GlanceWidget {
   paint(image: GrayImage, card: GlanceCard): void;
 }
 
-export type GlanceWidgetId = "system-card" | "nightscout" | "compass" | "music" | "calendar" | "terminal" | "t3code" | "health";
+export type GlanceWidgetId = "system-card" | "nightscout" | "compass" | "music" | "calendar" | "terminal" | "t3code" | "health" | "home-assistant";
 
 export type GlanceWidgetDefinition = {
   /** One of the Glanceboard's own widgets, or an installed EvenHub app's card (widgets/even-card-widget.ts). */

@@ -8,6 +8,7 @@ import { SystemCardWidget, systemCardSettingsMenuItems } from "./system-card";
 import { T3CodeWidget } from "./t3code-widget";
 import { TerminalWidget } from "./terminal-widget";
 import { HealthWidget } from "./health-widget";
+import { HomeAssistantWidget } from "./home-assistant-widget";
 
 /** The Glanceboard's own widgets. An installed EvenHub app's card is a widget too, found by findGlanceWidget. */
 export const GLANCE_WIDGETS: readonly GlanceWidgetDefinition[] = [
@@ -19,6 +20,7 @@ export const GLANCE_WIDGETS: readonly GlanceWidgetDefinition[] = [
   { id: "compass", label: "Compass", create: () => new CompassWidget() },
   { id: "music", label: "Music", settingsMenuItems: musicSettingsMenuItems, create: () => new MusicWidget() },
   { id: "health", label: "Health", create: () => new HealthWidget() },
+  { id: "home-assistant", label: "Home", create: () => new HomeAssistantWidget() },
 ];
 
 export function findGlanceWidget(id: GlanceWidgetId | (string & {})): GlanceWidgetDefinition | null {

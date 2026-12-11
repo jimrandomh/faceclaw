@@ -8,6 +8,7 @@ import t3codeApp from "./t3code";
 import filesApp from "./files";
 import musicApp from "./music";
 import nightscoutApp from "./nightscout";
+import homeAssistantApp from "./home-assistant";
 import healthApp from "./health";
 import transcribeApp from "./transcribe";
 import translateApp from "./translate";
@@ -45,6 +46,7 @@ export const ALL_APPS: readonly AppDefinition[] = [
   filesApp,
   musicApp,
   nightscoutApp,
+  homeAssistantApp,
   healthApp,
   transcribeApp,
   translateApp,

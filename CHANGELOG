@@ -2,6 +2,7 @@
 
 ## 0.9.2 - Future
 
+* Home Assistant: a Home app lists your rooms and their lights, switches, fans, covers, locks and scenes, and a tap switches one. The voice assistant can control and ask about them ("turn off the couch lights") through Home Assistant's own assistant. A Glanceboard card shows what is on. Set the server's https address and a long-lived token in the app's menu
 * Improve BLE bandwidth usage, animation framerates and screen-wake times
 * One context menu instead of two: tap-then-hold opens a two-column menu with the app's own entries on the left and the system entries (Close window, Focus app switcher, Voice input, Brightness, Debug) on the right. A long press or another tap-then-hold switches columns, as does scrolling off the end of one
 * A long press now starts voice input (hold to talk) unless the app in front uses it. Settings > Gestures > Long press can make it open the context menu instead, and Listen until chooses when its voice input stops (release, silence or a tap)
