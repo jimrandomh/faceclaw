@@ -45,6 +45,8 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     whisperServerLanguageSetting: { ...dummySetting, id: 'whisper-server-language', label: 'Whisper language' },
     whisperServerApiKeySetting: { ...dummySetting, id: 'whisper-server-api-key', label: 'Whisper server key' },
     glassesTypeSetting: { ...dummySetting, id: 'glasses-type', get: () => (typeof glassesType === 'function' ? glassesType() : glassesType) },
+    ringConnectionModeSetting: { ...dummySetting, id: 'ring-connection-mode', label: 'Ring connection' },
+    ringBatteryVisibilitySetting: { ...dummySetting, id: 'ringBatteryVisibility', label: 'Ring battery' },
     enumSettingMenuItem: row,
     textSettingMenuItem: row,
     toggleSettingMenuItem: row,
@@ -267,5 +269,14 @@ test('the agent bridge is offered on both platforms', () => {
     const labels = settingsEnv('', 'auto', 'g2', { ios }).labels();
     assert.equal(labels[0], 'Assistant backend');
     assert.equal(JSON.stringify(labels.filter(label => bridgeRows.includes(label))), JSON.stringify(bridgeRows), ios ? 'iOS' : 'Android');
+  }
+});
+
+test('the ring rows sit in a Ring section, not under Developer', () => {
+  for (const ios of [false, true]) {
+    const { sections } = settingsEnv('', 'auto', 'g2', { ios });
+    const rows = label => sections.find(item => item.label === label).items.map(item => item.label);
+    assert.equal(JSON.stringify(rows('Ring')), JSON.stringify(['Ring connection', 'Ring battery']), ios ? 'iOS' : 'Android');
+    assert.equal(rows('Developer').includes('Ring connection'), false, ios ? 'iOS' : 'Android');
   }
 });
