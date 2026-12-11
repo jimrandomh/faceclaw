@@ -1,4 +1,5 @@
 import { normalizeNightscoutThreshold, type NightscoutThresholds } from "../apps/nightscout/nightscout-alerts";
+import { normalizeHaUrl } from "../apps/home-assistant/ha-model";
 import { GESTURE_DOUBLE_CLICK, InputEvent } from "./gestures";
 import { DEFAULT_BRIGHTNESS_CURVE, G1_BRIGHTNESS_CURVE, RAYNEO_IO_BRIGHTNESS_CURVE, normalizeBrightnessCurve, brightnessCurveError } from "../g2/brightness-curve";
 import {
@@ -1538,6 +1539,30 @@ export const nightscoutApiTokenSetting = new ConfigSettingString({
   normalize: normalizeNightscoutApiToken,
   formatValue: maskToken,
   description: "Access token for the Nightscout site's API.",
+});
+
+export const homeAssistantUrlSetting = new ConfigSettingString({
+  id: "home-assistant-url",
+  label: "Home Assistant URL",
+  storageKey: "integrations.homeAssistant.url",
+  defaultValue: "",
+  editorTitle: "Home Assistant URL",
+  glassesEditTitle: "Edit Home Assistant URL",
+  normalize: normalizeHaUrl,
+  formatValue: emptySettingDisplay,
+  description: "Address of your Home Assistant server, for the Home app and the voice assistant. Use https.",
+});
+
+export const homeAssistantTokenSetting = new ConfigSettingString({
+  id: "home-assistant-token",
+  label: "Home Assistant token",
+  storageKey: "integrations.homeAssistant.token",
+  defaultValue: "",
+  editorTitle: "Home Assistant token",
+  glassesEditTitle: "Edit token",
+  normalize: normalizeNightscoutApiToken,
+  formatValue: maskToken,
+  description: "A long-lived access token, created in Home Assistant under your profile.",
 });
 
 function nightscoutThresholdSetting(id: string, label: string, unit: string, description: string): ConfigSettingString {
