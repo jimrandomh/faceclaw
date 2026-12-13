@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { HidKeys, parseReportMap, reportHasKeys, reportHasPointer, reportKeys, reportPointer } = require('../.test-build/app/g2/keyboard/hid.js')
 const {
   KeyboardRecords, keyboardControl, le16, u16, parseKeyboardAdvert, mergeKeyboardAdverts,
-  parseKeyboardAddress, formatKeyboardAddress,
+  parseKeyboardAddress, formatKeyboardAddress, parseKeyboardBonds, KeyboardError, KeyboardOp,
 } = require('../.test-build/app/g2/keyboard/protocol.js')
 const { KeyboardClient, KeyboardClientError, attributeUuid } = require('../.test-build/app/g2/keyboard/client.js')
 const { KeyboardBridge } = require('../.test-build/app/g2/keyboard/bridge.js')
@@ -106,7 +106,8 @@ test('a touchpad with 12-bit axes and a horizontal wheel; an absolute digitizer 
 
 test('control records, UUIDs and addresses', () => {
   assert.deepEqual([...keyboardControl(4,0x1234,0x5678,[1,2,3,4,5,6,7])], [75,66,1,4,0x34,0x12,0x78,0x56,1,2,3,4,5,6,7])
-  assert.throws(() => keyboardControl(13,1,1))
+  assert.deepEqual([...keyboardControl(KeyboardOp.listBonds,1,1)], [75,66,1,13,1,0,1,0])
+  assert.throws(() => keyboardControl(15,1,1))
   assert.throws(() => keyboardControl(11,1,1,new Array(73).fill(0)))
   assert.equal(attributeUuid(Uint8Array.of(0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0x12,0x18,0,0)), 0x1812)
   const address = parseKeyboardAddress('AA:bb:cc:dd:ee:01')
@@ -114,6 +115,17 @@ test('control records, UUIDs and addresses', () => {
   assert.equal(formatKeyboardAddress(address), 'aa:bb:cc:dd:ee:01')
   assert.equal(parseKeyboardAddress('aa:bb:cc:dd:ee'), null)
   assert.equal(parseKeyboardAddress('aa:bb:cc:dd:ee:gg'), null)
+})
+test('bond lists contain only complete, distinct identities and at most one active keyboard', () => {
+  const entry = [1,6,5,4,3,2,1,1]
+  assert.deepEqual(parseKeyboardBonds(Uint8Array.of(2,1,...entry)), {
+    central: 2, peripheral: 1, bonds: [{ addressType: 1, address: '01:02:03:04:05:06', active: true }],
+  })
+  for (const bytes of [[], [1], [6,5], [0,1,...entry], [1,1,...entry.slice(1)],
+    [1,1,4,...entry.slice(1)], [1,0,...entry.slice(0,-1),2], [2,0,...entry,...entry.slice(0,-1),0],
+    [2,0,...entry,0,...entry.slice(1)]]) {
+    assert.equal(parseKeyboardBonds(Uint8Array.from(bytes)), null)
+  }
 })
 test('fragments, duplicate delivery, gaps, epochs and sequence wrap', () => {
   let gaps = 0; const stream = new KeyboardRecords(() => gaps++)
@@ -171,6 +183,7 @@ function fakeGlasses(deliver) {
   const g = {
     seq: 0, epoch: 0, enabled: 0, conn: 0, connected: 0, encrypted: 0, scanning: 0,
     ops: [], writes: [], watches: [], adverts: [], pins: [], compares: [],
+    supportsBonds: true, bonds: [], current: null, forgetError: 0, forgets: [],
     reachable: true, bonded: false, pairing: 'just-works', up: true,
     // The keyboard's attribute table, and how its stack answers a direct read
     // of a characteristic declaration: 'full', 'short' (the properties byte
@@ -180,10 +193,13 @@ function fakeGlasses(deliver) {
   g.emit = (kind, request, code, handle, data = []) =>
     deliver(frame(kind, ++g.seq, g.epoch, request, code, handle, Uint8Array.from(data)))
   g.status = (request = 0, code = 0) =>
-    g.emit(1, request, code, 0, [g.enabled, g.conn, g.connected, g.encrypted, g.scanning, 0, 0,0,0,0])
+    g.emit(1, request, code, Number(g.supportsBonds), [g.enabled, g.conn, g.connected, g.encrypted, g.scanning, 0, 0,0,0,0])
   g.dm = (event, status = 0, data = []) => g.emit(4, 0, event | (status << 8), 0, data)
   g.close = () => { if (!g.conn) return; g.conn = g.connected = g.encrypted = 0; g.watches = []; g.dm(0x28); g.status() }
-  g.encrypt = () => { g.encrypted = 1; g.dm(0x2c); g.status() }
+  g.encrypt = () => {
+    if (!g.bonds.includes(g.current)) g.bonds.push(g.current)
+    g.encrypted = 1; g.dm(0x2c); g.status()
+  }
   g.input = (handle, bytes) => g.emit(3, 0, 13, handle, bytes)
   g.send = (record) => {
     if (!g.up) return false
@@ -200,6 +216,9 @@ function fakeGlasses(deliver) {
       g.scanning = 0; g.status()
     } else if (op === 4) {
       if (g.conn) { g.status(req, 3); return true }
+      const id = [...record.slice(8)]
+      g.current = g.bonds.find(b => String(b) === String(id)) ?? id
+      if (g.bonds.length >= 5 && !g.bonds.includes(g.current)) { g.status(req, 10); return true }
       g.epoch = (g.epoch + 1) & 0xffff; g.conn = 3; g.status(req)
       if (!g.reachable) return true
       g.connected = 1; g.dm(0x27); g.status()
@@ -228,6 +247,17 @@ function fakeGlasses(deliver) {
       g.emit(2, req, offset >= data.length ? (7<<8)|6 : offset ? 6 : 5, h, data.slice(offset, offset+20))
     } else if (op === 11) { g.writes.push(h); g.emit(2, req, record[10] ? 10 : 9, h) }
     else if (op === 12) { g.watches = Array.from({length:record[8]}, (_,i) => u16(record,9+2*i)); g.status(req) }
+    else if (op === 13 || op === 14) {
+      if (op === 14) {
+        const peer = [...record.slice(8)]
+        g.forgets.push(peer)
+        const i = g.bonds.findIndex(b => String(b) === String(peer))
+        if (g.forgetError || i < 0) { g.status(req, g.forgetError || 11); return true }
+        if (g.conn && g.bonds[i] === g.current) { g.status(req, 3); return true }
+        g.bonds.splice(i, 1)
+      }
+      g.emit(6, req, 0, op, [g.bonds.length, 1, ...g.bonds.flatMap(b => [...b, Number(!!g.conn && b === g.current)])])
+    }
     else throw new Error(`Unexpected op ${op}`)
     return true
   }
@@ -414,6 +444,8 @@ test('bridge: scan, pick, pair by typing the displayed passkey, type, forget', a
   assert.deepEqual(host.keys.map(k => [k.usage, k.down]), [[0xe1,true],[4,true]])
   await bridge.forget()
   assert.equal(host.saved, null); assert.equal(host.gone, 1); assert.equal(g.conn, 0); assert.equal(g.enabled, 0)
+  assert.deepEqual(g.forgets, [[1,1,0xee,0xdd,0xcc,0xbb,0xaa]])
+  assert.deepEqual(g.bonds, [])
   assert.equal(bridge.snapshot().state, 'idle')
   bridge.linkLost()
 })
@@ -566,18 +598,179 @@ test('bridge: leaving on purpose tells the glasses to let the keyboard go', asyn
   idle.bridge.linkReady(); idle.bridge.linkClosing(); idle.bridge.linkLost()
   assert.deepEqual(idle.g.ops, [])
 })
-test('bridge: a keyboard forgotten while the glasses were away is released when they return', async (t) => {
+test('bridge: offline, only explicit local forget releases the keyboard when the glasses return', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { bridge, g, host } = bridgeSetup(K380)
   g.bonded = true
   bridge.linkReady(); t.mock.timers.tick(1000); await settle()
   assert.equal(g.connected, 1)
   bridge.linkLost()
-  await bridge.forget()
+  await assert.rejects(bridge.forget(), /Connect to G2/)
+  assert.deepEqual(host.saved, K380)
+  await bridge.forgetLocal()
   assert.equal(host.saved, null); assert.equal(g.connected, 1, 'out of reach, so still attached')
   bridge.linkReady(); await settle()
   assert.equal(g.enabled, 0); assert.equal(g.conn, 0)
+  assert.equal(g.bonds.length, 1)
   t.mock.timers.tick(60000); await settle()
   assert.equal(bridge.snapshot().state, 'idle'); assert.equal(bridge.snapshot().waiting, false)
   bridge.linkLost()
+})
+
+test('bridge: a full table of old random addresses can be recovered without a saved keyboard', async () => {
+  const { bridge, g, host } = bridgeSetup()
+  g.bonds = [2,3,4,5,6].map(n => [1,n,0xee,0xdd,0xcc,0xbb,0xaa])
+  bridge.linkReady()
+  await assert.rejects(bridge.connect(K380), e => e.code === KeyboardError.bondsFull)
+  assert.match(bridge.snapshot().error, /Manage pairings/)
+  assert.equal(host.saved, null)
+  const before = await bridge.listBonds()
+  assert.equal(before.central, 5)
+  const old = before.bonds[2]
+  assert.equal(old.address, 'aa:bb:cc:dd:ee:04')
+  const after = await bridge.forget(old)
+  assert.deepEqual(after.bonds, before.bonds.filter(b => b !== old))
+  assert.equal(after.central, 4)
+  assert.deepEqual(g.forgets, [[1,4,0xee,0xdd,0xcc,0xbb,0xaa]])
+  await bridge.connect(K380)
+  assert.equal(g.bonds.length, 5)
+  assert.deepEqual(host.saved, K380)
+  bridge.linkLost()
+})
+
+test('bridge: list and remove a stale pairing while typing on a different keyboard', async () => {
+  const { bridge, g, host } = bridgeSetup()
+  g.bonds.push([0,1,0xee,0xdd,0xcc,0xbb,0xaa]) // same bytes, different address type
+  bridge.linkReady()
+  await bridge.connect(K380)
+  g.ops.length = 0
+  const { bonds } = await bridge.listBonds()
+  assert.deepEqual(bonds.map(b => b.active), [false, true])
+  await bridge.forget(bonds[0])
+  assert.equal(g.conn, 3)
+  assert.deepEqual(host.saved, K380)
+  assert.equal(host.gone, 0)
+  assert.ok(!g.ops.includes(KeyboardOp.disable))
+  g.input(27, [0,0,4,0,0,0,0,0])
+  assert.equal(host.keys[0].usage, 4)
+  bridge.linkLost()
+})
+
+test('bridge: forget waits for close and keeps the saved keyboard on storage failure', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { bridge, g, host } = bridgeSetup()
+  bridge.linkReady()
+  await bridge.connect(K380)
+  const close = g.close
+  g.close = () => {}
+  g.forgetError = KeyboardError.storeFailed
+  const pending = assert.rejects(bridge.forget(), /erase pairing/)
+  await settle()
+  assert.equal(bridge.snapshot().busy, true)
+  assert.deepEqual(host.saved, K380)
+  assert.deepEqual(g.forgets, [])
+  close()
+  t.mock.timers.tick(200)
+  await pending
+  assert.equal(bridge.snapshot().busy, false)
+  assert.deepEqual(host.saved, K380)
+  assert.equal(g.bonds.length, 1)
+  g.forgetError = 0
+  await bridge.forget()
+  assert.equal(host.saved, null)
+  assert.equal(g.bonds.length, 0)
+  t.mock.timers.tick(60000); await settle()
+  assert.equal(g.conn, 0)
+  bridge.linkLost()
+})
+
+test('bridge: a resolved identity is forgotten by its stored type during an automatic reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { bridge, g, host } = bridgeSetup({ ...K380, addressType: 3 })
+  g.bonds.push([1,1,0xee,0xdd,0xcc,0xbb,0xaa])
+  g.reachable = false
+  bridge.linkReady()
+  t.mock.timers.tick(1000); await settle()
+  assert.equal(g.conn, 3)
+  await bridge.forget()
+  assert.equal(host.saved, null)
+  assert.deepEqual(g.forgets, [[1,1,0xee,0xdd,0xcc,0xbb,0xaa]])
+  t.mock.timers.tick(60000); await settle()
+  assert.equal(g.conn, 0)
+  bridge.linkLost()
+})
+
+test('bridge: old firmware has an explicit local-only fallback and gets no unsupported commands', async () => {
+  const { bridge, g, host } = bridgeSetup(K380)
+  g.supportsBonds = false
+  bridge.linkReady()
+  assert.equal(await bridge.listBonds(), null)
+  await assert.rejects(bridge.forget(), /firmware/)
+  assert.deepEqual(host.saved, K380)
+  await bridge.forgetLocal()
+  assert.equal(host.saved, null)
+  assert.ok(g.ops.every(op => op <= KeyboardOp.watch))
+  bridge.linkLost()
+})
+
+test('client: a stale response or an ordinary status cannot acknowledge a deletion', async () => {
+  let client
+  client = new KeyboardClient(record => {
+    const req = u16(record,4)
+    client.accept(frame(6, 1, 1, req, 0, 13, [0,0]))
+    client.accept(frame(1, 2, 1, req, 0, 1, new Uint8Array(10)))
+    return true
+  })
+  client.status.supportsBonds = true
+  await assert.rejects(client.forget(K380), /Invalid pairing list/)
+  await assert.rejects(client.forget({ ...K380, addressType: 4 }), /Invalid keyboard address/)
+  client.close()
+})
+
+test('bridge: persistent table exhaustion stops the retry loop and keeps recovery visible', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { bridge, g } = bridgeSetup(K380)
+  g.bonds = [2,3,4,5,6].map(n => [1,n,0xee,0xdd,0xcc,0xbb,0xaa])
+  bridge.linkReady()
+  t.mock.timers.tick(1000); await settle()
+  assert.equal(bridge.snapshot().state, 'error')
+  assert.match(bridge.snapshot().error, /Manage pairings/)
+  assert.equal(bridge.snapshot().waiting, false)
+  assert.equal(g.enabled, 0, 'the bridge does not keep sending heartbeats')
+  t.mock.timers.tick(60000); await settle()
+  assert.equal(g.ops.filter(op => op === KeyboardOp.connect).length, 1)
+  bridge.linkLost()
+})
+
+test('bridge: lost confirmation keeps the phone record and never replays a delete on reconnect', async () => {
+  const { bridge, g, host } = bridgeSetup()
+  bridge.linkReady()
+  await bridge.connect(K380)
+  const emit = g.emit
+  g.emit = (kind, ...rest) => {
+    if (kind === 6 && rest[2] === KeyboardOp.forget) return
+    emit(kind, ...rest)
+  }
+  const pending = assert.rejects(bridge.forget(), /Glasses link lost/)
+  await settle()
+  bridge.linkLost()
+  await pending
+  assert.deepEqual(host.saved, K380)
+  assert.equal(g.forgets.length, 1)
+  bridge.linkReady()
+  assert.deepEqual((await bridge.listBonds()).bonds, [])
+  assert.equal(g.forgets.length, 1)
+  bridge.linkLost()
+})
+
+test('client: only revision 46 can identify a connection-slot failure unambiguously', async () => {
+  for (const [flags, message] of [[0, /Update G2 firmware/], [1, /No free Bluetooth connection/]]) {
+    const client = new KeyboardClient(record => {
+      client.accept(frame(1, 1, 0, u16(record, 4), KeyboardError.noSpace, flags, new Uint8Array(10)))
+      return true
+    })
+    await assert.rejects(client.connect(1, new Uint8Array(6)), e =>
+      e.code === KeyboardError.noSpace && message.test(e.message))
+    client.close()
+  }
 })

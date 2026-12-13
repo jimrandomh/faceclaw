@@ -158,3 +158,36 @@ test('the defaults are a page of their own, and a full list says so', async () =
   await full.choose('Select');
   assert.match(full.top().body, /no room/); assert.deepEqual(full.service.list, []);
 });
+
+test('keyboard settings: manage an old address after a full-table error, with no remembered keyboard', async () => {
+  const f = fixture();
+  f.ctx.stack.topMatches = predicate => predicate(f.top());
+  const bond = { addressType: 1, address: 'aa:bb:cc:dd:ee:01', active: false };
+  const deleted = [];
+  const service = {
+    snapshot: () => ({ state: 'error', error: 'Pairings full.', saved: null, scanResults: [], busy: false }),
+    subscribe: () => () => {},
+    bridge: {
+      listBonds: async () => ({ central: 5, peripheral: 1, bonds: [bond] }),
+      forget: async target => { deleted.push(target); return { central: 4, peripheral: 1, bonds: [] }; },
+    },
+  };
+  const { keyboardSettingsMenuItem } = load('app/ui/keyboard-settings.ts', {
+    '../graphics/ui-fonts': fonts, './menu': menu, './dashboard-settings': { ConfigSettingString: class {} },
+    '../g2/keyboard/bridge': require('../.test-build/app/g2/keyboard/bridge.js'),
+    '../g2/keyboard/protocol': require('../.test-build/app/g2/keyboard/protocol.js'),
+    '../g2/keyboard/service': { keyboardService: service },
+  });
+  keyboardSettingsMenuItem().onSelect(f.ctx);
+  await f.choose('Manage pairings');
+  assert.match(f.labels()[0], /5 of 5/);
+  await f.choose(bond.address + ' random');
+  assert.equal(f.top().selectedItem.label, 'Cancel');
+  await f.input('click');
+  assert.equal(deleted.length, 0);
+  await f.choose(bond.address + ' random');
+  await f.choose('Forget on glasses');
+  assert.deepEqual(deleted, [bond]);
+  assert.match(f.labels()[0], /4 of 5/);
+  assert.ok(!f.labels().some(label => label.includes(bond.address)));
+});
