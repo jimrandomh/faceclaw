@@ -938,7 +938,8 @@ internal fun GlassesSessionCore.enqueueDesiredImageLocked() {
         val rendered = try {
             scenePlanner.plan(packedFrame, width, height, draws, scene, nextImageFrameId,
                 connectionOptions.TEXTURE_CACHE_FRAMES, connectionOptions.INCREMENTAL_FRAMES,
-                connectionOptions.MULTI_RECT_FRAMES, ConnectionOptions.MULTI_RECT_MAX_RECTS)
+                connectionOptions.MULTI_RECT_FRAMES, ConnectionOptions.MULTI_RECT_MAX_RECTS,
+                finalCall = glanceWakeMaskLocked(scene, width, height))
         } catch (e: Exception) {
             // Planning depends only on this frame, so reconnecting would fail
             // the same way (#42). Drop the frame (the planner and resource

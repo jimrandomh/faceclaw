@@ -184,9 +184,11 @@ class DisplayListRenderer(
     }
 
     /** Validate the whole graph before changing any pixels. Resource writes remain call-scoped. */
-    fun render(root: Int, screen: Target, composition: Target, elapsedMs: Long = 0): Set<Int> {
+    fun render(root: Int, screen: Target, composition: Target, elapsedMs: Long = 0): Set<Int> =
+        render(root, screen, composition, DrawEvaluation(elapsedMs))
+
+    internal fun render(root: Int, screen: Target, composition: Target, frame: DrawEvaluation): Set<Int> {
         animationPending = false
-        val frame = DrawEvaluation(elapsedMs)
         val references = mutableSetOf<Int>()
         for (apply in listOf(false, true)) {
             // A root list composes the whole frame, including its screen copy.

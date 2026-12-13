@@ -5,7 +5,13 @@ package com.faceclaw.app
  * [screenDepth] is the stereo depth of the whole presentation: the screen copy and everything
  * drawn over it shift together per lens (see [calls]).
  */
-class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> = emptyList(), val screenDepth: Int = 0) {
+class ShellScene(
+    val layers: List<Layer>,
+    val selections: List<RetainedDrawing> = emptyList(),
+    val screenDepth: Int = 0,
+    /** The surface covering the shell in this composite, if any. */
+    val overlayId: String? = null,
+) {
     class Layer(val key: Int, val x: Int, val y: Int, val width: Int, val height: Int, val dim: Int, val packed: ByteArray, val selections: List<RetainedDrawing> = emptyList(), val depth: Int = 0) {
         // Layers are reused by every composite until the shell repaints, and hashing packed
         // byte-by-byte on each one was a measurable share of the compositor's time.
