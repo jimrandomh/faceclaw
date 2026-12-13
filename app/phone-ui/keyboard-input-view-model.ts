@@ -30,24 +30,43 @@ function historyLabel(text: string): string {
 export class KeyboardInputViewModel extends Observable {
   private session: KeyboardInputSession | null = null
   private text = ''
+  private fieldFocused = false
+
+  /** Android can keep the focused editor connected to the IME between dialogs. */
+  constructor(private readonly reopen?: () => void) { super() }
 
   setSession(session: KeyboardInputSession | null): void {
     if (session === this.session) return
     this.session = session
-    this.text = ''
-    this.notifyPanel(['keyboardInputText', 'keyboardInputVisibility', 'keyboardInputPrimaryTargetLabel',
-      'keyboardInputPrimaryTargetVisibility', 'keyboardInputSecondaryTargetLabel', 'keyboardInputSecondaryTargetVisibility',
-      'keyboardInputHistoryOpacity'])
+    // Clear on close. Writing an empty value on reopen would erase the edit
+    // that opened the dialog and interrupt any composing text in the IME.
+    if (this.text) {
+      this.text = ''
+      this.notifyPropertyChange('keyboardInputText', '')
+    }
+    this.notifyPanelState()
+    this.notifyPanel(['keyboardInputPrimaryTargetLabel', 'keyboardInputPrimaryTargetVisibility',
+      'keyboardInputSecondaryTargetLabel', 'keyboardInputSecondaryTargetVisibility', 'keyboardInputHistoryOpacity'])
     this.notifyVisibilityMode()
   }
   private notifyPanel(properties: string[]): void {
     for (const property of properties) this.notifyPropertyChange(property, this.get(property))
   }
+  private notifyPanelState(): void {
+    this.notifyPanel(['keyboardInputVisibility', 'keyboardInputPanelClass', 'keyboardInputIdle'])
+  }
   private notifyVisibilityMode(): void {
     this.notifyPanel(['keyboardInputPhoneIconOpacity', 'keyboardInputGlassesIconOpacity', 'keyboardInputVisibilityDescription',
       'keyboardInputFieldClass', 'keyboardInputGlassesOnlyVisibility'])
   }
-  get keyboardInputVisibility(): 'visible' | 'collapse' { return this.session ? 'visible' : 'collapse' }
+  get keyboardInputIdle(): boolean { return !this.session && this.fieldFocused && !!this.reopen }
+  get keyboardInputVisibility(): 'visible' | 'collapse' { return this.session || this.keyboardInputIdle ? 'visible' : 'collapse' }
+  get keyboardInputPanelClass(): string { return this.keyboardInputIdle ? 'keyboard-input-idle' : 'system-name-modal keyboard-input-panel' }
+  onKeyboardInputFocus(): void { this.fieldFocused = true }
+  onKeyboardInputBlur(): void {
+    this.fieldFocused = false
+    if (!this.session) this.notifyPanelState()
+  }
   get keyboardInputText(): string { return this.text }
   set keyboardInputText(text: string) { this.text = text; this.session?.setText(text) }
   private targetLabel(index: number): string {
@@ -59,7 +78,11 @@ export class KeyboardInputViewModel extends Observable {
   get keyboardInputPrimaryTargetVisibility(): 'visible' | 'collapse' { return this.session?.targets[0] ? 'visible' : 'collapse' }
   get keyboardInputSecondaryTargetVisibility(): 'visible' | 'collapse' { return this.session?.targets[1] ? 'visible' : 'collapse' }
   onKeyboardInputTextChange(args: { value?: string; object?: { text?: string } }): void {
-    this.keyboardInputText = args.object?.text ?? args.value ?? ''
+    const text = args.object?.text ?? args.value ?? ''
+    // The controller publishes the new session synchronously, if allowed.
+    if (text && this.keyboardInputIdle) this.reopen?.()
+    if (this.session) this.keyboardInputText = text
+    else if (text) this.notifyPropertyChange('keyboardInputText', '')
   }
   onKeyboardInputPrimarySendTap(): void { this.send(0) }
   onKeyboardInputSecondarySendTap(): void { this.send(1) }

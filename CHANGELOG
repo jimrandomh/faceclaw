@@ -5,6 +5,8 @@
 * Improve BLE bandwidth usage, animation framerates and screen-wake times
 * One context menu instead of two: tap-then-hold opens a two-column menu with the app's own entries on the left and the system entries (Close window, Focus app switcher, Voice input, Brightness, Debug) on the right. A long press or another tap-then-hold switches columns, as does scrolling off the end of one
 * A long press now starts voice input (hold to talk) unless the app in front uses it. Settings > Gestures > Long press can make it open the context menu instead, and Listen until chooses when its voice input stops (release, silence or a tap)
+* While reviewing voice input, press and hold to continue dictating or describe an edit. Release to return to the menu
+* On Android, typing on the open keyboard after sending a message reopens the input dialog with a fresh draft
 * Add Settings > Gestures > Wake: choose what a double-tap, a press and hold, and a short-then-long press do while the display is off (open the app switcher, the last app, the Glanceboard, or voice input). Replaces Display > Wake into last app and the Glanceboard's Show on long press
 * Bluetooth keyboard and mouse: the middle mouse button opens the context menu. The keybinding actions "System menu" and "App menu" are now "Long press" and "Context menu"
 * Opening a menu over an app no longer re-sends the app's screen dimmed over Bluetooth

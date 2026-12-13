@@ -17,7 +17,8 @@ function load(file, deps, globals = {}) {
   return exports;
 }
 
-function dialog({ autoSend = false, deferred = true, synchronousFinal, isIOS = false, handsFree = false } = {}) {
+function dialog({ autoSend = false, deferred = true, synchronousFinal, isIOS = false, handsFree = false,
+  releaseEndsCapture, apiKey = 'key' } = {}) {
   const listeners = new Set(), timers = new Map(), sent = [], refinements = [];
   let complete, timerId = 0, starts = 0, frame, speechEnd, endpointing;
   let completion = new Promise(resolve => { complete = resolve; });
@@ -29,8 +30,8 @@ function dialog({ autoSend = false, deferred = true, synchronousFinal, isIOS = f
       cancelPushToTalk() {},
     } },
     '../../native/anthropic': { refineDictation(options) { refinements.push(options); return { cancel() {} }; } },
-    '../dashboard-settings': { anthropicApiKeySetting: { get: () => 'key' } },
-    '../gestures': { gestureHints: () => '' },
+    '../dashboard-settings': { anthropicApiKeySetting: { get: () => apiKey } },
+    '../gestures': { GESTURE_DOUBLE_CLICK: '●●', gestureHints: () => '' },
     './input-dialog': {
       paintInputDialog(_image, options) { frame = options; },
       createInputDialogMenu: (items, selectedIndex) => new Menu({ items, selectedIndex, wrap: true, getHeight: () => 1, draw() {} }),
@@ -41,7 +42,7 @@ function dialog({ autoSend = false, deferred = true, synchronousFinal, isIOS = f
     clearTimeout(id) { timers.delete(id); },
   });
   const transcript = (text, isFinal = false) => { for (const cb of [...listeners]) cb({ text, isFinal }); };
-  const layer = new VoiceInputLayer({ autoSend, handsFree, onClosed() {}, dismiss: () => layer.onRemoved(),
+  const layer = new VoiceInputLayer({ autoSend, handsFree, releaseEndsCapture, onClosed() {}, dismiss: () => layer.onRemoved(),
     actions: { requestRender() {}, startVoiceCapture(value) { starts++; endpointing = value; }, stopVoiceCapture() {
       if (synchronousFinal) transcript(synchronousFinal, true);
       return deferred ? completion : undefined;
@@ -117,11 +118,62 @@ test('Continue refines the complete late result instead of appending an editing 
   assert.equal(env.refinements[0].followup, 'Change five to ten');
 });
 
+test('holding on any voice menu row records until release, even after a hands-free capture', async () => {
+  const env = dialog({ handsFree: true, releaseEndsCapture: false });
+  env.transcript('Set a timer', true);
+  env.endpoint(); await env.complete();
+  env.nextCapture();
+  env.input('scroll-up'); // Discard is highlighted.
+  env.input('long-press');
+  assert.equal(env.starts(), 2);
+  assert.equal(env.frame().hint, 'Release when done');
+  env.transcript('for five minutes');
+  env.endpoint(); // Silence should not end a held follow-up.
+  assert.equal(env.frame().hint, 'Release when done');
+  env.layer.pressReleased();
+  assert.equal(env.frame().status, 'Finishing transcription...');
+  assert.equal(env.frame().hint, '●● cancel');
+  env.transcript('for ten minutes', true);
+  await env.complete(); env.timeout();
+  assert.equal(env.refinements.length, 1);
+  const [edit] = env.refinements;
+  assert.equal(edit.original, 'Set a timer');
+  assert.equal(edit.followup, 'for ten minutes');
+  edit.onDone('Set a timer for ten minutes');
+  assert.deepEqual(env.sent, []);
+  env.input('click');
+  assert.deepEqual(env.sent, ['Set a timer for ten minutes']);
+});
+
+test('cancelling a hold restores the draft and a clicked Continue still waits for a click', () => {
+  const env = dialog({ deferred: false });
+  env.transcript('original', true); env.layer.endCapture();
+  env.input('long-press'); env.transcript('unwanted'); env.input('double-click');
+  env.layer.pressReleased();
+  assert.equal(env.frame().text, 'original');
+  env.input('scroll-down'); env.input('click');
+  env.layer.pressReleased();
+  assert.equal(env.timers(), 0);
+  env.input('click');
+  assert.equal(env.timers(), 1);
+});
+
+test('a hold respects the Continue key requirement and cannot interrupt an automatic send', () => {
+  for (const options of [{ apiKey: '' }, { autoSend: true }]) {
+    const env = dialog({ deferred: false, ...options });
+    env.transcript('original'); env.layer.endCapture();
+    env.input('long-press'); env.layer.pressReleased();
+    assert.equal(env.starts(), 1);
+    env.timeout();
+    assert.deepEqual(env.sent, options.autoSend ? ['original'] : []);
+  }
+});
+
 test('Send and Continue cannot consume partial text while native recognition is pending', async () => {
   const env = dialog();
   env.transcript('Set a timer'); env.layer.endCapture();
   assert.equal(env.frame().status, 'Finishing transcription...');
-  env.input('click'); env.input('scroll-down'); env.input('click');
+  env.input('click'); env.input('scroll-down'); env.input('click'); env.input('long-press');
   assert.deepEqual(env.sent, []);
   assert.equal(env.starts(), 1);
   env.transcript('Set a timer for five minutes', true); await env.complete();
