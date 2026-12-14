@@ -92,6 +92,7 @@
     "../app/apps/timer/timer-model.ts",
     "../app/apps/teleprompter/script-tracker.ts",
     "../app/apps/nightscout/nightscout-alerts.ts",
+    "../app/apps/home-assistant/ha-model.ts",
     "../app/apps/nightscout/missed-bolus-detector.ts",
     "../app/health/health-types.ts",
     "../app/health/health-derive.ts",
