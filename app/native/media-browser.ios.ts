@@ -103,8 +103,8 @@ export class IosMediaBrowserBridge implements MediaBrowserBridge {
     return this.current ? this.current.browse(parentId) : Promise.reject(new Error("Not connected"));
   }
 
-  playFromMediaId(mediaId: string): void {
-    this.current?.playFromMediaId(mediaId);
+  playFromMediaId(mediaId: string): Promise<boolean> | void {
+    return this.current?.playFromMediaId(mediaId);
   }
 
   disconnect(): void {

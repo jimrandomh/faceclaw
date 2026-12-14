@@ -22,7 +22,7 @@ export type NavidromeDeps = {
   /** One request's status and body, or null when the server can't be reached. */
   fetchText(url: string): Promise<{ status: number; body: string } | null>;
   /** Hand a stream URL to the phone's default player. */
-  openStream(url: string): void;
+  openStream(url: string): boolean | Promise<boolean>;
   salt?: () => string;
 };
 
@@ -70,11 +70,16 @@ export class NavidromeLibrary implements MediaBrowserBridge {
     return parseListing(parentId, reply.value);
   }
 
-  playFromMediaId(mediaId: string): void {
+  async playFromMediaId(mediaId: string): Promise<boolean> {
     const id = this.connected ? songId(mediaId) : null;
-    if (id === null) return;
-    const salt = (this.deps.salt ?? randomSalt)();
-    this.deps.openStream(subsonicUrl(this.deps.config(), "stream", salt, { id }));
+    if (!id) return false;
+    try {
+      const salt = (this.deps.salt ?? randomSalt)();
+      return await this.deps.openStream(subsonicUrl(this.deps.config(), "stream", salt, { id }));
+    } catch {
+      // Never propagate a platform error containing the signed stream URL.
+      return false;
+    }
   }
 
   disconnect(): void {

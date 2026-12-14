@@ -2,6 +2,7 @@ import { Utils } from "@nativescript/core";
 import { fetchTextWithUserAgent } from "../util/http";
 import { navidromePasswordSetting, navidromeUrlSetting, navidromeUserSetting } from "../ui/dashboard-settings";
 import { NavidromeLibrary } from "./navidrome-library";
+import { openUrlOnPhone } from "./open-url";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -16,13 +17,12 @@ export const navidromeLibrary = new NavidromeLibrary({
     try {
       const response = await fetchTextWithUserAgent(url, { timeoutMs: REQUEST_TIMEOUT_MS });
       return { status: response.status, body: await response.text() };
-    } catch (error) {
-      // The request URL carries the login token, so only the failure's kind is logged.
-      console.warn(`navidrome request failed: ${error instanceof Error ? error.name : "error"}`);
+    } catch {
+      // A platform error may include the full authenticated URL.
       return null;
     }
   },
-  openStream: (url) => {
-    Utils.openUrl(url);
-  },
+  // NativeScript's Android openUrl logs the entire URL on launch failure.
+  // On iOS wait for the completion handler to confirm the launch.
+  openStream: (url) => global.isAndroid ? openUrlOnPhone(url, "player") : Utils.openUrlAsync(url),
 });

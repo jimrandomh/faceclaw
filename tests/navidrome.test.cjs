@@ -74,7 +74,7 @@ function library(responses, config = CONFIG) {
   const deps = {
     config: () => config,
     fetchText: async (url) => { requests.push(url); const next = responses.shift(); return typeof next === 'function' ? next(url) : next },
-    openStream: (url) => opened.push(url),
+    openStream: (url) => { opened.push(url); return true },
     salt: () => 'salt',
   }
   return { lib: new NavidromeLibrary(deps), requests, opened }
@@ -121,10 +121,92 @@ test('playing a song opens its stream with a fresh login; other rows do nothing'
   await lib.connect(lib.listBrowsableApps()[0])
   lib.playFromMediaId('album:4')
   assert.equal(opened.length, 0)
-  lib.playFromMediaId('song:s1')
+  assert.equal(await lib.playFromMediaId('song:s1'), true)
   assert.equal(opened.length, 1)
   const query = new URL(opened[0]).searchParams
   assert.equal(new URL(opened[0]).pathname, '/rest/stream.view')
   assert.equal(query.get('id'), 's1')
   assert.equal(query.get('t'), model.md5Hex('sesamesalt'))
 })
+
+test('Albums reaches the 501st album once, with no gaps or empty trailing page', async () => {
+  const albums = Array.from({ length: 501 }, (_, i) => ({ id: String(i + 1), name: 'Album ' + (i + 1) }))
+  const page = url => {
+    const query = new URL(url).searchParams
+    const start = Number(query.get('offset'))
+    assert.equal(query.get('type'), 'alphabeticalByName')
+    return ok({ albumList2: { album: albums.slice(start, start + Number(query.get('size'))) } })
+  }
+  const { lib } = library([ok({}), page, page])
+  const root = await lib.connect(model.NAVIDROME_APP)
+  const all = (await lib.browse(root)).find(item => item.title === 'Albums')
+  const first = await lib.browse(all.mediaId)
+  const more = first.pop()
+  assert.equal(more.title, 'More albums')
+  assert.ok(more.browsable && !more.playable)
+  const last = await lib.browse(more.mediaId)
+  assert.deepEqual([...first, ...last].map(row => row.mediaId), albums.map(album => 'album:' + album.id))
+  assert.equal(model.listRequest('albums:alpha:-1'), null)
+})
+
+for (const platform of ['android', 'ios']) {
+  test(platform + ' failed playback keeps the song selected without logging the signed URL', async () => {
+    const { loader } = require('./helpers/load-typescript.cjs')
+    const logs = [], attempts = [], drawn = []
+    let success = false, played = 0
+    class Intent {
+      constructor(action, url) { this.url = url }
+      addCategory() { throw new Error("this player only handles ACTION_VIEW") }
+      addFlags() {}
+    }
+    const Utils = {
+      openUrl(url) { logs.push(url); return false },
+      openUrlAsync: async url => { attempts.push(url); return success },
+      android: { getApplicationContext: () => ({ startActivity(intent) {
+        attempts.push(intent.url)
+        if (!success) throw new Error('No handler for ' + intent.url)
+      } }) },
+    }
+    const mocks = {
+      '@nativescript/core': { Utils },
+      '../util/http': { fetchTextWithUserAgent: async () => ({ status: 200, text: () => ok({}).body }) },
+      '../ui/dashboard-settings': {
+        navidromeUrlSetting: { get: () => CONFIG.url }, navidromeUserSetting: { get: () => CONFIG.user },
+        navidromePasswordSetting: { get: () => CONFIG.password },
+      },
+      './spotify': {}, './spotify.ios': {}, './spotify-player': {}, './media-apps': {}, './settings-store': {},
+      '../../graphics/ui-fonts': { getDefaultSmallFont: () => ({ lineHeight: 12, measureText: text => text.length * 6 }) },
+      '../../graphics/image': { GrayImage: class { drawText(_font, _x, _y, value) { drawn.push(value) } } },
+      '../../ui/gestures': {}, '../../ui/menu': {}, '../../ui/menu-core': {}, '../../ui/metrics': { lineStep: () => 14 },
+    }
+    const record = (...args) => logs.push(...args)
+    const load = loader({
+      global: { isAndroid: platform === 'android' }, console: { warn: record, error: record, log: record },
+      android: { content: { Intent }, net: { Uri: { parse: url => url } } },
+    }, mocks)
+    const bridge = load(platform === 'android' ? 'app/native/media-browser.ts' : 'app/native/media-browser.ios.ts')
+    mocks['../../native/media-browser'] = bridge
+    await bridge.mediaBrowserBridge.connect(model.NAVIDROME_APP)
+    const { MediaBrowseLayer } = load('app/apps/music/media-browse.ts')
+    const layer = new MediaBrowseLayer({ app: model.NAVIDROME_APP, onPlayed: () => played++ })
+    const song = { mediaId: 'song:5', title: 'Track', playable: true, browsable: false }
+    const menu = { selectedItem: song, paint() {}, drawScrollbar() {} }
+    layer.phase = 'ready'
+    layer.levels = [{ items: [song], title: 'Tracks', menu }]
+    const ctx = {
+      stack: { isFocused: () => true, getBaseSize: () => require('./helpers/viewport.cjs').bordered(576, 288) },
+      actions: { requestRender() {} },
+    }
+    await layer.handleInput({ type: 'click' }, ctx)
+    assert.ok(new URL(attempts[0]).searchParams.get('t'))
+    assert.equal(played, 0)
+    layer.paint(ctx)
+    assert.ok(drawn.includes('Could not open player. Click to retry.'))
+    assert.ok(!drawn.join(' ').includes(attempts[0]))
+    assert.deepEqual(logs, [])
+    success = true
+    await layer.handleInput({ type: 'click' }, ctx)
+    assert.equal(played, 1)
+    assert.equal(new URL(attempts[1]).searchParams.get('id'), '5')
+  })
+}

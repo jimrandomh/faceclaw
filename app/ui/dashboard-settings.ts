@@ -1570,6 +1570,7 @@ export const navidromePasswordSetting = new ConfigSettingString({
   label: "Password",
   storageKey: "integrations.navidrome.password",
   defaultValue: "",
+  inputKind: "password",
   editorTitle: "Navidrome password",
   glassesEditTitle: "Edit password",
   normalize: normalizeNavidromeCredential,
@@ -1949,7 +1950,9 @@ export class EditTextSettingLayer implements Layer {
       image.drawText(font, x, messageTop + index * step, message[index]!, 200);
     }
     const valueY = messageTop + (message.length + 2) * step;
-    image.drawText(font, x, valueY, truncateSetting(this.setting.get(), 52), 220);
+    const value = this.setting.get();
+    const preview = this.setting.inputKind === "password" ? (value ? "(set)" : "(not set)") : value;
+    image.drawText(font, x, valueY, truncateSetting(preview, 52), 220);
     const error = this.setting.validationError();
     const errorLines = error ? wrapText(font, error, textWidth) : [];
     errorLines.forEach((line, index) =>

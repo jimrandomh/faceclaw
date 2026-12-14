@@ -95,8 +95,8 @@ export function subsonicUrl(
     f: "json",
     ...params,
   };
-  const text = Object.entries(query).map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`).join("&");
-  return `${config.url}/rest/${endpoint}.view?${text}`;
+  const queryString = Object.entries(query).map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`).join("&");
+  return `${config.url}/rest/${endpoint}.view?${queryString}`;
 }
 
 type Json = Record<string, unknown>;
@@ -132,14 +132,23 @@ function albumRow(album: Json): MediaBrowseItem {
   return { mediaId: PREFIX_ALBUM + text(album.id), title: text(album.name) || text(album.title), subtitle: text(album.artist), browsable: true, playable: false };
 }
 
+function albumOffset(mediaId: string): number | null {
+  if (mediaId === ID_ALL_ALBUMS) return 0;
+  const prefix = ID_ALL_ALBUMS + ":";
+  if (!mediaId.startsWith(prefix)) return null;
+  const offset = Number(mediaId.slice(prefix.length));
+  return Number.isSafeInteger(offset) && offset > 0 ? offset : null;
+}
+
 /** The Subsonic call, with its parameters, that fills the browse row `mediaId`; null for a row that is not a list. */
 export function listRequest(mediaId: string): { endpoint: string; params: Record<string, string | number> } | null {
   switch (mediaId) {
     case ID_RECENT_ADDED: return { endpoint: "getAlbumList2", params: { type: "newest", size: RECENT_ALBUM_COUNT } };
     case ID_RECENT_PLAYED: return { endpoint: "getAlbumList2", params: { type: "recent", size: RECENT_ALBUM_COUNT } };
-    case ID_ALL_ALBUMS: return { endpoint: "getAlbumList2", params: { type: "alphabeticalByName", size: ALBUM_LIST_MAX } };
     case ID_ARTISTS: return { endpoint: "getArtists", params: {} };
   }
+  const offset = albumOffset(mediaId);
+  if (offset !== null) return { endpoint: "getAlbumList2", params: { type: "alphabeticalByName", size: ALBUM_LIST_MAX, offset } };
   if (mediaId.startsWith(PREFIX_ARTIST)) return { endpoint: "getArtist", params: { id: mediaId.slice(PREFIX_ARTIST.length) } };
   if (mediaId.startsWith(PREFIX_ALBUM)) return { endpoint: "getAlbum", params: { id: mediaId.slice(PREFIX_ALBUM.length) } };
   return null;
@@ -167,7 +176,18 @@ export function parseListing(mediaId: string, reply: Json): MediaBrowseItem[] {
       playable: true,
     }));
   }
-  return list(isObject(reply.albumList2) ? reply.albumList2.album : null).map(albumRow);
+  const albums = list(isObject(reply.albumList2) ? reply.albumList2.album : null).map(albumRow);
+  const offset = albumOffset(mediaId);
+  if (offset !== null && albums.length === ALBUM_LIST_MAX) {
+    // Reserve the last result as a lookahead. Fetch it again as the first
+    // album on the next page so the final page is never empty.
+    albums.pop();
+    albums.push({
+      mediaId: `${ID_ALL_ALBUMS}:${offset + albums.length}`,
+      title: "More albums", subtitle: "", browsable: true, playable: false,
+    });
+  }
+  return albums;
 }
 
 /** The song id a playable row carries, or null for any other row. */
@@ -214,9 +234,9 @@ export function md5Hex(input: string): string {
   return Array.from(new Uint8Array(out.buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function utf8Bytes(text: string): Uint8Array {
+function utf8Bytes(input: string): Uint8Array {
   const bytes: number[] = [];
-  for (const char of text) {
+  for (const char of input) {
     const code = char.codePointAt(0)!;
     if (code < 0x80) bytes.push(code);
     else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
