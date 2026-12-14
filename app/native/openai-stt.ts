@@ -261,6 +261,10 @@ export class OpenAiRealtimeSttClient implements CloudSttClient {
     for (const [id, item] of this.items) {
       if (!item.final) break;
       this.items.delete(id);
+      // An empty final tells dictation and Transcribe to commit the live
+      // preview. It may already contain later items, which will each get
+      // their own final. Drain past this gap and rebuild the preview below.
+      if (!item.text.trim() && this.items.size) continue;
       this.options.onTranscript({ text: item.text, isFinal: true, paragraphBreakAfter: item.paragraphBreakAfter });
     }
     if (this.items.size) {

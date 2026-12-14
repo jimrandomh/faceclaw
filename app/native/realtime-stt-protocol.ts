@@ -63,7 +63,7 @@ export function compatSessionUpdate(model: string, opts: { serverVad?: boolean }
  * WebSocket URL for a self-hosted server, or null when the settings don't
  * describe one. The host may carry a ws://, http://, wss:// or https:// prefix;
  * the secure ones select wss://. A blank port means 8000 (Speaches' default),
- * or 443 for a secure host.
+ * or 443 for a secure host. A port pasted with the host takes precedence.
  */
 export function selfHostedRealtimeUrl(input: { host: string; port: string; model: string }): string | null {
   let host = input.host.trim();
@@ -73,7 +73,12 @@ export function selfHostedRealtimeUrl(input: { host: string; port: string; model
   if (scheme) host = host.slice(scheme[0].length);
   host = host.replace(/\/+$/, "");
   if (!host || !model) return null;
-  const portText = input.port.trim();
+  // Accept a bare host, or a bracketed IPv6 address, with one optional
+  // port. Reject paths, credentials and queries before starting retries.
+  const authority = /^(\[[0-9a-f:.]+\]|[a-z0-9_][a-z0-9_.-]*)(?::(\d{1,5}))?$/i.exec(host);
+  if (!authority) return null;
+  host = authority[1]!;
+  const portText = authority[2] ?? input.port.trim();
   let port = secure ? 443 : 8000;
   if (portText) {
     if (!/^\d{1,5}$/.test(portText)) return null;
@@ -87,8 +92,7 @@ export type RealtimeErrorAction = "ignore" | "commit-rejected" | "disconnect" | 
 
 /**
  * How the client should react to a Realtime `error` event.
- * - ignore: advisory. Speaches reports "Specifying `session.<field>` is not
- *   supported" for fields it discards, then applies the rest of the update.
+ * - ignore: Speaches applies the session update despite the padding warning.
  * - commit-rejected: a commit on a (near-)empty buffer, e.g. a very quick
  *   push-to-talk tap, or a commit landing right after a server VAD commit.
  *   Nothing was committed, so one pending commit should be dropped.
@@ -99,10 +103,11 @@ export function classifyRealtimeError(
   error: { type?: string; code?: string | null; message?: string } | undefined,
 ): RealtimeErrorAction {
   const message = String(error?.message ?? "");
-  if (message.startsWith("Specifying `session.")) return "ignore";
-  if (message.startsWith("Error committing input audio buffer") || error?.code === "input_audio_buffer_commit_empty") {
+  if (error?.code === "rate_limit_exceeded" || error?.type === "server_error") return "disconnect";
+  if (message.startsWith("Specifying `session.turn_detection.prefix_padding_ms` is not supported.")) return "ignore";
+  if (error?.code === "input_audio_buffer_commit_empty" ||
+      message.startsWith("Error committing input audio buffer: buffer too small.")) {
     return "commit-rejected";
   }
-  if (error?.code === "rate_limit_exceeded" || error?.type === "server_error") return "disconnect";
   return "fatal";
 }

@@ -558,7 +558,7 @@ export const selfHostedHostSetting = new ConfigSettingString({
   editorTitle: "Speech-to-text server host (tailscale IP)",
   glassesEditTitle: "Edit STT server host",
   description:
-    "Hostname or IP address (e.g. a Tailscale address) of a machine running an OpenAI Realtime-compatible transcription server such as Speaches. Prefix with wss:// for TLS.",
+    "Hostname or IP address (e.g. a Tailscale address) of a machine running an OpenAI Realtime-compatible transcription server such as Speaches. Prefix with wss:// for TLS. A port included here overrides the port below.",
 });
 
 export const selfHostedPortSetting = new ConfigSettingString({

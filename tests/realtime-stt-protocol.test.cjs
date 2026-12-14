@@ -60,6 +60,11 @@ test('self-hosted URL builder', () => {
   assert.equal(url('WS://h'), `ws://h:8000${suffix}`);
   assert.equal(url('[fd7a::1]'), `ws://[fd7a::1]:8000${suffix}`);
   for (const port of ['0', '70000', 'abc', '80.5', '-1']) assert.equal(url('h', port), null, port);
+  assert.equal(url('wss://desk.test:8443'), `wss://desk.test:8443${suffix}`);
+  assert.equal(url('[fd7a::1]:8080'), `ws://[fd7a::1]:8080${suffix}`);
+  for (const host of ['desk:65536', 'desk:0', 'desk:abcd', 'h:8:8', 'h/path', 'h?x', 'h#x', 'u@h', 'a b']) {
+    assert.equal(url(host), null, host);
+  }
   assert.equal(url(''), null);
   assert.equal(url('ws://'), null);
   assert.equal(protocol.selfHostedRealtimeUrl({ host: 'h', port: '8000', model: '  ' }), null);
@@ -81,4 +86,55 @@ test('error classifier, with the exact Speaches strings', () => {
   assert.equal(classify({ type: 'invalid_request_error', message: "Model 'x' is not installed locally." }), 'fatal');
   assert.equal(classify({ type: 'invalid_request_error', message: 'Not Found' }), 'fatal');
   assert.equal(classify(undefined), 'fatal');
+});
+
+test('other session and commit errors still reach the caller', () => {
+  const classify = protocol.classifyRealtimeError;
+  assert.equal(classify({ message: 'Specifying `session.model` is not supported.' }), 'fatal');
+  assert.equal(classify({ message: 'Error committing input audio buffer: invalid format' }), 'fatal');
+  assert.equal(classify({ type: 'server_error', message: 'Error committing input audio buffer: buffer too small.' }), 'disconnect');
+});
+
+// Exercise the client with its native PCM encoder stubbed. The server can
+// finalize B while A is pending, so the live preview already includes B.
+test('failing an earlier segment never commits the next transcript twice', () => {
+  const ts = require('typescript');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { TranscriptModel } = require('../.test-build/app/apps/transcribe/transcript-model.js');
+  const source = fs.readFileSync(path.join(__dirname, '../app/native/openai-stt.ts'), 'utf8');
+  const context = { exports: {}, require: name => {
+    if (name === './cloud-stt') return { CLOUD_STT_SAMPLE_RATE: 16000 };
+    assert.equal(name, './realtime-stt-protocol');
+    return protocol;
+  } };
+  require('node:vm').runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+  }).outputText, context);
+  for (const completedFirst of [true, false]) {
+    const transcript = new TranscriptModel();
+    const finals = [];
+    const client = new context.exports.OpenAiRealtimeSttClient({
+      apiKey: '', onTranscript(event) {
+        transcript.accept(event);
+        if (event.isFinal) finals.push(event.text);
+      },
+    });
+    const receive = (type, id, data = {}) => client.handleMessage(JSON.stringify({ type, item_id: id, ...data }));
+    for (const id of ['A', 'B']) {
+      client.commitSegment();
+      receive('input_audio_buffer.committed', id);
+    }
+    const prefix = 'conversation.item.input_audio_transcription.';
+    if (completedFirst) receive(prefix + 'completed', 'B', { transcript: 'second' });
+    else receive(prefix + 'delta', 'B', { delta: 'sec' });
+    receive(prefix + 'failed', 'A');
+    if (!completedFirst) {
+      assert.equal(transcript.text, 'sec');
+      assert.deepEqual(finals, []);
+      receive(prefix + 'completed', 'B', { transcript: 'second' });
+    }
+    assert.equal(transcript.text, 'second');
+    assert.deepEqual(finals, ['second']);
+  }
 });
