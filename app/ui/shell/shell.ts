@@ -105,6 +105,7 @@ import {
   screenWidth,
 } from "./geometry";
 import type { AppSwitcherPosition } from "../dashboard-settings";
+import { getHiddenApps } from "../hidden-apps";
 import type { Viewport } from "../viewport";
 
 /**
@@ -133,6 +134,8 @@ import type { Viewport } from "../viewport";
 
 export type ShellWindow = {
   appId: string;
+  /** Launcher entry that controls this window's switcher visibility, if different from appId. */
+  launcherAppId?: string;
   windowId: string;
   title: string;
   /** Compositor surface this window renders to; configured at connect / launch. */
@@ -1353,7 +1356,7 @@ class Shell {
     const viewport = appViewportRect(heightMode, appId);
     let left = viewport.x, right = viewport.x + viewport.width;
     if (sidebarWidth(appId) > 0) {
-      const strip = sidebarContentSpan(this.windows.length);
+      const strip = sidebarContentSpan(this.switcherWindows().length);
       left = Math.min(left, strip.left);
       right = Math.max(right, strip.right);
     }
@@ -1451,7 +1454,10 @@ class Shell {
     const items = this.selectableStatusItems();
     const count = windows.length + items.length;
     if (!count) return;
-    let current = this.selectedIndex;
+    // A selected window the user hid has no icon: stepping starts from just
+    // outside the row, so forward lands on the first icon and back on the last.
+    let current = this.switcherIndex(windows);
+    if (current < 0) current = delta > 0 ? -1 : 0;
     const selected = this.selectedStatus;
     if (selected) {
       // Once its item has gone, the selection stands between the
@@ -1467,13 +1473,21 @@ class Shell {
     }
   }
 
+  /** The selected window's place among the switcher's icons, or -1 when it has none. */
+  private switcherIndex(windows: readonly ShellWindow[]): number {
+    const selected = this.windows[this.selectedIndex];
+    return selected ? windows.indexOf(selected) : -1;
+  }
+
   /**
    * Windows with an icon in the switcher: all of them, except a window
-   * opened just to show a selected status bar item.
+   * opened just to show a selected status bar item, and the apps the user
+   * hid (their windows stay open and can still be in front).
    */
   private switcherWindows(): ShellWindow[] {
     const hidden = this.selectedStatus?.transient ? this.selectedStatus.host : null;
-    return hidden ? this.windows.filter((window) => window !== hidden) : this.windows;
+    const hiddenApps = getHiddenApps();
+    return this.windows.filter((window) => window !== hidden && !hiddenApps.has(window.launcherAppId ?? window.appId));
   }
 
   /**
@@ -2195,14 +2209,15 @@ class Shell {
   }
 
   private chromeState(): ShellChromeState {
+    const switcherWindows = this.switcherWindows();
     return {
-      windows: this.switcherWindows().map((window) => ({
+      windows: switcherWindows.map((window) => ({
         windowId: window.windowId,
         title: window.title,
         attention: Boolean(this.attention.get(window.windowId)),
         drawIcon: window.drawIcon,
       })),
-      selectedIndex: this.selectedStatus ? -1 : this.selectedIndex,
+      selectedIndex: this.selectedStatus ? -1 : this.switcherIndex(switcherWindows),
       selectedStatusItem: this.selectedStatus?.item ?? null,
       focus: this.focus,
       foregroundHeightMode: this.foregroundWindow()?.heightMode ?? "min",
