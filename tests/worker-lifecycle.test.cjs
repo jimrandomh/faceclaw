@@ -68,7 +68,8 @@ test('an open worker context menu activates the pointed row once and closes', as
   const calls = [];
   const { WindowMenu } = load('app/ui/window-menu.ts');
   const menu = new WindowMenu({
-    windowId: 'worker', post() {}, title: () => 'Worker',
+    windowId: 'worker', title: () => 'Worker',
+    post(message) { if (message.type === 'system-menu-action') calls.push(message.action); },
     items: () => ['first', 'second'].map(label => ({
       label,
       onSelect: ctx => { calls.push(label); ctx.stack.pop(); },
@@ -86,6 +87,13 @@ test('an open worker context menu activates the pointed row once and closes', as
   await pointer(x, y + 1);
   await pointer(x, y + 1);
   assert.deepEqual(calls, ['second']);
+  assert.equal(menu.isOpen(), false);
+
+  menu.open();
+  menu.paint();
+  const [systemX, systemY] = textPositions.get('Voice input');
+  await pointer(systemX, systemY + 1);
+  assert.deepEqual(calls, ['second', 'voice-input']);
   assert.equal(menu.isOpen(), false);
 });
 
@@ -126,9 +134,9 @@ test('a late idle report cannot kill a reopened window, and background ownership
 
 test('Terminal stays alive only for a configured visible-layout widget and an enabled valid connection', () => {
   const settings = new Map();
-  const load = loader({}, { '../../native/settings-store': {
-    getStringSetting: (key, fallback) => settings.get(key) ?? fallback,
-  } });
+  const store = { getStringSetting: (key, fallback) => settings.get(key) ?? fallback };
+  // Under both of the paths it is imported by (the apps', and graphics/screen-size.ts's).
+  const load = loader({}, { '../../native/settings-store': store, '../native/settings-store': store });
   const { hasTerminalBackgroundWork } = load('app/apps/terminal/background.ts');
   settings.set('terminal.connections', JSON.stringify([{ id: 'test', url: 'g2mirror://token@localhost', enabled: true }]));
   assert.equal(hasTerminalBackgroundWork(), false);
@@ -137,6 +145,11 @@ test('Terminal stays alive only for a configured visible-layout widget and an en
   settings.delete('glanceboard.quadrants.slot.1'); settings.set('glanceboard.quadrants.slot.5', 'terminal');
   assert.equal(hasTerminalBackgroundWork(), false);
   settings.set('glanceboard.layout', '2x3'); assert.equal(hasTerminalBackgroundWork(), true);
+  // A RayNeo iO's board has the first four slots whatever the Layout setting says.
+  settings.set('deviceType', 'rayneo-io'); assert.equal(hasTerminalBackgroundWork(), false);
+  settings.set('glanceboard.quadrants.slot.1', 'terminal'); assert.equal(hasTerminalBackgroundWork(), true);
+  settings.delete('glanceboard.quadrants.slot.1'); settings.delete('deviceType');
+  assert.equal(hasTerminalBackgroundWork(), true);
   for (const connections of [[], [{ id: 'test', url: 'invalid' }], [{ id: 'test', url: 'g2mirror://token@localhost', enabled: false }]]) {
     settings.set('terminal.connections', JSON.stringify(connections)); assert.equal(hasTerminalBackgroundWork(), false);
   }

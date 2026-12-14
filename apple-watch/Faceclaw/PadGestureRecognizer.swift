@@ -7,7 +7,7 @@ enum PadEvent: Equatable {
     case press
     case tap
     case doubleTap
-    /** A tap whose immediate second press was held: the G2 tap-then-hold gesture. */
+    /** A tap whose immediate second press was held: the G2 tap-then-hold gesture. Ends with longPressEnd, as a hold does. */
     case shortThenLongPress
     case longPressStart
     case longPressEnd
@@ -25,8 +25,9 @@ enum PadEvent: Equatable {
 
  It has no clock of its own. The owner passes the time with each event and calls
  `advance(to:)` once `deadline` passes, which is what makes it testable.
- Every longPressStart is paired with a longPressEnd, whatever ends the touch:
- the phone treats a start without a release as a hold still in progress.
+ Every longPressStart and every shortThenLongPress is paired with a
+ longPressEnd, whatever ends the touch: the phone treats one without a release
+ as a hold still in progress.
  */
 final class PadGestureRecognizer {
     struct Timing {
@@ -97,7 +98,7 @@ final class PadGestureRecognizer {
             onEvent(.longPressEnd)
         case let .secondTouch(held):
             reset()
-            if !held { onEvent(.doubleTap) }
+            onEvent(held ? .longPressEnd : .doubleTap)
         case .idle, .awaitingSecondTouch:
             break
         }
@@ -130,9 +131,9 @@ final class PadGestureRecognizer {
         let cancelled = phase
         reset()
         switch cancelled {
-        case .holding: onEvent(.longPressEnd)
+        case .holding, .secondTouch(held: true): onEvent(.longPressEnd)
         case .awaitingSecondTouch: onEvent(.tap)
-        case .idle, .firstTouch, .secondTouch: break
+        case .idle, .firstTouch, .secondTouch(held: false): break
         }
     }
 

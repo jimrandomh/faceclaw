@@ -197,6 +197,20 @@ class BleProtocol {
 
         const val NAV_CMD_COMPASS_CALIBRATION_COMPLETE: Int = 17
 
+        // CompassEvent's diagnostics, as the G2 firmware's compass report carries them (g2flash
+        // patches/compass.c). Keep in sync with it and with app/native/compass-types.ts.
+        /** A diagnostic the glasses did not report. */
+        const val COMPASS_DIAGNOSTIC_UNAVAILABLE: Int = -1
+
+        /** orientationSource: the heading came from the accelerometer and magnetometer (no gyroscope). */
+        const val COMPASS_SOURCE_GMRV: Int = 2
+
+        /** diagnosticFlags: the accelerometer + magnetometer heading is valid. */
+        const val COMPASS_FLAG_GMRV_VALID: Int = 0x02
+
+        /** diagnosticFlags: the diagnostics are of the same sample as the heading. */
+        const val COMPASS_FLAG_SAMPLE_MATCHED: Int = 0x80
+
         const val EVEN_AI_CMD_CTRL: Int = 1
 
         const val EVEN_AI_STATUS_WAKE_UP: Int = 1

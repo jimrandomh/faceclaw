@@ -28,11 +28,12 @@ function shellDeclarations() {
     s.declarationList.declarations.some((d) => d.name.getText(source) === 'SWITCHER_SWIPES'));
   const shell = source.statements.find((s) => ts.isClassDeclaration(s) && s.name?.text === 'Shell');
   const methods = shell.members.filter((s) => [
-    'receiveInput', 'routeInput', 'handleSidebarInput', 'startNeuralBandDictation', 'stopNeuralBandDictation',
+    'receiveInput', 'routeInput', 'wakeByGesture', 'wakeFocusFor', 'handleSidebarInput', 'startNeuralBandDictation', 'stopNeuralBandDictation',
     'openVoiceDialog', 'resetNeuralBandInput', 'hitTestOverlay', 'startKeyboardInput', 'focusedKeyboardInput',
   ].includes(s.name?.getText(source)));
   const context = { exports: {}, acceptInput: monitor.acceptInput, runWithFrame: (_frameId, fn) => fn(),
-    switcherPosition: () => 'bottom',
+    switcherPosition: () => 'bottom', wakeGestureDestination: () => 'switcher',
+    ...load('app/g2/wake-gestures.ts'),
     ...load('app/ui/gestures.ts'),
     makeInputEvent: (payload) => ({ ...payload, timestampMs: 12345678 }),
     ...load('app/g2/events.ts') };
@@ -155,7 +156,7 @@ test('Neural Band Back is inert at the switcher root and while the display sleep
     const s = new Shell();
     Object.assign(s, {
       screenOn, lastInput: null, focus: 'sidebar', stack: { isAtBase: () => true },
-      syncInputFocus() {}, cancelEscapeMenuTimer() {},
+      syncInputFocus() {},
       sleep() { assert.fail('Back put the display to sleep'); },
       wake() { assert.fail('Back woke the display'); },
     });
@@ -173,7 +174,7 @@ test('Neural Band Back reaches an open overlay or app using the existing back ge
       screenOn: true, lastInput: null, focus: 'window',
       stack: { isAtBase: () => !overlayOpen, handleInput: input => overlayInputs.push(input) },
       foregroundWindow: () => ({ handleInput: input => appInputs.push(input) }),
-      syncInputFocus() {}, cancelEscapeMenuTimer() {},
+      syncInputFocus() {},
     });
     await s.receiveInput({ ...event('back'), source: 'neural-band' });
     assert.deepEqual(overlayInputs.map(input => input.type), overlayOpen ? ['double-click'] : []);
@@ -188,7 +189,7 @@ test('Neural Band horizontal swipes preserve spatial motion and never confirm or
   const window = { acceptsDirectional: true, handleInput(input) { delivered.push(input); } };
   Object.assign(s, {
     screenOn: true, focus: 'window', foregroundWindow: () => window,
-    stack: { isAtBase: () => true }, syncInputFocus() {}, cancelEscapeMenuTimer() {},
+    stack: { isAtBase: () => true }, syncInputFocus() {},
   });
   const left = { ...event('swipe-left'), source: 'neural-band' };
   const right = { ...event('swipe-right'), source: 'neural-band' };
@@ -218,7 +219,7 @@ test('Neural Band index hold releases only the original dictation and cancels on
   Object.assign(s, {
     screenOn: true, focus: 'window', config: {}, foregroundWindow: () => foreground,
     stack: { isAtBase: () => true, remove() { assert.fail('unrelated voice capture removed'); } },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {},
+    syncInputFocus() {},
   });
   const band = (type) => ({ ...event(type), source: 'neural-band' });
   await s.receiveInput(band('index-hold-end'));
@@ -245,7 +246,7 @@ test('Neural Band release during microphone preparation prevents a late recordin
   Object.assign(s, {
     screenOn: true, focus: 'window', config: { prepareVoiceCapture, requestShellRender() {} },
     foregroundWindow: () => undefined, stack: { isAtBase: () => true },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {}, openVoiceDialogNow() { opened++; },
+    syncInputFocus() {}, openVoiceDialogNow() { opened++; },
   });
   const band = (type) => ({ ...event(type), source: 'neural-band' });
   await s.receiveInput(band('index-hold-start'));
@@ -270,7 +271,7 @@ test('Neural Band shell dictation finalizes on release and discards on cancellat
       this.activeVoiceLayer = { endCapture: () => { this.activeVoiceLayer = null; actions.push('finish'); } };
       return this.activeVoiceLayer;
     },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {},
+    syncInputFocus() {},
   });
   const band = (type) => ({ ...event(type), source: 'neural-band' });
   await s.receiveInput(band('index-hold-start'));
@@ -288,10 +289,10 @@ test('Neural Band middle shortcuts only focus the switcher, launcher, or system 
   const actions = [];
   let overlay = false;
   Object.assign(s, {
-    screenOn: true, focus: 'window', foregroundWindow: () => undefined,
+    screenOn: true, focus: 'window', foregroundWindow: () => ({ windowId: 'launcher' }),
     stack: { isAtBase: () => !overlay, handleInput() { assert.fail('shortcut activated overlay'); } },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {}, yieldFocusToSidebar() { actions.push('switcher'); },
-    focusWindow(id) { actions.push(id); }, openEscapeMenu() { actions.push('system-menu'); },
+    syncInputFocus() {}, yieldFocusToSidebar() { actions.push('switcher'); },
+    focusWindow(id) { actions.push(id); }, openFallbackSystemMenu(id) { assert.equal(id, 'launcher'); actions.push('system-menu'); },
   });
   for (const atOverlay of [false, true]) {
     overlay = atOverlay;
@@ -307,7 +308,7 @@ test('physical R1 double-click still sleeps from the switcher and wakes the disp
   const s = new Shell();
   Object.assign(s, {
     screenOn: true, lastInput: null, focus: 'sidebar', stack: { isAtBase: () => true },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {}, userWakeFocus: () => 'sidebar',
+    syncInputFocus() {}, userWakeFocus: () => 'sidebar',
     sleep() { this.screenOn = false; },
     wake() { this.screenOn = true; },
   });
@@ -322,7 +323,7 @@ test('a mapped Band double click goes back in an app and sleeps from the switche
   const s = new Shell();
   Object.assign(s, {
     screenOn: true, focus: 'window', stack: { isAtBase: () => true },
-    syncInputFocus() {}, cancelEscapeMenuTimer() {},
+    syncInputFocus() {},
     foregroundWindow: () => ({
       handleInput: async (input) => {
         assert.equal(input.type, 'double-click');

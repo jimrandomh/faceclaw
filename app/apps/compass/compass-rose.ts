@@ -5,7 +5,7 @@
  * own the magnetometer lifecycle and the readout text around it.
  */
 import { GrayImage } from "../../graphics/image";
-import { type CompassDiagnostics } from "../../native/compass-types";
+import { COMPASS_ACCURACY_MAX, COMPASS_FLAG_SAMPLE_MATCHED, type CompassDiagnostics } from "../../native/compass-types";
 import { normalizeHeading } from "./calibration";
 
 /**
@@ -112,10 +112,10 @@ export function cardinalDirection(heading: number): string {
  * calibration screen.
  */
 export function magneticAccuracyDots(diagnostics: CompassDiagnostics | null): string | null {
-  const accuracy = diagnostics && (diagnostics.flags & 0x80) ? diagnostics.magneticAccuracy : -1;
+  const accuracy = diagnostics && (diagnostics.flags & COMPASS_FLAG_SAMPLE_MATCHED) ? diagnostics.magneticAccuracy : -1;
   if (accuracy < 0) return null;
-  const filled = Math.min(3, accuracy);
-  return "●".repeat(filled) + "○".repeat(3 - filled);
+  const filled = Math.min(COMPASS_ACCURACY_MAX, accuracy);
+  return "●".repeat(filled) + "○".repeat(COMPASS_ACCURACY_MAX - filled);
 }
 
 interface Point {

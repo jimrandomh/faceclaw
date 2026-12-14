@@ -500,10 +500,12 @@ export class MainViewModel extends RemoteControlsViewModel {
   // The dialog lives on the glasses (ui/shell/keyboard-input.ts); the panel
   // is the phone's end of it, bound to keyboardInputModel (shared with iOS).
   // Its text is the panel's own state, never echoed back from the controller
-  // (see setActiveTextSettingValue for why); it is cleared whenever a dialog
-  // opens or closes.
+  // (see setActiveTextSettingValue for why). Once cleared on close, typing
+  // into the still-focused field opens a new dialog just like the button.
 
-  readonly keyboardInputModel = new KeyboardInputViewModel();
+  readonly keyboardInputModel = new KeyboardInputViewModel(() => {
+    if (!this.isTextSettingEditorActive) this.onKeyboardTap();
+  });
 
   get keyboardInputActive(): boolean {
     return this._keyboardInputActive;
@@ -1041,7 +1043,8 @@ export class MainViewModel extends RemoteControlsViewModel {
   // ---- the phone's own controller: touchpad, d-pad, mirror touch ----
   //
   // Everything here is the watch scheme (origin "watch"): spatial swipes,
-  // tap = select, double-tap / two fingers = back, hold = menu. The ring pad
+  // tap = select, double-tap / two fingers = back, hold = long press, tap
+  // then hold = context menu (a hold on the mirror too). The ring pad
   // above stays on the ring's own scheme.
 
   private padTwoFingerDown = false;

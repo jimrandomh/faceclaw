@@ -415,7 +415,7 @@ export class NightscoutLayer implements Layer {
   }
 
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
-    // The menu lives on the window's long-press menu (see nightscoutMenuItems);
+    // The menu lives on the window's context menu (see nightscoutMenuItems);
     // double-click at the app root is handled by the yield wrapper.
     if (event.type === "double-click") {
       ctx.stack.pop();
@@ -423,7 +423,7 @@ export class NightscoutLayer implements Layer {
   }
 }
 
-/** App-specific entries for the window's long-press menu. */
+/** App-specific entries for the window's context menu. */
 export function nightscoutMenuItems(): MenuItem[] {
   return [
     {

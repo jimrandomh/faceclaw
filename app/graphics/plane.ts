@@ -14,6 +14,12 @@ import { GrayImage, type DeferredDraw, type PlacedImage } from "./image";
 export type Plane = {
   shellKey?: number;
   depth?: number;
+  /**
+   * Brightness factor (0..1; default 1, none) for everything the planes
+   * before this one drew, applied where the planes are composited: by the
+   * glasses as they draw a plane with stereo depth or a shell layer, or by
+   * flattenPlanes. Planes a LayerStack has dimmed already carry none.
+   */
   dimUnderneath?: number;
   image: GrayImage;
   /**
@@ -39,7 +45,8 @@ export function dimPlanes(planes: readonly Plane[], factor: number): Plane[] {
  * (0 = transparent) and then its glyphs on top. A later plane's raster covers
  * an earlier plane's glyphs — this is what lets an overlay plane occlude text
  * beneath it, which raster drawn into the *same* image cannot do (glyphs
- * always render above their own image's raster).
+ * always render above their own image's raster). A plane's dimUnderneath
+ * dims what the planes before it drew.
  *
  * The output size defaults to the planes' joint extent (in practice the base
  * plane's size, since overlays share its dimensions).
@@ -56,8 +63,10 @@ export function flattenPlanes(
     return only.image.withDrawsBaked();
   }
 
-  const target = new GrayImage(width, height, 0);
+  let target = new GrayImage(width, height, 0);
   for (const plane of planes) {
+    // What the planes so far drew dims under a plane that asks for it.
+    if ((plane.dimUnderneath ?? 1) < 1) target = target.dimmed(plane.dimUnderneath!);
     // Baking first (rather than bitBlt's glyph carry-over) is what enforces
     // the plane ordering: the next plane's raster must be able to cover this
     // plane's glyphs.
@@ -74,13 +83,21 @@ export function flattenPlanes(
  * The list preserves the draws' identity
  * so the texture-cache pipeline can replay them as on-glasses cached draws
  * (see graphics/glyph-wire.ts).
+ *
+ * A plane with stereo depth stays out of the image: it becomes a retained
+ * depth image the glasses draw over the screen. Its dimUnderneath goes with
+ * that drawing, so the planes under it are in the image as painted and the
+ * glasses dim them as they draw (opening a menu sends no dimmed copy of the
+ * window under it).
  */
 export function flattenPlanesWithDraws(
   planes: readonly Plane[],
   size?: { width: number; height: number },
 ): { image: GrayImage; draws: DeferredDraw[] } {
   const rasters = planes.map(p => p.image.withDrawsBaked(false));
-  const image = flattenPlanes(planes.map((plane, i) => ({ ...plane, image: plane.depth ? new GrayImage(plane.image.width, plane.image.height) : rasters[i]! })), size);
+  const image = flattenPlanes(planes.map((plane, i) => plane.depth
+    ? { ...plane, image: new GrayImage(plane.image.width, plane.image.height), dimUnderneath: 1 }
+    : { ...plane, image: rasters[i]! }), size);
   const draws: DeferredDraw[] = [];
   for (const [index, plane] of planes.entries()) {
     const retained: DeferredDraw[] = [];
@@ -94,8 +111,9 @@ export function flattenPlanesWithDraws(
       if (right >= left) {
         const crop = new GrayImage(right-left+1,bottom-top+1);
         for(let y=0;y<crop.height;y++) crop.pixels.set(raster.pixels.subarray((y+top)*raster.width+left,(y+top)*raster.width+right+1),y*crop.width);
+        const dimUnderneath = (plane.dimUnderneath ?? 1) < 1 ? plane.dimUnderneath : undefined;
         retained.push({ kind: "image", source: crop, x: left, y: top,
-          presentation: { mode: "masked-image", depth: plane.depth } });
+          presentation: { mode: "masked-image", depth: plane.depth, ...(dimUnderneath === undefined ? {} : { dimUnderneath }) } });
       }
     }
     const planeDraws = plane.depth ? [...retained, ...plane.image.draws.filter(d => d.kind === "image" && d.presentation).map(d => {
@@ -144,6 +162,6 @@ export function flattenPlanesWithDraws(
  */
 export function planesFingerprint(planes: readonly Plane[]): string {
   return planes
-    .map((plane) => `${plane.depth ?? 0}:${plane.x},${plane.y}+${plane.image.width}x${plane.image.height}:${plane.image.fingerprint()}`)
+    .map((plane) => `${plane.depth ?? 0}:${plane.dimUnderneath ?? 1}:${plane.x},${plane.y}+${plane.image.width}x${plane.image.height}:${plane.image.fingerprint()}`)
     .join("|");
 }

@@ -191,9 +191,9 @@ object G1Smp {
         return out
     }
 
-    /** One ATT write at most [mtu] - 3 bytes long; MCUmgr joins them again. */
+    /** One ATT write at a time, each as long as the link and an attribute allow; MCUmgr joins them again. */
     fun split(frame: ByteArray, mtu: Int): List<ByteArray> {
-        val size = maxOf(mtu - 3, 20)
+        val size = attWriteCapacity(mtu)
         return (frame.indices step size).map { frame.copyOfRange(it, minOf(it + size, frame.size)) }
     }
 

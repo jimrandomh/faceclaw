@@ -1,7 +1,7 @@
 import { type GrayImage } from "../../../graphics/image";
 import { hasLocationPermission } from "../../../native/location-permissions";
 import { addCompassListener, COMPASS_CHANGED, setCompassEnabled, type CompassDiagnostics } from "../../../native/compass";
-import { isCompassCalibrated, normalizeHeading } from "../../compass/calibration";
+import { isCompassCalibrated, needsCalibrationTurn, normalizeHeading } from "../../compass/calibration";
 import {
   cardinalDirection,
   createCompassBackground,
@@ -13,17 +13,18 @@ import {
 import { getDeclinationAvailability, onDeclinationChanged, refreshDeclination } from "../../compass/declination";
 import { getNorthReference, resolveHeading } from "../../compass/heading";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
 /** Owner token for the refcounted magnetometer, distinct from the Compass app's. */
 const COMPASS_OWNER = "glanceboard";
+/**
+ * Room above the readout and under the rose: less than the card's padding at
+ * its sides, since neither the centred text nor the rose's rim runs along an
+ * edge. The calibration dots, top right, sit as far down.
+ */
 const TOP_PAD = 4;
 const BOTTOM_PAD = 4;
-const EDGE_PAD = 8;
 const MAX_ROSE_RADIUS = 60;
-/** Inset of the top-right magnetometer calibration dots from the card edges. */
-const ACCURACY_TOP_PAD = TOP_PAD;
-const ACCURACY_RIGHT_PAD = EDGE_PAD;
 
 /**
  * The Compass app's rose at card size: heading readout above, tilted rose
@@ -70,12 +71,13 @@ export class CompassWidget implements GlanceWidget {
 
   private statusText(): string | null {
     if (this.rawHeading === null) return "Waiting for compass";
-    if (!isCompassCalibrated()) return "Uncalibrated";
+    if (!isCompassCalibrated() || needsCalibrationTurn(this.diagnostics)) return "Uncalibrated";
     if (getNorthReference() === "true" && getDeclinationAvailability() !== "available") return "Magnetic";
     return null;
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const edgePad = card.padding;
     const medium = glanceFont.medium();
     const small = glanceFont.small();
     const { width, height } = image;
@@ -90,7 +92,7 @@ export class CompassWidget implements GlanceWidget {
       cx,
       topClearance: TOP_PAD + textHeight + 4,
       bottomPad: BOTTOM_PAD,
-      edgePad: EDGE_PAD,
+      edgePad,
       maxRadius: MAX_ROSE_RADIUS,
       minRadius: 16,
     });
@@ -111,7 +113,7 @@ export class CompassWidget implements GlanceWidget {
     }
     const accuracyDots = magneticAccuracyDots(this.diagnostics);
     if (accuracyDots) {
-      image.drawText(small, width - ACCURACY_RIGHT_PAD - small.measureText(accuracyDots), ACCURACY_TOP_PAD, accuracyDots, 175);
+      image.drawText(small, width - edgePad - small.measureText(accuracyDots), TOP_PAD, accuracyDots, 175);
     }
   }
 }

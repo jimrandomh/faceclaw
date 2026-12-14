@@ -26,6 +26,11 @@ export const KEYBOARD_RECORD_CHUNK = 96;
 export const KEYBOARD_BODY_MAX = 512;
 /** Largest control body after the 8-byte prefix. */
 export const KEYBOARD_CONTROL_BODY_MAX = 72;
+/** Faceclaw/46, patches/keyboard_core.h. Older STATUS records have a zero handle. */
+export const KEYBOARD_CAP_BONDS = 1;
+export const KEYBOARD_BOND_LIMIT = 5;
+const DB_LIMIT = 10;
+const BOND_SIZE = 8;
 
 export const KeyboardOp = {
   query: 0,
@@ -41,6 +46,8 @@ export const KeyboardOp = {
   read: 10,
   write: 11,
   watch: 12,
+  listBonds: 13,
+  forget: 14,
 } as const;
 export type KeyboardOpCode = (typeof KeyboardOp)[keyof typeof KeyboardOp];
 
@@ -50,6 +57,7 @@ export const KeyboardKind = {
   input: 3,
   dm: 4,
   advert: 5,
+  bonds: 6,
 } as const;
 
 /** Control error codes, carried in a STATUS record's `code`. */
@@ -64,6 +72,9 @@ export const KeyboardError = {
   notEncrypted: 7,
   timeout: 8,
   noMemory: 9,
+  bondsFull: 10,
+  unknownBond: 11,
+  storeFailed: 12,
 } as const;
 
 export function keyboardErrorName(code: number): string {
@@ -78,6 +89,9 @@ export function keyboardErrorName(code: number): string {
     case KeyboardError.notEncrypted: return "not encrypted";
     case KeyboardError.timeout: return "timeout";
     case KeyboardError.noMemory: return "allocation failure";
+    case KeyboardError.bondsFull: return "pairing table full";
+    case KeyboardError.unknownBond: return "pairing unavailable";
+    case KeyboardError.storeFailed: return "could not erase pairing";
     default: return `error ${code}`;
   }
 }
@@ -119,7 +133,7 @@ export const le16 = (v: number): number[] => [v & 255, (v >>> 8) & 255];
 
 /** A field-130 control record. The session wraps it in the settings package. */
 export function keyboardControl(op: number, request: number, epoch: number, body: readonly number[] = []): Uint8Array {
-  if (!Number.isInteger(op) || op < 0 || op > KeyboardOp.watch || body.length > KEYBOARD_CONTROL_BODY_MAX) {
+  if (!Number.isInteger(op) || op < 0 || op > KeyboardOp.forget || body.length > KEYBOARD_CONTROL_BODY_MAX) {
     throw new Error("Keyboard control bounds");
   }
   return Uint8Array.from([75, 66, KEYBOARD_PROTOCOL_VERSION, op, ...le16(request), ...le16(epoch), ...body]);
@@ -174,7 +188,7 @@ export class KeyboardRecords {
     const total = u16(p, 16);
     const offset = u16(p, 18);
     const n = p.length - KEYBOARD_RECORD_HEADER;
-    if (r.kind < KeyboardKind.status || r.kind > KeyboardKind.advert || total > KEYBOARD_BODY_MAX ||
+    if (r.kind < KeyboardKind.status || r.kind > KeyboardKind.bonds || total > KEYBOARD_BODY_MAX ||
         offset + n > total || (total > 0 && n === 0)) {
       return invalid();
     }
@@ -209,6 +223,31 @@ export class KeyboardRecords {
 
 /** BLE address types as the controller reports them. */
 export const KEYBOARD_ADDRESS_TYPES = ["public", "random", "public-identity", "random-identity"] as const;
+
+export type KeyboardAddress = { addressType: number; address: string };
+export type KeyboardBond = KeyboardAddress & { active: boolean };
+export type KeyboardBonds = { central: number; peripheral: number; bonds: KeyboardBond[] };
+
+/** The controller may report a resolved identity (2/3) for a stored public/random address (0/1). */
+export function sameKeyboardAddress(a: KeyboardAddress, b: KeyboardAddress): boolean {
+  return (a.addressType & 1) === (b.addressType & 1) && a.address.toLowerCase() === b.address.toLowerCase();
+}
+
+/** Counts include protected slots. Only eligible identities follow, never keys or DB indices. */
+export function parseKeyboardBonds(body: Uint8Array): KeyboardBonds | null {
+  if (body.length < 2 || (body.length - 2) % BOND_SIZE !== 0) return null;
+  const central = body[0]!, peripheral = body[1]!;
+  if (central + peripheral > DB_LIMIT || (body.length - 2) / BOND_SIZE > central) return null;
+  const bonds: KeyboardBond[] = [];
+  for (let i = 2; i < body.length; i += BOND_SIZE) {
+    const addressType = body[i]!, active = body[i + 7]!;
+    if (addressType >= KEYBOARD_ADDRESS_TYPES.length || active > 1) return null;
+    const address = formatKeyboardAddress(body.subarray(i + 1, i + 7));
+    if (bonds.some((b) => (active && b.active) || sameKeyboardAddress(b, { address, addressType }))) return null;
+    bonds.push({ addressType, address, active: !!active });
+  }
+  return { central, peripheral, bonds };
+}
 
 /** One advertiser seen during a scan (an ADVERT record's body, parsed). */
 export type KeyboardAdvert = {

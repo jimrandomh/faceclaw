@@ -6,7 +6,7 @@ import { GrayImage, grayToNibble } from "../../graphics/image";
 import { type Plane } from "../../graphics/plane";
 import { renderIcon, type IconName } from "../../graphics/icons";
 import { InputEvent } from "../../ui/gestures";
-import { IconGrid, ICON_GRID_ICON_SIZE, iconGridRowHeight } from "../../ui/icon-grid";
+import { IconGrid, iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
 import { MenuLayer, type MenuItem } from "../../ui/menu";
 import { menuAnimationDurationMs, nextAnimationToken } from "../../ui/menu-animation-pref";
@@ -29,6 +29,8 @@ export type LauncherAppEntry = {
   label: string;
   icon: IconName;
   uninstallable?: boolean;
+  /** For an app with a dashboard card: the app id that opens the card in a window of its own. */
+  cardAppId?: string;
   /** Dynamic artwork for installed apps; icon remains the fallback. */
   renderIcon?: (size: number) => GrayImage | null;
   iconKey?: string;
@@ -83,11 +85,12 @@ function appCell(app: LauncherAppEntry): LauncherAppCell {
 }
 
 function describeEntry(entry: LauncherGridEntry) {
+  const size = iconGridIconSize();
   return {
     label: entry.label,
     icon: entry.kind === "app"
-      ? entry.renderIcon?.(ICON_GRID_ICON_SIZE) ?? renderIcon(entry.icon, ICON_GRID_ICON_SIZE)
-      : renderIcon("folder-filled", ICON_GRID_ICON_SIZE),
+      ? entry.renderIcon?.(size) ?? renderIcon(entry.icon, size)
+      : renderIcon("folder-filled", size),
   };
 }
 
@@ -233,7 +236,20 @@ class LauncherGridLayer implements Layer {
   menuItems(): MenuItem[] {
     const entry = this.folder ? this.folder.selectedApp : this.grid.selectedItem;
     if (!entry || entry.kind !== "app") return [];
+    const app = this.options.apps().find((candidate) => candidate.appId === entry.appId);
+    const cardAppId = app?.cardAppId;
     return [
+      ...(cardAppId
+        ? [{
+            label: "Open card",
+            onSelect: async (ctx: LayerContext) => {
+              ctx.stack.pop();
+              // As for an app launched from a folder: the folder is simply gone.
+              this.closeFolder(ctx.stack, false);
+              await this.launch(cardAppId);
+            },
+          } satisfies MenuItem]
+        : []),
       {
         label: "Move to folder",
         onSelect: (ctx) => {
@@ -243,7 +259,7 @@ class LauncherGridLayer implements Layer {
           );
         },
       },
-      ...(this.options.apps().find((app) => app.appId === entry.appId)?.uninstallable
+      ...(app?.uninstallable
         ? [{
             label: "Uninstall",
             onSelect: (ctx: LayerContext) => {

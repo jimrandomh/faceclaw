@@ -49,18 +49,37 @@ test("dismiss hides from any state", () => {
   assert.deepEqual(reduceGlance(shown, { type: "dismiss" }, T0), GLANCE_HIDDEN);
 });
 
-test("gesture mapping: taps press, head-tilt tilts, both long-press gestures hold, double-tap dismisses only a visible board", () => {
+test("gesture mapping: taps press, head-tilt tilts, and a wake gesture shows the board only when set to it", () => {
   assert.deepEqual(glanceEventForGesture("click", false), { type: "press" });
   assert.deepEqual(glanceEventForGesture("head-tilt", false), { type: "tilt" });
   assert.deepEqual(glanceEventForGesture("head-down", true), { type: "head-down" });
   assert.equal(glanceEventForGesture("head-down", false), null);
-  assert.deepEqual(glanceEventForGesture("long-press", false), { type: "hold" });
-  assert.deepEqual(glanceEventForGesture("short-then-long-press", false), { type: "hold" });
-  assert.deepEqual(glanceEventForGesture("short-then-long-press", true), { type: "hold" });
   assert.deepEqual(glanceEventForGesture("long-press-release", true), { type: "release" });
-  assert.equal(glanceEventForGesture("double-click", false), null);
-  assert.deepEqual(glanceEventForGesture("double-click", true), { type: "dismiss" });
   assert.equal(glanceEventForGesture("scroll-up", true), null);
+  // Set to the board: both holds hold it up, a double-tap toggles it.
+  for (const visible of [false, true]) {
+    assert.deepEqual(glanceEventForGesture("long-press", visible, true), { type: "hold" });
+    assert.deepEqual(glanceEventForGesture("short-then-long-press", visible, true), { type: "hold" });
+    assert.deepEqual(glanceEventForGesture("double-click", visible, true), { type: "toggle" });
+  }
+  // Set to something else: none of the board's business, except to get out of the way.
+  for (const gesture of ["long-press", "short-then-long-press", "double-click"]) {
+    assert.equal(glanceEventForGesture(gesture, false, false), null);
+    assert.deepEqual(glanceEventForGesture(gesture, true, false), { type: "dismiss" });
+    assert.equal(glanceEventForGesture(gesture, false), null, "not set to the board unless told so");
+  }
+});
+
+test("a toggle shows the board as a press does, and the next one hides it", () => {
+  const shown = reduceGlance(GLANCE_HIDDEN, { type: "toggle" }, T0);
+  assert.deepEqual(shown, reduceGlance(GLANCE_HIDDEN, { type: "press" }, T0));
+  assert.deepEqual(reduceGlance(shown, { type: "toggle" }, T0 + 500), GLANCE_HIDDEN);
+  assert.equal(reduceGlance(GLANCE_HIDDEN, { type: "toggle" }, T0, 7000).hideAtMs, T0 + 7000);
+  // It ends a head-tilt showing too, but not a hold, which ends with its release.
+  const tilted = reduceGlance(GLANCE_HIDDEN, { type: "tilt" }, T0);
+  assert.deepEqual(reduceGlance(tilted, { type: "toggle" }, T0 + 500), GLANCE_HIDDEN);
+  const held = reduceGlance(GLANCE_HIDDEN, { type: "hold" }, T0);
+  assert.equal(reduceGlance(held, { type: "toggle" }, T0 + 500), held);
 });
 
 test("the press timeout is the host's when supplied", () => {

@@ -9,8 +9,6 @@ import type { RawInputEvent } from "../../native/faceclaw-communicator";
 import {
   directionalFallback,
   type DirectionalInputEvent,
-  GESTURE_SHORT_THEN_LONG_PRESS,
-  gestureHints,
   InputEvent,
   type InputEventPayload,
   type InputSource,
@@ -21,7 +19,7 @@ import {
 import type { KeyEvent } from "../../g2/keyboard/keys";
 import { Layer, LayerActions, LayerContext, LayerStack, noopLayerActions } from "../layers";
 import { CONTEXT_MENU_DIM, MenuLayer, type MenuItem } from "../menu";
-import { VoiceInputLayer, type VoiceSendTarget } from "./voice-input";
+import { VoiceInputLayer, type VoiceInputLayerOptions, type VoiceSendTarget } from "./voice-input";
 import { KeyboardInputLayer, type KeyboardInputSession, type KeyboardInputVisibility } from "./keyboard-input";
 import { voiceActivity } from "./voice-activity";
 import { AssistantLayer } from "./assistant";
@@ -46,7 +44,6 @@ import {
   assistantSkipConfirmationSetting,
   veniceWebSearchSetting,
   batteryIndicatorSettingsKey,
-  brightnessSetting,
   newNotificationDisplaySetting,
   newNotificationDisplayTimeoutMs,
   onAnySettingChanged,
@@ -56,9 +53,25 @@ import {
   statusBarVisibilitySetting,
   timeFormatSetting,
   wakeWordActionSetting,
-  wakeToLastAppSetting,
   windowBorderSetting,
 } from "../dashboard-settings";
+import {
+  regularUiDestination,
+  wakeGestureForInput,
+  wakeGestureIsHeld,
+  type ListenUntil,
+  type WakeDestination,
+  type WakeGesture,
+} from "../../g2/wake-gestures";
+import { wakeGestureDestination, wakeGestures, wakeListenUntil } from "../wake-gesture-settings";
+import { longPressActionSetting, longPressListenUntilSetting } from "../long-press-settings";
+import {
+  initialSystemMenuIndex,
+  SYSTEM_MENU_TITLE,
+  systemMenuEntries,
+  type SystemMenuAction,
+  type SystemMenuEntry,
+} from "../system-menu";
 import { onAmbientCardsChanged } from "./ambient-cards";
 import {
   sameStatusItem,
@@ -96,20 +109,26 @@ import type { Viewport } from "../viewport";
 
 /**
  * The shell: owns the window registry, focus, screen on/off, and the shell
- * surface (sidebar + top bar + shell overlays such as the escape menu and
- * the voice dialog). Runs on the main thread; windows are hosted in-process
+ * surface (sidebar + top bar + shell overlays such as a notification modal
+ * and the voice dialog). Runs on the main thread; windows are hosted in-process
  * or in per-app worker threads.
  *
  * Input flow: every event enters via receiveInput. The shell consumes
  * everything while the sidebar or a shell overlay has focus and forwards the
- * rest to the focused window. Long-press opens the shell-owned system menu
- * (Focus app switcher, Voice input, Brightness, Close window, Debug) without reaching the
- * app, so the shell keeps working when a window's handler hangs; a window
- * that claims long-press for a move of its own gets it forwarded instead, and
- * holding the press past the escape threshold still opens the system menu.
- * The 2.2.9 tap-then-hold gesture goes to the foreground window (from the
- * sidebar it focuses the window first); by convention apps answer it with
- * their own context menu, or ask for the system menu when they have none.
+ * rest to the focused window.
+ *
+ * The 2.2.9 tap-then-hold gesture is the context menu's: it goes to the
+ * foreground window (from the sidebar it focuses the window first), which
+ * draws the menu (window-menu.ts): its own entries beside the System column
+ * (Close window, Focus app switcher, Voice input, Brightness, Debug), whose
+ * picked entry comes back here to be performed. A window that does not
+ * answer the gesture gets those entries in a menu the shell draws itself, so
+ * the shell keeps working when a window's handler hangs.
+ *
+ * Long-press is free: a window that claims it for a move of its own gets it
+ * forwarded; otherwise it does what Settings > Gestures says, voice input or
+ * the context menu. Over an open context menu both hold gestures are the
+ * menu's (they move between its columns).
  */
 
 export type ShellWindow = {
@@ -118,22 +137,21 @@ export type ShellWindow = {
   title: string;
   /** Compositor surface this window renders to; configured at connect / launch. */
   surfaceId: string;
-  /** Whether the system menu offers Close window (the launcher is pinned). */
+  /** Whether the context menu's System column offers Close window (the launcher is pinned). */
   closeable: boolean;
   /**
-   * True when tap-then-hold currently opens the window's own context menu
-   * (with at least one entry). While false, the system menu shows no
-   * app-menu hint and a tap-then-hold over the open system menu leaves it
-   * open instead of switching menus.
+   * True while the window's context menu, or another menu of its own, is up
+   * and taking its input: the hold gestures then go to the window (they
+   * move between the context menu's columns) whatever they do otherwise.
    */
-  hasAppMenu?: () => boolean;
+  contextMenuOpen?: () => boolean;
   /**
    * True while the window gives long-press a meaning of its own (a game
-   * move). The shell then forwards long-presses to it instead of opening the
-   * system menu; holding the press past the escape threshold still opens it.
+   * move, a chat's hold to talk). The shell then forwards long-presses to it
+   * instead of doing what Settings > Gestures gives them.
    */
   claimsLongPress?: () => boolean;
-  /** Chat uses hold-to-talk and tap-then-hold for the system menu, without an escape timer. */
+  /** A Band dictation hold can target this app's microphone, unlike a game move. */
   holdToTalk?: boolean;
   /** A window owns microphone capture outside the shell voice dialog. */
   isVoiceCapturing?: () => boolean;
@@ -219,10 +237,17 @@ export type ShellWindow = {
   /**
    * Input focus arrived at or left this window: it is (no longer) where
    * ordinary input goes. Unlike setForeground / onFocus, this also tracks
-   * shell overlays (the system menu, a notification modal, the voice dialog)
-   * and screen-off, so a game can pause on any of them. Sent on change only.
+   * shell overlays (a notification modal, the voice dialog) and screen-off,
+   * so a game can pause on any of them. Sent on change only.
    */
   setInputFocus?: (focused: boolean) => void;
+};
+
+/** How a voice dialog is opened: the VoiceInputLayer options the entry point decides, and where Send is aimed. */
+type VoiceDialogOptions = Pick<VoiceInputLayerOptions, "finishOnClick" | "handsFree" | "heldPress" | "releaseEndsCapture"> & {
+  defaultTarget: "assistant" | "app";
+  canOpen?: () => boolean;
+  onOpen?: (layer: VoiceInputLayer) => void;
 };
 
 export type ShellConfig = {
@@ -338,47 +363,44 @@ export type AppNotification = {
 const noopActions: LayerActions = noopLayerActions;
 
 /**
- * For a window that claims long-press: hold the press this much past the
- * long-press event (which the firmware itself only fires after a shorter
- * hold) and the shell opens the system menu anyway — the recovery path when
- * the app ignores or mishandles the gesture.
+ * How long a window has to answer the context-menu gesture by opening its
+ * menu before the shell takes it not to be answering (a hung app) and draws
+ * the System entries itself. Long against a busy worker's turnaround, short
+ * against the wearer trying the gesture again.
  */
-const LONG_PRESS_ESCAPE_MENU_MS = 4000;
+const CONTEXT_MENU_FALLBACK_MS = 1000;
 
 /** Settings-store key for the keyboard dialog's last-chosen KeyboardInputVisibility. */
 const KEYBOARD_INPUT_VISIBILITY_KEY = "keyboardInput.visibility";
 
-/** Shell-surface overlay menu (the system menu); closing it returns focus to the sidebar. */
-class ShellOverlayMenuLayer extends MenuLayer {
-  /**
-   * Set before popping to keep focus on the window: an entry that acts on
-   * the window (Voice input aims its transcript at it) must not first hand
-   * focus to the sidebar.
-   */
-  keepWindowFocus = false;
+/** The shell-drawn System menu's box: a context-menu column's (window-menu.ts WINDOW_MENU_LAYOUT). */
+const SYSTEM_MENU_WIDTH = 272;
+const SYSTEM_MENU_MARGIN = 8;
+const SYSTEM_MENU_MIN_HEIGHT = 150;
+const SYSTEM_MENU_DEPTH = 4;
 
-  constructor(items: MenuItem[], footer: string | undefined, private readonly onClosed: () => void) {
+/**
+ * The System entries as a menu on the shell surface: what the shell draws
+ * for a window that did not answer the context-menu gesture. It sits where
+ * the context menu's System column would with no column beside it.
+ */
+class ShellOverlayMenuLayer extends MenuLayer {
+  constructor(items: MenuItem[]) {
     // Aligned to the min-height window band (like the sidebar), wherever the
     // vertical position setting currently puts it; centered over the
     // application area, i.e. the part of the screen beside a side strip
     // (the whole width with a bottom row, or over an immersive window, where
     // the strip overlays).
-    const width = 272;
     const area = appViewportRect("min");
-    super("System", items, {
-      x: area.x + (((area.width - width) / 2) | 0),
-      y: area.y + 8,
-      width,
-      minHeight: 150,
+    super(SYSTEM_MENU_TITLE, items, {
+      x: area.x + (((area.width - SYSTEM_MENU_WIDTH) / 2) | 0),
+      y: area.y + SYSTEM_MENU_MARGIN,
+      width: SYSTEM_MENU_WIDTH,
+      minHeight: SYSTEM_MENU_MIN_HEIGHT,
       squareCorners: true,
-      footer,
       dimUnderneath: CONTEXT_MENU_DIM,
-      depth: 4,
+      depth: SYSTEM_MENU_DEPTH,
     });
-  }
-
-  onRemoved(): void {
-    if (!this.keepWindowFocus) this.onClosed();
   }
 }
 
@@ -499,6 +521,15 @@ class Shell {
   // notification icons and the battery indicators.
   private readonly trayIcons = new Map<string, { icon: GrayImage; widget?: TrayWidget }>();
   private activeVoiceLayer: VoiceInputLayer | null = null;
+  /**
+   * A held press the shell took for itself is still down: one that woke the
+   * screen (a press and hold, or short-then-long), or a long press that
+   * started voice input. Its release is the shell's, not the window's: it
+   * ends a voice dialog that listens until release, and is otherwise dropped.
+   */
+  private shellPressHeld = false;
+  /** That press was let go while its voice dialog was still opening (see openHeldPressVoiceDialog). */
+  private shellPressReleasedEarly = false;
   private activeKeyboardLayer: KeyboardInputLayer | null = null;
   // Messages sent from keyboard dialogs, newest first; in memory only.
   private readonly keyboardInputHistory: string[] = [];
@@ -539,7 +570,8 @@ class Shell {
   private assistantLayer: AssistantLayer | null = null;
   private readonly assistantActivityListeners = new Set<(event: AssistantActivityEvent) => void>();
   private readonly alertListeners = new Set<(text: string) => void>();
-  private escapeMenuTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Running while a window has yet to answer the context-menu gesture (see CONTEXT_MENU_FALLBACK_MS). */
+  private contextMenuFallback: { windowId: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private readonly actions: LayerActions = { ...noopActions };
   private config: ShellConfig = {
     actions: noopActions,
@@ -686,7 +718,7 @@ class Shell {
     this.removeWindow(window.windowId);
   }
 
-  /** Close the foreground window via the shell (escape menu action). */
+  /** Close the foreground window via the shell (the System column's Close window). */
   closeForegroundWindow(): void {
     const window = this.foregroundWindow();
     if (window) this.closeWindow(window.windowId);
@@ -829,8 +861,8 @@ class Shell {
 
   /**
    * The window ordinary input reaches right now: the foreground window with
-   * focus in-window, the screen on, and no shell overlay (system menu,
-   * notification modal, voice dialog, alert) above it.
+   * focus in-window, the screen on, and no shell overlay (notification
+   * modal, voice dialog, alert) above it.
    */
   private inputTargetWindow(): ShellWindow | undefined {
     if (!this.screenOn || this.focus !== "window" || !this.stack.isAtBase() || this.activeVoiceLayer) {
@@ -887,7 +919,8 @@ class Shell {
   sleep(): void {
     if (!this.screenOn) return;
     this.returnFromStatusItem();
-    this.cancelEscapeMenuTimer();
+    this.cancelContextMenuFallback();
+    this.shellPressHeld = false;
     this.screenOn = false;
     this.stack.clearToBase();
     for (const window of this.windows) {
@@ -985,8 +1018,8 @@ class Shell {
     const timeout = new NotificationPopupTimeout(
       appNotification ? null : newNotificationDisplayTimeoutMs(newNotificationDisplaySetting.get()),
       () => {
-        // Something over the popup (a voice dialog, the system menu) is in
-        // use; count that as interaction rather than closing underneath it.
+        // Something over the popup (a voice dialog) is in use; count that
+        // as interaction rather than closing underneath it.
         if (this.stack.topMatches((layer) => layer === popup.modal)) close();
         else timeout.restart();
       },
@@ -1095,8 +1128,7 @@ class Shell {
     // "wake". Keep that directionality if delivery is delayed or duplicated.
     if (event.type === "display-wake") {
       this.lastInputAtMs = Date.now();
-      const wokeScreen = !this.screenOn && this.wake(this.userWakeFocus());
-      return { shell: wokeScreen, window: false };
+      return { shell: this.applyDisplayWake(event), window: false };
     }
 
     // The wakeword is handled before the screen-off short-circuit so its
@@ -1130,18 +1162,9 @@ class Shell {
 
     this.lastInputAtMs = Date.now();
 
-    // Anything but the long-press itself means the press ended (or the event
-    // stream moved on), so the escape countdown stops.
-    if (event.type !== "long-press") {
-      this.cancelEscapeMenuTimer();
-    }
-
     if (!this.screenOn) {
-      if (event.type === "double-click") {
-        this.wake(this.userWakeFocus());
-        return { shell: true, window: false };
-      }
-      return { shell: false, window: false };
+      const gesture = wakeGestureForInput(event.type);
+      return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
     }
 
     if (event.type === "index-hold-start") {
@@ -1160,7 +1183,10 @@ class Shell {
       if (!this.stack.isAtBase()) return { shell: false, window: false };
       if (event.type === "middle-double") this.yieldFocusToSidebar();
       else if (event.type === "middle-triple") this.focusWindow("launcher");
-      else this.openEscapeMenu();
+      else {
+        const window = this.foregroundWindow();
+        if (window) this.openFallbackSystemMenu(window.windowId);
+      }
       return { shell: true, window: false };
     }
 
@@ -1170,73 +1196,27 @@ class Shell {
       event = { ...event, type: "double-click" };
     }
 
-    // Long-press is the shell's own gesture: it opens the system menu
-    // directly, never reaching the app — over the app's own context menu
-    // too (the window closes that on system-menu-opened), while an already
-    // open system menu just stays. Its later generic release is consumed
-    // while the shell overlay is active and therefore cannot leak into the
-    // app. The exception is a window that claims long-press for a move of
-    // its own: it gets the press forwarded, with the escape timer running
-    // so that holding the press long enough still opens the system menu.
-    if (event.type === "long-press") {
-      if (this.activeVoiceLayer || !this.stack.isAtBase()) {
-        return { shell: true, window: false };
-      }
-      const window = this.foregroundWindow();
-      if (!window) {
-        return { shell: true, window: false };
-      }
-      if (!window.holdToTalk && !window.claimsLongPress?.()) {
-        this.openEscapeMenu();
-        return { shell: true, window: false };
-      }
-      if (!window.holdToTalk) this.startEscapeMenuTimer();
-      if (this.focus === "sidebar") {
-        this.focus = "window";
-        window.onFocus?.(this.lastInput);
-      }
-      // The window owns frameId from here (render or explicit finish).
-      await window.handleInput(event, frameId);
-      return { shell: true, window: true };
+    // A new press: whatever happened to the one the shell last took for
+    // itself, the release that follows this one is not it.
+    if (event.type === "long-press" || event.type === "short-then-long-press") {
+      this.shellPressHeld = false;
     }
 
-    // The 2.2.9 tap-then-hold gesture is the app's context-menu gesture: it
-    // goes to the foreground window (from the sidebar it focuses the window
-    // first), which answers with its own menu or asks for the system menu
-    // when it has none.
     if (event.type === "short-then-long-press") {
-      const window = this.foregroundWindow();
-      if (window?.holdToTalk) {
-        this.openEscapeMenu();
-        return { shell: true, window: false };
-      }
-      // Over the open system menu it switches to the app's context menu:
-      // close the system menu and deliver the gesture to the window as
-      // usual. A window without a menu of its own would only ask for the
-      // system menu back, so for it the open menu stays.
-      if (
-        !this.activeVoiceLayer &&
-        window?.hasAppMenu?.() &&
-        this.stack.popIfTop((layer) => layer instanceof ShellOverlayMenuLayer)
-      ) {
-        this.config.requestShellRender();
-      }
-      if (this.activeVoiceLayer || !this.stack.isAtBase()) {
-        return { shell: true, window: false };
-      }
-      if (!window) {
-        return { shell: true, window: false };
-      }
-      if (this.focus === "sidebar") {
-        this.focus = "window";
-        window.onFocus?.(this.lastInput);
-      }
-      // The window owns frameId from here (render or explicit finish).
-      await window.handleInput(event, frameId);
-      return { shell: true, window: true };
+      return this.routeContextMenuGesture(event, frameId);
+    }
+    if (event.type === "long-press") {
+      return this.routeLongPress(event, frameId);
     }
     if (event.type === "long-press-release") {
-      this.activeVoiceLayer?.endCapture();
+      this.activeVoiceLayer?.pressReleased();
+      if (this.shellPressHeld) {
+        // A press the shell took (it woke the screen, or started voice
+        // input): the window never saw it go down.
+        this.shellPressHeld = false;
+        this.shellPressReleasedEarly = true;
+        return { shell: true, window: false };
+      }
       if (this.activeVoiceLayer || !this.stack.isAtBase() || this.focus !== "window") {
         return { shell: true, window: false };
       }
@@ -1268,9 +1248,155 @@ class Shell {
     return { shell: false, window: false };
   }
 
-  /** Where a user's double-tap wake lands: the last app, or the switcher (setting). */
+  /**
+   * The context-menu gesture (tap-then-hold, or a long press Settings >
+   * Gestures sends here): hand it to the foreground window, which opens its
+   * context menu, or moves between that menu's columns when it is already
+   * open. From the app switcher the window takes focus first. A window gets
+   * CONTEXT_MENU_FALLBACK_MS to answer before the shell draws the System
+   * entries itself. Under the voice dialog or another shell overlay (that
+   * shell-drawn menu among them: it has the one column) the gesture does
+   * nothing.
+   */
+  private async routeContextMenuGesture(event: InputEvent, frameId: number): Promise<ShellInputOutcome> {
+    if (this.activeVoiceLayer || !this.stack.isAtBase()) {
+      return { shell: true, window: false };
+    }
+    const window = this.foregroundWindow();
+    if (!window) {
+      return { shell: true, window: false };
+    }
+    this.focusForegroundWindow(window);
+    if (!window.contextMenuOpen?.()) this.startContextMenuFallback(window.windowId);
+    // The window owns frameId from here (render or explicit finish).
+    await window.handleInput(event, frameId);
+    return { shell: true, window: true };
+  }
+
+  /**
+   * A long press with the screen on. Over the window's open context menu it
+   * is the menu's (it moves between the columns), and a window that claims
+   * long-press for a move of its own gets it; from the app switcher either
+   * focuses the window first. Otherwise it does what Settings > Gestures
+   * says: voice input, or the context menu (also where the host has no
+   * microphone). Its later release is consumed while a shell overlay is up,
+   * so one the shell acted on cannot leak into the app.
+   */
+  private async routeLongPress(event: Extract<InputEvent, { type: "long-press" }>, frameId: number): Promise<ShellInputOutcome> {
+    if (this.activeVoiceLayer || !this.stack.isAtBase()) {
+      // Hold to continue only when the voice dialog itself has input focus.
+      if (this.stack.topMatches((top) => top === this.activeVoiceLayer)) {
+        this.shellPressHeld = true;
+        await this.stack.handleInput(event);
+      }
+      return { shell: true, window: false };
+    }
+    const window = this.foregroundWindow();
+    if (!window) {
+      return { shell: true, window: false };
+    }
+    if (window.contextMenuOpen?.() || window.claimsLongPress?.()) {
+      this.focusForegroundWindow(window);
+      // The window owns frameId from here (render or explicit finish).
+      await window.handleInput(event, frameId);
+      return { shell: true, window: true };
+    }
+    if (longPressActionSetting.get() === "context-menu" || this.config.voiceInputEnabled === false) {
+      return this.routeContextMenuGesture({ ...event, type: "short-then-long-press" }, frameId);
+    }
+    this.startLongPressVoiceInput();
+    return { shell: true, window: false };
+  }
+
+  /** Move input focus from the app switcher into the foreground window, for a gesture aimed at it. */
+  private focusForegroundWindow(window: ShellWindow): void {
+    if (this.focus !== "sidebar") return;
+    this.focus = "window";
+    window.onFocus?.(this.lastInput);
+  }
+
+  /**
+   * Where a wake that is no gesture of the user's own lands (a head tilt, a
+   * key on a paired keyboard): where the first wake gesture set to the app
+   * switcher or the last app does (Settings > Gestures).
+   */
   userWakeFocus(): FocusKind {
-    return wakeToLastAppSetting.get() && this.foregroundWindow() ? "window" : "sidebar";
+    return this.wakeFocusFor(regularUiDestination(wakeGestures()));
+  }
+
+  /** Where a wake to `destination` puts focus: the last app only while there is one. */
+  private wakeFocusFor(destination: WakeDestination): FocusKind {
+    return destination === "last-app" && this.foregroundWindow() ? "window" : "sidebar";
+  }
+
+  /**
+   * A wake gesture arrived with the screen off: do what Settings > Wake
+   * gestures gives it. Returns whether the screen came on. The Glanceboard
+   * is not the shell's to show: the controller hands the gesture to the
+   * glance host before the shell sees it, so one that still gets here (the
+   * Glanceboard is turned off) does nothing.
+   */
+  private wakeByGesture(gesture: WakeGesture): boolean {
+    const destination = wakeGestureDestination(gesture);
+    if (destination === "glanceboard") return false;
+    this.shellPressHeld = wakeGestureIsHeld(gesture);
+    this.shellPressReleasedEarly = false;
+    if (destination === "voice") {
+      // As the wakeword does: the dialog opens over the switcher, aimed at
+      // the assistant.
+      this.wake("sidebar");
+      this.openHeldPressVoiceDialog(wakeListenUntil(gesture), "assistant");
+    } else {
+      this.wake(this.wakeFocusFor(destination));
+    }
+    return true;
+  }
+
+  /**
+   * The stock display lifecycle woke (see the display-wake input event):
+   * turn the screen on if it is off, and return whether it was. A physical
+   * double tap is the Double-tap wake gesture; anything else is a plain wake
+   * of the regular UI. So is a double tap set to a Glanceboard that did not
+   * show: the glasses' display is already awake and waiting for a page.
+   */
+  applyDisplayWake(event: InputEvent): boolean {
+    if (this.screenOn) return false;
+    if (event.type === "display-wake" && event.doubleTap && this.wakeByGesture("double-tap")) return true;
+    return this.wake(this.userWakeFocus());
+  }
+
+  /**
+   * A long press set to voice input (Settings > Gestures): open the voice
+   * dialog, listening until what the long press's Listen until says. The
+   * transcript is aimed at the app in front when focus is in its window, and
+   * at the assistant from the app switcher.
+   */
+  private startLongPressVoiceInput(): void {
+    if (this.voiceDialogPending || this.activeKeyboardLayer) return;
+    this.shellPressHeld = true;
+    this.shellPressReleasedEarly = false;
+    this.openHeldPressVoiceDialog(longPressListenUntilSetting.get(), this.focus === "window" ? "app" : "assistant");
+  }
+
+  /**
+   * Open the voice dialog for a gesture set to voice input (a wake gesture,
+   * or a long press with the screen on), listening until what its Listen
+   * until setting says. Until release needs the press still down when the
+   * mic starts: if it was let go while the dialog was opening (a
+   * microphone-permission prompt, typically), the dialog listens until a tap
+   * instead.
+   */
+  private openHeldPressVoiceDialog(listenUntil: ListenUntil, defaultTarget: VoiceDialogOptions["defaultTarget"]): void {
+    this.openVoiceDialog(() => {
+      const untilRelease = listenUntil === "release" && !this.shellPressReleasedEarly;
+      return {
+        defaultTarget,
+        handsFree: listenUntil === "silence",
+        finishOnClick: listenUntil !== "silence",
+        heldPress: untilRelease,
+        releaseEndsCapture: untilRelease,
+      };
+    });
   }
 
   foregroundWindow(): ShellWindow | undefined {
@@ -1585,7 +1711,7 @@ class Shell {
     }
     const window = this.foregroundWindow();
     if (window?.isVoiceCapturing?.()) return { shell: false, window: false };
-    if (window?.holdToTalk) {
+    if (window?.holdToTalk && !window.contextMenuOpen?.()) {
       if (this.focus === "sidebar") {
         this.focus = "window";
         window.onFocus?.(this.lastInput);
@@ -1632,13 +1758,12 @@ class Shell {
     }).catch((error) => console.warn("Neural Band dictation could not be cancelled", error));
   }
 
-  private openVoiceDialog(options: {
-    finishOnClick?: boolean;
-    handsFree?: boolean;
-    defaultTarget: "assistant" | "app";
-    canOpen?: () => boolean;
-    onOpen?: (layer: VoiceInputLayer) => void;
-  }): void {
+  /**
+   * Open the voice dialog once the capture is ready for it. `options` may be
+   * a function, read at that point: what applies can change while a
+   * microphone-permission prompt is up.
+   */
+  private openVoiceDialog(options: VoiceDialogOptions | (() => VoiceDialogOptions)): void {
     if (this.config.voiceInputEnabled === false || this.voiceDialogPending) return;
     this.voiceDialogPending = true;
     void (async () => {
@@ -1652,18 +1777,16 @@ class Shell {
       }
       // Re-checked after the await: another path may have opened a dialog
       // (or torn down the base state) while a permission prompt was up.
-      if (!ready || this.activeVoiceLayer || this.activeKeyboardLayer || options.canOpen?.() === false) return;
-      const layer = this.openVoiceDialogNow(options);
-      options.onOpen?.(layer);
+      if (!ready || this.activeVoiceLayer || this.activeKeyboardLayer) return;
+      const current = typeof options === "function" ? options() : options;
+      if (current.canOpen?.() === false) return;
+      const layer = this.openVoiceDialogNow(current);
+      current.onOpen?.(layer);
       this.config.requestShellRender();
     })();
   }
 
-  private openVoiceDialogNow(options: {
-    finishOnClick?: boolean;
-    handsFree?: boolean;
-    defaultTarget: "assistant" | "app";
-  }): VoiceInputLayer {
+  private openVoiceDialogNow(options: VoiceDialogOptions): VoiceInputLayer {
     const targets = this.buildVoiceSendTargets();
     let defaultIndex = targets.findIndex((target) => target.id === options.defaultTarget);
     if (defaultIndex < 0) defaultIndex = 0;
@@ -1692,6 +1815,8 @@ class Shell {
       defaultTargetIndex: defaultIndex,
       finishOnClick: options.finishOnClick ?? false,
       handsFree: options.handsFree ?? false,
+      heldPress: options.heldPress ?? false,
+      releaseEndsCapture: options.releaseEndsCapture,
       autoSend,
     });
     this.activeVoiceLayer = layer;
@@ -1755,7 +1880,7 @@ class Shell {
 
   /**
    * Open the voice dialog aimed at the foreground window. Called when the
-   * user picks Voice input from the system menu (or an app asks via a
+   * user picks Voice input from the context menu (or an app asks via a
    * start-voice-input message). The menu click already ended the press, so
    * the dialog finishes on click instead of long-press-release. Returns
    * false when the dialog can't open now (voice input disabled, screen off,
@@ -2083,115 +2208,110 @@ class Shell {
     this.config.requestShellRender();
   }
 
-  private startEscapeMenuTimer(): void {
-    this.cancelEscapeMenuTimer();
-    this.escapeMenuTimer = setTimeout(() => {
-      this.escapeMenuTimer = null;
-      this.openEscapeMenu();
-    }, LONG_PRESS_ESCAPE_MENU_MS);
+  private startContextMenuFallback(windowId: string): void {
+    this.cancelContextMenuFallback();
+    const timer = setTimeout(() => {
+      this.contextMenuFallback = null;
+      this.openFallbackSystemMenu(windowId);
+    }, CONTEXT_MENU_FALLBACK_MS);
+    this.contextMenuFallback = { windowId, timer };
   }
 
-  private cancelEscapeMenuTimer(): void {
-    if (this.escapeMenuTimer !== null) {
-      clearTimeout(this.escapeMenuTimer);
-      this.escapeMenuTimer = null;
+  private cancelContextMenuFallback(): void {
+    if (!this.contextMenuFallback) return;
+    clearTimeout(this.contextMenuFallback.timer);
+    this.contextMenuFallback = null;
+  }
+
+  /**
+   * A window's context menu opened: its answer to the context-menu gesture,
+   * so the shell need not step in (see CONTEXT_MENU_FALLBACK_MS).
+   */
+  noteContextMenuOpened(windowId: string): void {
+    if (this.contextMenuFallback?.windowId === windowId) this.cancelContextMenuFallback();
+  }
+
+  /**
+   * The System column's entries for a window's context menu (see
+   * system-menu.ts): what a window on this thread hands its
+   * ContextMenuLayer. App workers list their own (WindowMenu).
+   */
+  systemMenuEntries(windowId: string): SystemMenuEntry[] {
+    const window = this.windows.find((w) => w.windowId === windowId);
+    return systemMenuEntries({
+      closeable: window?.closeable ?? false,
+      voiceInput: this.config.voiceInputEnabled !== false,
+    });
+  }
+
+  /**
+   * Perform the System entry picked from a window's context menu, which the
+   * window has closed. Ignored unless that window is still the foreground
+   * one with nothing of the shell's over it: a worker's pick crosses a
+   * thread boundary, and things may have moved on.
+   */
+  runSystemMenuAction(windowId: string, action: SystemMenuAction): void {
+    if (!this.screenOn || this.foregroundWindow()?.windowId !== windowId) return;
+    if (this.activeVoiceLayer || !this.stack.isAtBase()) return;
+    this.performSystemMenuAction(action);
+    this.config.requestShellRender();
+  }
+
+  /** What each System entry does, for the foreground window. */
+  private performSystemMenuAction(action: SystemMenuAction): void {
+    switch (action) {
+      case "close-window":
+        // Removing the focused window hands focus to the app switcher.
+        this.closeForegroundWindow();
+        return;
+      case "focus-switcher":
+        // Defocus the app without closing it: the reliable way out of an app
+        // that consumes double-click.
+        this.yieldFocusToSidebar();
+        return;
+      case "voice-input":
+        this.startVoiceInput();
+        return;
+      case "brightness":
+        this.stack.push(new BrightnessPickerLayer(() => {}));
+        return;
+      case "debug":
+        this.openToolDebugDialog();
+        return;
     }
   }
 
   /**
-   * A window's answer to tap-then-hold when it has no context menu of its
-   * own: open the system menu in its place, so both gestures land on the
-   * same menu. Ignored unless the window is still the foreground one.
+   * The System entries in a menu of the shell's own, for a window that did
+   * not answer the context-menu gesture in time: shell-owned and
+   * shell-drawn, so an unresponsive app can always be closed. Skipped if
+   * that window is no longer in front, or something else has opened since.
    */
-  openSystemMenu(windowId: string): void {
-    if (this.foregroundWindow()?.windowId !== windowId) return;
-    this.openEscapeMenu();
-  }
-
-  /**
-   * The system/escape menu: the entries every window shares (Focus app
-   * switcher, Voice input, Brightness, Close window) plus Debug. Shell-owned and
-   * shell-drawn (never the app's), so an unresponsive app can always be
-   * closed. It opens for long-press (over the app's own menu too), after an
-   * extended hold in a window that claims long-press, and on a window's
-   * request when tap-then-hold finds it has no menu of its own.
-   */
-  private openEscapeMenu(): void {
+  private openFallbackSystemMenu(windowId: string): void {
     if (!this.screenOn || this.activeVoiceLayer || !this.stack.isAtBase()) return;
     const foreground = this.foregroundWindow();
-    if (!foreground) return;
-    const items: MenuItem[] = [];
-    if (foreground.closeable) {
-      items.push({
-        label: "Close window",
-        onSelect: (ctx) => {
-          // Pop the menu first (its onRemoved returns focus to the sidebar),
-          // then close the window the menu was opened over.
-          ctx.stack.pop();
-          this.closeForegroundWindow();
-        },
-      });
-    }
-    // Close window sits first but the menu opens on Focus app switcher, so a
-    // reflexive tap never closes the window.
-    const initialSelection = items.length;
-    items.push(
-      {
-        // Defocus the app (hand focus to the sidebar) without closing it: the
-        // reliable way out of an app that consumes double-click. Closing the
-        // menu is what yields focus, so popping is the whole action.
-        label: "Focus app switcher",
-        onSelect: (ctx) => {
-          ctx.stack.pop();
-        },
-      },
-      ...(this.config.voiceInputEnabled === false ? [] : [{
-        label: "Voice input",
-        onSelect: (ctx) => {
-          // The transcript is aimed at the foreground window, so keep focus
-          // there through the pop instead of yielding to the sidebar.
-          layer.keepWindowFocus = true;
-          ctx.stack.pop();
-          this.startVoiceInput();
-        },
-      }]),
-    );
-    if (brightnessSetting.get() !== "auto") {
-      items.push({
-        label: "Brightness",
-        onSelect: (ctx) => {
-          ctx.stack.pop();
-          ctx.stack.push(new BrightnessPickerLayer(() => this.yieldFocusToSidebar()));
-          this.config.requestShellRender();
-        },
-      });
-    }
-    items.push({
-      label: "Debug",
+    if (!foreground || foreground.windowId !== windowId || foreground.contextMenuOpen?.()) return;
+    const entries = this.systemMenuEntries(windowId);
+    const layer = new ShellOverlayMenuLayer(entries.map((entry) => ({
+      label: entry.label,
       onSelect: (ctx) => {
         ctx.stack.pop();
-        this.openToolDebugDialog();
+        this.performSystemMenuAction(entry.action);
+        this.config.requestShellRender();
       },
-    });
-    // Gesture help: tap-then-hold switches to the app's own context menu,
-    // when the app has one (otherwise it opens this very menu, not worth a
-    // hint).
-    const footer = foreground.hasAppMenu?.()
-      ? (foreground.holdToTalk ? undefined : gestureHints([[GESTURE_SHORT_THEN_LONG_PRESS, "app menu"]]))
-      : undefined;
-    const layer = new ShellOverlayMenuLayer(items, footer, () => this.yieldFocusToSidebar());
-    layer.selectItem(initialSelection);
+    })));
+    layer.selectItem(initialSystemMenuIndex(entries));
     this.stack.push(layer);
-    // Tell the window the system menu opened over it: an app with its own
-    // context menu up closes it, so the two context menus never stack.
+    // Should the window open its own menu after all, it closes it again on
+    // this, so the two never stack.
     void foreground.handleInput(makeInputEvent({ type: "system-menu-opened" }), 0);
     this.config.requestShellRender();
   }
 
   /**
-   * Escape menu > Debug: list the assistant tools registered for the
-   * foreground window's app (live or gated). System-wide "always" tools are
-   * constant and omitted.
+   * System > Debug: list the assistant tools registered for the foreground
+   * window's app (live or gated). System-wide "always" tools are constant
+   * and omitted.
    */
   private openToolDebugDialog(): void {
     const foreground = this.foregroundWindow();
@@ -2204,7 +2324,7 @@ class Shell {
               entry.spec.name.startsWith(`app.${appId}.`) || entry.windowId === foreground!.windowId,
           )
       : [];
-    this.stack.push(new ToolDebugMenuLayer(appId, entries, () => this.yieldFocusToSidebar()));
+    this.stack.push(new ToolDebugMenuLayer(appId, entries, () => {}));
     this.config.requestShellRender();
   }
 
@@ -2293,7 +2413,7 @@ function rawInputEventToPayload(event: RawInputEvent): InputEventPayload {
   } else if (event.kind === "display-wake") {
     // Outside an EvenHub page the firmware consumes the physical double tap
     // itself and reports only that the stock display lifecycle woke.
-    return { type: "display-wake" };
+    return event.eventType === OsEventTypeList.DOUBLE_CLICK_EVENT ? { type: "display-wake", doubleTap: true } : { type: "display-wake" };
   } else if (event.kind === "text-click") {
     if (event.eventType === OsEventTypeList.SCROLL_BOTTOM_EVENT) {
       return scrollEvent("scroll-down", event.eventSource);

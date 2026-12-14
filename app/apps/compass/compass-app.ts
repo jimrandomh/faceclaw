@@ -5,6 +5,7 @@ import {
   COMPASS_CALIBRATION_STARTED,
   COMPASS_CHANGED,
   addCompassListener,
+  resetCompassCalibration,
   setCompassEnabled,
   type CompassEvent,
   type CompassDiagnostics,
@@ -23,7 +24,7 @@ import {
 } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import { ensureLocationPermission, hasLocationPermission } from "../../native/location-permissions";
-import { isCompassCalibrated, normalizeHeading } from "./calibration";
+import { isCompassCalibrated, needsCalibrationTurn, normalizeHeading, sensorCalibratesByTurning } from "./calibration";
 import {
   cardinalDirection,
   createCompassBackground,
@@ -87,6 +88,16 @@ class CompassLayer implements Layer {
     });
   }
 
+  /**
+   * Have the glasses forget their magnetometer calibration. The readout says
+   * so at once; the glasses' next heading confirms it.
+   */
+  resetSensor(): void {
+    resetCompassCalibration();
+    if (this.diagnostics) this.diagnostics = { ...this.diagnostics, magneticAccuracy: 0 };
+    this.requestRender();
+  }
+
   toggleNorthReference(): void {
     setNorthReference(getNorthReference() === "true" ? "magnetic" : "true");
     this.ensureDeclination();
@@ -147,6 +158,7 @@ class CompassLayer implements Layer {
     if (this.firmwareStatus !== null) return this.firmwareStatus;
     if (!this.enabled) return "Compass paused";
     if (this.rawHeading === null) return "Waiting for compass data…";
+    if (needsCalibrationTurn(this.diagnostics)) return "Turn around once to calibrate";
     if (!isCompassCalibrated()) return "Uncalibrated - Tap to calibrate";
     return frameStatusText();
   }
@@ -248,6 +260,14 @@ export function createCompassAppWindow(options: InProcessAppOptions): InProcessW
           layer.toggleNorthReference();
         },
       },
+      ...(sensorCalibratesByTurning() ? [{
+        label: "Reset sensor",
+        description: "Forget the magnetometer's calibration, for when a magnet has thrown the heading off. Turn around once afterwards.",
+        onSelect: (ctx: LayerContext) => {
+          ctx.stack.pop();
+          layer.resetSensor();
+        },
+      }] : []),
     ],
     baseLayer: new YieldAtRootLayer(layer),
     submitFrame: options.submitFrame,

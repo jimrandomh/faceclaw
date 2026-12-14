@@ -5,7 +5,7 @@
  */
 import type { GrayImage } from "../../graphics/image";
 import { statusBarPositionSetting, type AppSwitcherPosition } from "../../ui/dashboard-settings";
-import { MIN_WINDOW_HEIGHT, screenHeight, screenWidth, SIDEBAR_WIDTH, SWITCHER_ROW_HEIGHT, TOP_BAR_HEIGHT } from "../../ui/shell/geometry";
+import { MIN_WINDOW_HEIGHT, screenHeight, screenWidth, SIDEBAR_WIDTH, switcherSingleRowHeight, TOP_BAR_HEIGHT } from "../../ui/shell/geometry";
 
 export const AREA_OUTLINE = 30;
 const CHROME_LINE = 100;
@@ -17,6 +17,28 @@ const CONTENT = 110;
 const CONTENT_TITLE = 170;
 /** Window content under a popup switcher, which dims it. */
 const DIM = 0.5;
+
+// The switcher's own measures, as ui/shell/chrome-layer.ts has them (keep
+// in step with it): an icon's margin in its slot and the gap to the next,
+// the icon list's margin under the top bar, and the popup's padding, the
+// margin of an icon in its cell, the gap between cells, and the room its
+// title takes under them (a gap and a line of the medium font).
+const ICON_MARGIN = 2;
+const ICON_GAP = 8;
+const LIST_MARGIN = 10;
+const POPUP_PADDING = 12;
+const POPUP_CELL_MARGIN = 6;
+const POPUP_CELL_GAP = 4;
+const POPUP_TITLE_ROOM = 30;
+const POPUP_WIDTH = 272;
+/** Icons the diagrams show in a strip or row, and in the popup. */
+const SWITCHER_ICONS = 4;
+const POPUP_ICONS = 3;
+
+/** A switcher icon's size on the paired glasses: a bottom row's height less the icon's margins (32px, or a RayNeo iO's 24). */
+function switcherIconSize(): number {
+  return switcherSingleRowHeight() - 2 * ICON_MARGIN;
+}
 
 /** Draws in real-display pixels, scaled into an image at (x, y). */
 export class Diagram {
@@ -89,8 +111,11 @@ export function drawLayout(d: Diagram, position: AppSwitcherPosition, band: Diag
       const separator = position === "left" ? SIDEBAR_WIDTH - 1 : stripLeft;
       d.vline(separator, top + TOP_BAR_HEIGHT, diagramBandHeight("left") - TOP_BAR_HEIGHT, CHROME_LINE);
       // One column of icons against the separator.
-      const column = position === "left" ? SIDEBAR_WIDTH - 36 : stripLeft;
-      for (let slot = 0; slot < 4; slot++) drawIcon(d, column + 2, top + TOP_BAR_HEIGHT + 10 + slot * 40, slot === 0);
+      const icon = switcherIconSize();
+      const column = position === "left" ? SIDEBAR_WIDTH - (icon + 2 * ICON_MARGIN) : stripLeft;
+      for (let slot = 0; slot < SWITCHER_ICONS; slot++) {
+        drawIcon(d, column + ICON_MARGIN, top + TOP_BAR_HEIGHT + LIST_MARGIN + slot * (icon + ICON_GAP), icon, slot === 0);
+      }
       return;
     }
     case "bottom": {
@@ -103,8 +128,12 @@ export function drawLayout(d: Diagram, position: AppSwitcherPosition, band: Diag
       else d.hline(left, top + height, width, CHROME_LINE);
       // The first cell starts at the frame's side, or inset like a scrolled row's (chrome-layer switcherLayout).
       const cellsLeft = framed ? left - 1 : left + 8;
-      for (let slot = 0; slot < 4; slot++) drawIcon(d, cellsLeft + 2 + slot * 40, top + height + 2, slot === 0);
-      if (statusAtBottom) drawStatusItems(d, left + width, top + height + 4);
+      const icon = switcherIconSize();
+      for (let slot = 0; slot < SWITCHER_ICONS; slot++) {
+        drawIcon(d, cellsLeft + ICON_MARGIN + slot * (icon + ICON_GAP), top + height + ICON_MARGIN, icon, slot === 0);
+      }
+      // The status bar's rows, centred in the row's.
+      if (statusAtBottom) drawStatusItems(d, left + width, top + height + (switcherSingleRowHeight() - TOP_BAR_HEIGHT) / 2);
       return;
     }
     case "popup": {
@@ -117,15 +146,20 @@ export function drawLayout(d: Diagram, position: AppSwitcherPosition, band: Diag
       drawContent(d, left, contentTop, width, contentHeight, popupOpen ? DIM : 1);
       if (framed) d.outline(left - 1, contentTop - 1, width + 2, contentHeight + 2, WINDOW_FRAME, 8);
       if (!popupOpen) return;
-      // The popup: a row of icons over the selected window's title, centred on the content.
-      const box = { width: 272, height: 98 };
+      // The popup: a row of icons, each in its cell, over the selected window's title, centred on the content.
+      const icon = switcherIconSize();
+      const cell = icon + 2 * POPUP_CELL_MARGIN;
+      const step = cell + POPUP_CELL_GAP;
+      const box = { width: POPUP_WIDTH, height: 2 * POPUP_PADDING + cell + POPUP_TITLE_ROOM };
       const boxLeft = left + (width - box.width) / 2;
       const boxTop = contentTop + (contentHeight - box.height) / 2;
       d.fill(boxLeft, boxTop, box.width, box.height, 0);
       d.outline(boxLeft, boxTop, box.width, box.height, WINDOW_FRAME);
-      const iconsLeft = boxLeft + (box.width - (3 * 48 - 4)) / 2;
-      for (let slot = 0; slot < 3; slot++) drawIcon(d, iconsLeft + slot * 48 + 6, boxTop + 18, slot === 0);
-      d.fill(boxLeft + box.width / 2 - 50, boxTop + 70, 100, 12, STATUS, 6);
+      const iconsLeft = boxLeft + (box.width - (POPUP_ICONS * step - POPUP_CELL_GAP)) / 2;
+      for (let slot = 0; slot < POPUP_ICONS; slot++) {
+        drawIcon(d, iconsLeft + slot * step + POPUP_CELL_MARGIN, boxTop + POPUP_PADDING + POPUP_CELL_MARGIN, icon, slot === 0);
+      }
+      d.fill(boxLeft + box.width / 2 - 50, boxTop + POPUP_PADDING + cell + 14, 100, 12, STATUS, 6);
       return;
     }
   }
@@ -155,10 +189,10 @@ function drawStatusItems(d: Diagram, right: number, top: number): void {
   d.outline(right - 176, top + 4, 20, 20, CHROME_LINE, 4);
 }
 
-/** A switcher icon (32px); the selected one filled, as the switcher's selection tab is. */
-function drawIcon(d: Diagram, x: number, y: number, selected: boolean): void {
-  if (selected) d.fill(x, y, 32, 32, SELECTED_ICON, 6);
-  else d.outline(x, y, 32, 32, ICON, 6);
+/** A switcher icon, `size` square; the selected one filled, as the switcher's selection tab is. */
+function drawIcon(d: Diagram, x: number, y: number, size: number, selected: boolean): void {
+  if (selected) d.fill(x, y, size, size, SELECTED_ICON, 6);
+  else d.outline(x, y, size, size, ICON, 6);
 }
 
 /** Stand-in window content: a title and as many list rows as fit, the first selected. */
@@ -179,10 +213,10 @@ function drawContent(d: Diagram, x: number, y: number, width: number, height: nu
  * (the RayNeo iO's 220 rows).
  */
 export function layoutAreaHeight(): number {
-  return Math.min(MIN_WINDOW_HEIGHT + SWITCHER_ROW_HEIGHT, screenHeight());
+  return Math.min(MIN_WINDOW_HEIGHT + switcherSingleRowHeight(), screenHeight());
 }
 
 /** A layout's min-height band within the diagram area: 288px, less a bottom row where the screen is short. */
 export function diagramBandHeight(position: AppSwitcherPosition): number {
-  return Math.min(MIN_WINDOW_HEIGHT, layoutAreaHeight() - (position === "bottom" ? SWITCHER_ROW_HEIGHT : 0));
+  return Math.min(MIN_WINDOW_HEIGHT, layoutAreaHeight() - (position === "bottom" ? switcherSingleRowHeight() : 0));
 }

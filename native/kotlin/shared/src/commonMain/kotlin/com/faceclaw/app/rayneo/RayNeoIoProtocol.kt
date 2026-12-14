@@ -24,6 +24,11 @@ object RayNeoIoBle {
     const val WRITE_CHAR_UUID = "ea8b70d5-2bd3-49ab-9c31-9c38b2c3c4f9"
     /** Glasses -> phone, notifications. */
     const val NOTIFY_CHAR_UUID = "7db3e235-3608-41f3-a03c-955fcbd2ea4b"
+    /**
+     * The MTU asked for, and the most [RayNeoIoProtocol.writes] uses of a larger one: 509-byte writes are what has
+     * been run against the glasses (faceclaw-rayneo-cfw tools/rayneo-io-mac Link.swift, RayNeoIOBLE.DEFAULT_CHUNK:
+     * keep in sync).
+     */
     const val REQUESTED_MTU = 512
     /** Advertised manufacturer data company id; the payload is `[07][MAC x6]...` (not in pairing mode). */
     const val MANUFACTURER_ID = 0x5716
@@ -95,10 +100,13 @@ object RayNeoIoProtocol {
         return frame
     }
 
-    /** Split a frame into ATT writes of at most `mtu - 3` bytes. */
+    /**
+     * Split a frame into ATT writes, each as long as the link allows ([attWriteCapacity]) up to what
+     * [RayNeoIoBle.REQUESTED_MTU] would. Android 14 and later negotiate 517 whatever is requested, which the iO grants.
+     */
     @JvmStatic
     fun writes(frame: ByteArray, mtu: Int): List<ByteArray> {
-        val chunk = (mtu - 3).coerceAtLeast(20)
+        val chunk = attWriteCapacity(minOf(mtu, RayNeoIoBle.REQUESTED_MTU))
         return (frame.indices step chunk).map { frame.copyOfRange(it, minOf(it + chunk, frame.size)) }
     }
 
@@ -401,6 +409,35 @@ object RayNeoIoProtocol {
     const val CTRL_PAGE_OPEN = 2
     const val CTRL_PAGE_CLOSE = 3
     const val CTRL_KEEPALIVE = 4
+    /**
+     * `[0x10][stream][6][arg]`: the heading stream. The argument's low two bits are the mode
+     * below, bit 2 is [COMPASS_ARG_FORGET], and its high nibble picks an axis mapping, 0 for the
+     * device's own. Keep in sync with faceclaw-rayneo-cfw patches/cfw.h (CTRL_COMPASS,
+     * COMPASS_ARG_*) and patches/compass.c.
+     */
+    const val CTRL_COMPASS = 6
+    const val COMPASS_MODE_STOP = 0
+    /** [KIND_COMPASS] records, each time the heading has moved. */
+    const val COMPASS_MODE_HEADINGS = 1
+    /**
+     * With either mode: forget the magnetometer's calibration, which FaceclawCFW-IO/17 keeps from
+     * one start of the stream to the next. Older firmware ignores the bit (its calibration starts
+     * over with every start).
+     */
+    const val COMPASS_ARG_FORGET = 0x04
+    /**
+     * `[0x10][stream][32][arg]`: the page asleep ([PAGE_SLEEP_ARG_SLEEP]) or awake again
+     * ([PAGE_SLEEP_ARG_WAKE]), for firmware with [FEATURE_PAGE_SLEEP]. A sleeping page stays open
+     * (its lease, its resources and the wearer's input with it) with the panel powered off; the
+     * wake powers the panel for the frame that follows. Answered with a PAGE reply, whose reason
+     * is [PAGE_REASON_ASLEEP] for as long as the page sleeps. Keep in sync with faceclaw-rayneo-cfw
+     * patches/cfw.h (CTRL_PAGE_SLEEP, PAGE_ASLEEP) and patches/page.c.
+     */
+    const val CTRL_PAGE_SLEEP = 32
+    const val PAGE_SLEEP_ARG_WAKE = 0
+    const val PAGE_SLEEP_ARG_SLEEP = 1
+    /** An open page's PAGE reason while it sleeps. */
+    const val PAGE_REASON_ASLEEP = 32
     /** Records up to this many bytes per packet (IDENT reports the firmware's maxChunk). */
     const val DEFAULT_MAX_CHUNK = 240
     /** The page closes this long after the last PAGE_OPEN/KEEPALIVE. */
@@ -442,6 +479,7 @@ object RayNeoIoProtocol {
     const val KIND_IDENT = 0x11
     const val KIND_PAGE = 0x13
     const val KIND_DIAG = 0x15
+    const val KIND_COMPASS = 0x1b
     const val KIND_ALS = 0x1f
 
     /** `[01|03][stream][ordinal u16][lens][size u16][crc u16]`: the G2 ACK body, one per lens. */
@@ -464,6 +502,8 @@ object RayNeoIoProtocol {
     const val FEATURE_BRIGHTNESS = "bright30"
     /** Message 16: the firmware reads the light sensor and sends [KIND_ALS] reports. */
     const val FEATURE_ALS = "als16"
+    /** [CTRL_PAGE_SLEEP]: the page can sleep with the panel off (FaceclawCFW-IO/18). */
+    const val FEATURE_PAGE_SLEEP = "sleep32"
 
     class Ident(
         @JvmField val width: Int,
@@ -482,6 +522,8 @@ object RayNeoIoProtocol {
         val faceclaw: Boolean get() = flags and IDENT_FLAG_FACECLAW != 0 && faceclawRevision > 0
         /** Faceclaw owns brightness and the light sensor, as on the G2 custom firmware. */
         val brightnessControl: Boolean get() = faceclaw && FEATURE_BRIGHTNESS in features && FEATURE_ALS in features
+        /** The page can be put to sleep instead of closed while the display is off. */
+        val pageSleep: Boolean get() = faceclaw && FEATURE_PAGE_SLEEP in features
     }
 
     /** `[11][ver][w u16][h u16][maxChunk u16][storeKiB u16][rev u16][flags]name\0[lineHeight]["Faceclaw/n"\0["features"\0]]`. */
@@ -521,8 +563,38 @@ object RayNeoIoProtocol {
         return if (body[0].toInt() == 65 && body[1].toInt() == 76 && body[2].toInt() == 1) body else null
     }
 
+    const val COMPASS_ACCURACY_MAX = 3
+    private const val DECI_DEGREES_PER_DEGREE = 10
+    private const val DEGREES_PER_TURN = 360
+
+    /**
+     * [accuracy] 0..[COMPASS_ACCURACY_MAX]: how much of its range the magnetometer has swept since
+     * the glasses booted or were last told to forget it (before FaceclawCFW-IO/17, since the stream
+     * started). The firmware takes the middle of that range as the sensor's offset, so a heading is
+     * only good once the wearer has turned around.
+     */
+    class CompassReport(@JvmField val headingDeciDegrees: Int, @JvmField val accuracy: Int) {
+        /** The heading to the nearest degree, 0..359. */
+        val headingDegrees: Int get() = ((headingDeciDegrees + DECI_DEGREES_PER_DEGREE / 2) / DECI_DEGREES_PER_DEGREE) % DEGREES_PER_TURN
+    }
+
+    /**
+     * COMPASS `[1b][heading u16 LE deci-degrees][accuracy u8]`: the magnetic heading the wearer
+     * faces, tilt-compensated on the glasses (faceclaw-rayneo-cfw patches/compass.c), or null.
+     */
+    @JvmStatic
+    fun parseCompass(payload: ByteArray): CompassReport? {
+        if (payload.size < 4 || (payload[0].toInt() and 255) != KIND_COMPASS) return null
+        val heading = (payload[1].toInt() and 255) or ((payload[2].toInt() and 255) shl 8)
+        if (heading >= DEGREES_PER_TURN * DECI_DEGREES_PER_DEGREE) return null
+        return CompassReport(heading, (payload[3].toInt() and 255).coerceAtMost(COMPASS_ACCURACY_MAX))
+    }
+
     /** PAGE `[13][state][reason]`: state 1 open. */
     @JvmStatic fun parsePageState(payload: ByteArray): Int = if (payload.size >= 2 && payload[0].toInt() == KIND_PAGE) payload[1].toInt() and 255 else -1
+
+    /** A PAGE reply's reason: why a page closed, or [PAGE_REASON_ASLEEP] for an open one that sleeps; 0 when absent. */
+    @JvmStatic fun parsePageReason(payload: ByteArray): Int = if (payload.size >= 3 && payload[0].toInt() == KIND_PAGE) payload[2].toInt() and 255 else 0
 
     class Gesture(@JvmField val eventType: Int, @JvmField val source: Int, @JvmField val tick: Long)
 

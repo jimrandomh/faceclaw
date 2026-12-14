@@ -24,8 +24,13 @@ const PREVIEW_PADDING = 10;
 const ROW_GAP = 2;
 /** Between a size and its "Recommended" note. */
 const NOTE_GAP = 8;
-/** The sizes offered here; Settings has the full range. */
-const SIZE_CHOICES = FONT_SIZE_CHOICES.filter((size) => size >= 12 && size <= 18);
+/**
+ * The sizes offered here; Settings has the full range. The smallest is the
+ * RayNeo iO's recommended size (ui-fonts.ts defaultUiFontSize).
+ */
+const MIN_OFFERED_SIZE = 12;
+const MAX_OFFERED_SIZE = 18;
+const SIZE_CHOICES = FONT_SIZE_CHOICES.filter((size) => size >= MIN_OFFERED_SIZE && size <= MAX_OFFERED_SIZE);
 const RECOMMENDED_NOTE = "Recommended";
 /** Drawn while they fit, so smaller sizes visibly show more words. */
 const PREVIEW_PARAGRAPHS = [
@@ -41,7 +46,7 @@ type Face =
 
 /**
  * The UI font's size, 12 to 18px (the default size recommended, and
- * selected at first: 16px, or 14px on the RayNeo iO),
+ * selected at first: 16px, or 12px on the RayNeo iO),
  * beside a preview of text in the selected size. The face and weight stay
  * as they are (they live in the Settings font picker); a bitmap face has
  * only one size, so the page just says so. The size is saved on tap, not

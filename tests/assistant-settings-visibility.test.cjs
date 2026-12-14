@@ -7,6 +7,8 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
   let model = initialModel;
   let webSearch = false;
   let voiceProvider = 'onboard';
+  let wakeVoice = false;
+  let longPress = 'voice-input';
   const dummySetting = {
     id: 'setting', label: 'Setting', get: () => '', set() {}, displayValue: () => '',
   };
@@ -75,9 +77,25 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     '../menu': {
       drawRightValueMenuItem() {}, openModalMenu() {},
       submenuItem: label => ({ label, onSelect() {} }),
+      menuHeadingItem: label => ({ label, heading: true, onSelect() {} }),
     },
     '../shell/shell': { shell: { noteUserActivity() {} } },
     '../dashboard-settings': dashboardSettings,
+    '../wake-gesture-settings': {
+      GESTURES_SETTINGS_SECTION: 'Gestures',
+      WAKE_GESTURES_GROUP: 'Wake',
+      wakeGestureSettings: {
+        'double-tap': { ...dummySetting, id: 'wake-double-tap', label: 'Double-tap' },
+        hold: { ...dummySetting, id: 'wake-hold', label: 'Press and hold' },
+        'short-then-long': { ...dummySetting, id: 'wake-short-then-long', label: 'Short-then-long' },
+      },
+      wakeListenUntilSetting: { ...dummySetting, id: 'wake-listen-until', label: 'Listen until' },
+      wakeGesturesStartVoiceInput: () => wakeVoice,
+    },
+    '../long-press-settings': {
+      longPressActionSetting: { ...dummySetting, id: 'long-press-action', label: 'Long press', get: () => longPress },
+      longPressListenUntilSetting: { ...dummySetting, id: 'long-press-listen-until', label: 'Listen until' },
+    },
     '../../native/wear-bridge': { wearBridge: {} },
     './settings-panel': {
       SettingsPanelLayer: class { constructor(sections) { this.sections = sections; } },
@@ -101,6 +119,8 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     labels: () => section.items.map(item => item.label),
     voice: panel.sections.find(item => item.label === 'Voice'),
     setVoiceProvider: value => { voiceProvider = value; },
+    setWakeVoice: value => { wakeVoice = value; },
+    setLongPress: value => { longPress = value; },
     setUrl: value => { url = value; },
     setModel: value => { model = value; },
     searchSetting,
@@ -210,6 +230,34 @@ test('Whisper server rows appear only while Whisper server is the selected trans
     assert.equal(labels().filter(label => label.startsWith('On-device model')).length, ios ? 0 : 2);
     env.setVoiceProvider('soniox');
     assert.equal(env.voice.items, unselected);
+  }
+});
+
+test('Gestures has the long press, then a Wake group with a row per gesture; each Listen until shows only while its gesture starts voice input', () => {
+  for (const ios of [false, true]) {
+    const env = settingsEnv('', 'auto', 'g2', { ios });
+    const labels = env.sections.map(item => item.label);
+    assert.equal(labels.indexOf('Gestures'), labels.indexOf('Display') + 1);
+    assert.ok(!labels.includes('Wake gestures'));
+    const section = env.sections.find(item => item.label === 'Gestures');
+    const rows = () => Array.from(section.items, item => item.label);
+    const wake = ['Wake', 'Double-tap', 'Press and hold', 'Short-then-long'];
+    // A long press starts voice input by default, so its Listen until shows.
+    assert.deepEqual(rows(), ['Long press', 'Listen until', ...wake]);
+    assert.deepEqual(Array.from(section.items).filter(item => item.heading).map(item => item.label), ['Wake']);
+    const initial = section.items;
+    assert.equal(section.items, initial, 'the same list between paints while nothing changes');
+    env.setWakeVoice(true);
+    assert.deepEqual(rows(), ['Long press', 'Listen until', ...wake, 'Listen until']);
+    env.setLongPress('context-menu');
+    assert.deepEqual(rows(), ['Long press', ...wake, 'Listen until']);
+    env.setWakeVoice(false);
+    assert.deepEqual(rows(), ['Long press', ...wake]);
+    env.setLongPress('voice-input');
+    assert.equal(section.items, initial);
+    // The setting the wake gestures took over from is gone from Display.
+    const display = env.sections.find(item => item.label === 'Display');
+    assert.ok(!display.items.some(item => /last app/i.test(item.label)));
   }
 });
 

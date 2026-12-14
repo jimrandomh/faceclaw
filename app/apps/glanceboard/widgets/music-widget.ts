@@ -6,9 +6,9 @@ import { ConfigSettingBoolean, onAnySettingChanged, toggleSettingMenuItem } from
 import { type MenuItem } from "../../../ui/menu";
 import { clamp } from "../../../util/numeric-util";
 import { glanceFont } from "../glance-font";
-import { type GlanceWidget } from "../widget";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
+/** The album art's side, on a card tall enough for it (a shorter one gets what fits). */
 const ART_SIZE = 96;
 /** The idle note: the Music app's icon, at this size and the dimmest shade. */
 const IDLE_NOTE_SIZE = 64;
@@ -37,9 +37,12 @@ function idleNoteImage(): GrayImage | null {
   idleNote = note;
   return note;
 }
-const ART_X = PAD;
 const ART_TEXT_GAP = 12;
 const PROGRESS_BAR_HEIGHT = 5;
+/** Rows between the title, artist and album lines. */
+const LINE_GAP = 2;
+/** Rows between the elapsed/total times and the progress bar under them. */
+const TIME_BAR_GAP = 3;
 
 export const musicShowAlbumArtSetting = new ConfigSettingBoolean({
   id: "glanceboard-music-show-album-art",
@@ -77,8 +80,9 @@ export class MusicWidget implements GlanceWidget {
   private unsubscribeSettings: (() => void) | null = null;
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private art: GrayImage | null = null;
-  /** The artVersion `art` was fetched for; -1 = not fetched yet. */
+  /** The artVersion and size `art` was fetched for; -1 = not fetched yet. */
   private artVersion = -1;
+  private artSize = -1;
 
   start(requestRender: () => void): void {
     this.unsubscribe = mediaControllerBridge.onStateChange((state) => {
@@ -106,7 +110,8 @@ export class MusicWidget implements GlanceWidget {
     this.progressTimer = null;
   }
 
-  paint(image: GrayImage): void {
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
     const medium = glanceFont.medium();
     const small = glanceFont.small();
     const media = mediaControllerBridge.snapshot();
@@ -114,8 +119,8 @@ export class MusicWidget implements GlanceWidget {
     if (!media.available || (!media.title && !media.artist)) {
       if (!media.accessEnabled) {
         // Actionable, so it stays as text.
-        image.drawText(small, PAD, PAD, "Music", 150);
-        image.drawText(small, PAD, PAD + small.lineHeight + 6, mediaControllerBridge.accessLabel, 140);
+        image.drawText(small, pad, pad, "Music", 150);
+        image.drawText(small, pad, pad + small.lineHeight + 6, mediaControllerBridge.accessLabel, 140);
         return;
       }
       // Nothing playing: a dim note, centred, and nothing else; or a blank card.
@@ -124,29 +129,34 @@ export class MusicWidget implements GlanceWidget {
       return;
     }
 
-    // Without the art, the text and progress bar keep its rows and take its columns.
-    const artY = Math.max(PAD, ((image.height - ART_SIZE) / 2) | 0);
+    // The art is a square as tall as the card has room for, up to ART_SIZE.
+    // Without it, the text and progress bar keep its rows and take its columns.
+    const artSize = Math.max(0, Math.min(ART_SIZE, image.height - 2 * pad));
+    const artY = Math.max(pad, ((image.height - artSize) / 2) | 0);
     const showArt = musicShowAlbumArtSetting.get();
-    if (showArt) this.drawArt(image, media, artY);
+    if (showArt) this.drawArt(image, media, pad, artY, artSize);
 
-    const textX = showArt ? ART_X + ART_SIZE + ART_TEXT_GAP : PAD;
-    const textWidth = image.width - textX - PAD;
-    let y = artY;
-    image.drawText(medium, textX, y, truncateText(medium, media.title || "Unknown title", textWidth), 230);
-    y += medium.lineHeight + 2;
-    if (media.artist) {
-      image.drawText(small, textX, y, truncateText(small, media.artist, textWidth), 170);
-      y += small.lineHeight + 2;
-    }
-    if (media.album) {
-      image.drawText(small, textX, y, truncateText(small, media.album, textWidth), 120);
-    }
+    const textX = showArt ? pad + artSize + ART_TEXT_GAP : pad;
+    const textWidth = Math.max(0, image.width - textX - pad);
 
     // Progress pinned to the art's bottom edge; the state label sits beside it.
-    const barY = artY + ART_SIZE - PROGRESS_BAR_HEIGHT;
-    const timeY = barY - small.lineHeight - 3;
+    const barY = artY + artSize - PROGRESS_BAR_HEIGHT;
+    const timeY = barY - small.lineHeight - TIME_BAR_GAP;
     const stateLabel = media.playbackState === "playing" ? "" : media.playbackState === "paused" ? "Paused" : media.playbackState;
-    if (media.durationMs > 0 && media.positionMs >= 0) {
+    const hasProgress = media.durationMs > 0 && media.positionMs >= 0;
+
+    // The title, then the artist and album while they clear the rows below.
+    const detailBottom = hasProgress || stateLabel ? timeY : artY + artSize;
+    let y = artY;
+    image.drawText(medium, textX, y, truncateText(medium, media.title || "Unknown title", textWidth), 230);
+    y += medium.lineHeight + LINE_GAP;
+    for (const [text, value] of [[media.artist, 170], [media.album, 120]] as const) {
+      if (!text || y + small.lineHeight > detailBottom) continue;
+      image.drawText(small, textX, y, truncateText(small, text, textWidth), value);
+      y += small.lineHeight + LINE_GAP;
+    }
+
+    if (hasProgress) {
       const elapsed = formatMediaTime(media.positionMs);
       const duration = formatMediaTime(media.durationMs);
       image.drawText(small, textX, timeY, elapsed, 140);
@@ -162,14 +172,15 @@ export class MusicWidget implements GlanceWidget {
     }
   }
 
-  private drawArt(image: GrayImage, media: MediaControllerState, artY: number): void {
-    if (media.artVersion !== this.artVersion) {
+  private drawArt(image: GrayImage, media: MediaControllerState, artX: number, artY: number, artSize: number): void {
+    if (media.artVersion !== this.artVersion || artSize !== this.artSize) {
       this.artVersion = media.artVersion;
-      this.art = mediaControllerBridge.getAlbumArt(ART_SIZE);
+      this.artSize = artSize;
+      this.art = mediaControllerBridge.getAlbumArt(artSize);
     }
     if (this.art) {
-      const dx = ART_X + Math.max(0, ((ART_SIZE - this.art.width) / 2) | 0);
-      const dy = artY + Math.max(0, ((ART_SIZE - this.art.height) / 2) | 0);
+      const dx = artX + Math.max(0, ((artSize - this.art.width) / 2) | 0);
+      const dy = artY + Math.max(0, ((artSize - this.art.height) / 2) | 0);
       // A deferred draw, so the glasses keep the art as a cached image: it is
       // most of the card's bytes, and was sent again with every repaint that
       // followed anything else on the screen (each wake to the glanceboard).
@@ -177,10 +188,10 @@ export class MusicWidget implements GlanceWidget {
       image.drawImage(this.art, dx, dy);
       image.drawRect(dx - 1, dy - 1, this.art.width + 2, this.art.height + 2, 60);
     } else {
-      image.drawRect(ART_X, artY, ART_SIZE, ART_SIZE, 60);
+      image.drawRect(artX, artY, artSize, artSize, 60);
       const font = glanceFont.small();
-      image.drawText(font, ART_X + Math.round((ART_SIZE - font.measureText("no art")) / 2),
-        artY + Math.round((ART_SIZE - font.lineHeight) / 2), "no art", 90);
+      image.drawText(font, artX + Math.round((artSize - font.measureText("no art")) / 2),
+        artY + Math.round((artSize - font.lineHeight) / 2), "no art", 90);
     }
   }
 }

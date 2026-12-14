@@ -40,9 +40,30 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
     @Volatile var faceclaw = true
     /** Firmware with message 30 and the light sensor (IDENT's features string). */
     @Volatile var brightnessFirmware = false
+    /** Firmware whose page can sleep (CTRL_PAGE_SLEEP, FaceclawCFW-IO/18). */
+    @Volatile var sleepFirmware = false
     @Volatile var pageOpen = false
+    /** The open page sleeps: as the firmware, until a wake, a PAGE_OPEN, a close or a visible brightness. */
+    @Volatile var pageAsleep = false
+    /** What the phone asked of the page's sleep (CTRL_PAGE_SLEEP arguments), in order. */
+    private val sleepArgsList = ArrayList<Int>()
+    val sleepArgs: List<Int> get() = lock.withLock { sleepArgsList.toList() }
+    /** Controls ("ctrl:<n>") and accepted messages ("msg:<type>") in the order they arrived. */
+    private val orderList = ArrayList<String>()
+    val order: List<String> get() = lock.withLock { orderList.toList() }
     @Volatile var hangUps = 0
     private val controlsList = ArrayList<Int>()
+    /** What the phone asked of the heading stream (CTRL_COMPASS arguments), in order. */
+    private val compassArgsList = ArrayList<Int>()
+    val compassArgs: List<Int> get() = lock.withLock { compassArgsList.toList() }
+    /** The modes among them, leaving out the requests that only forget the calibration. */
+    val compassModes: List<Int> get() = compassArgs.filter { it and RayNeoIoProtocol.COMPASS_ARG_FORGET == 0 }
+    /** The sensor hub's stream did not start: no heading follows a start. */
+    @Volatile var compassSilent = false
+
+    /** COMPASS as the firmware sends it when the heading has moved. */
+    fun heading(deciDegrees: Int, accuracy: Int) =
+        notify(0xf0, byteArrayOf(0x1b, deciDegrees.toByte(), (deciDegrees ushr 8).toByte(), accuracy.toByte()))
     private val messagesList = ArrayList<ByteArray>()
     private val launcherList = ArrayList<String>()
     val launcher: List<String> get() = lock.withLock { launcherList.toList() }
@@ -155,11 +176,34 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
         val stream = p[1].toInt() and 255
         if (opt and RayNeoIoProtocol.OPT_CONTROL != 0) {
             val ctrl = p[2].toInt() and 255
-            lock.withLock { controlsList.add(ctrl) }
+            lock.withLock {
+                controlsList.add(ctrl)
+                orderList.add("ctrl:$ctrl" + (if (p.size > 3) ":" + (p[3].toInt() and 255) else ""))
+            }
+            val asleepReason = RayNeoIoProtocol.PAGE_REASON_ASLEEP
             when (ctrl) {
                 RayNeoIoProtocol.CTRL_QUERY -> if (faceclaw) notify(0xf0, ident())
-                RayNeoIoProtocol.CTRL_PAGE_OPEN, RayNeoIoProtocol.CTRL_KEEPALIVE -> { pageOpen = true; page(1, 0) }
-                RayNeoIoProtocol.CTRL_PAGE_CLOSE -> { pageOpen = false; page(0, 0) }
+                RayNeoIoProtocol.CTRL_PAGE_OPEN -> { pageOpen = true; pageAsleep = false; page(1, 0) }
+                // the firmware's keepalive renews an open page only, and says whether it sleeps
+                RayNeoIoProtocol.CTRL_KEEPALIVE -> if (sleepFirmware) {
+                    if (pageOpen) page(1, if (pageAsleep) asleepReason else 0)
+                } else { pageOpen = true; page(1, 0) }
+                RayNeoIoProtocol.CTRL_PAGE_CLOSE -> { pageOpen = false; pageAsleep = false; page(0, 0) }
+                RayNeoIoProtocol.CTRL_PAGE_SLEEP -> if (sleepFirmware) {
+                    val arg = p[3].toInt() and 255
+                    lock.withLock { sleepArgsList.add(arg) }
+                    if (!pageOpen) page(0, 0)
+                    else {
+                        pageAsleep = arg != RayNeoIoProtocol.PAGE_SLEEP_ARG_WAKE
+                        page(1, if (pageAsleep) asleepReason else 0)
+                    }
+                }
+                RayNeoIoProtocol.CTRL_COMPASS -> {
+                    val arg = p[3].toInt() and 255
+                    lock.withLock { compassArgsList.add(arg) }
+                    // A started stream reports where the wearer faces at once; so does one that forgot its offset.
+                    if (arg and 3 == RayNeoIoProtocol.COMPASS_MODE_HEADINGS && !compassSilent) heading(900, 0)
+                }
             }
             return
         }
@@ -174,7 +218,12 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
         val type = message[0].toInt() and 255
         val ok = pageOpen && CfwTransport.crc(message) == crc &&
             (ioSupportsCfwType(type) || (brightnessFirmware && (type == CFW_MSG_BRIGHTNESS || type == CFW_MSG_AMBIENT_LIGHT)))
-        if (ok) lock.withLock { messagesList.add(message) }
+        if (ok) lock.withLock {
+            messagesList.add(message)
+            orderList.add("msg:$type")
+        }
+        // a display meant to be seen is not asleep (bright.c)
+        if (ok && type == CFW_MSG_BRIGHTNESS && message.size >= 4 && message[3].toInt() == 1) pageAsleep = false
         for (lens in 1..2) {
             notify(0xf0, byteArrayOf(if (ok) 1 else 3, stream.toByte(), 0, 0, lens.toByte(),
                 message.size.toByte(), (message.size ushr 8).toByte(), crc.toByte(), (crc ushr 8).toByte()))
@@ -185,8 +234,13 @@ private class FakeIoGlasses(platform: ProtocolPlatform) : SessionLink {
         val name = "GLASSLYCFW-IO/13".encodeToByteArray()
         return byteArrayOf(0x11, 13, 0x1c, 0x02, 0xdc.toByte(), 0x00, 0xf0.toByte(), 0x00, 0x00, 0x01, 0x0d, 0x00, 0xff.toByte()) +
             name + byteArrayOf(0, 25) + "Faceclaw/38".encodeToByteArray() + byteArrayOf(0) +
-            (if (brightnessFirmware) "bright30 als16".encodeToByteArray() + byteArrayOf(0) else ByteArray(0))
+            (if (features().isNotEmpty()) features().encodeToByteArray() + byteArrayOf(0) else ByteArray(0))
     }
+
+    private fun features(): String = listOfNotNull(
+        if (brightnessFirmware) "bright30 als16" else null,
+        if (sleepFirmware) RayNeoIoProtocol.FEATURE_PAGE_SLEEP else null,
+    ).joinToString(" ")
 
     /** RPL_ALS as the firmware sends it: a poll of [tenths] of a lux from a healthy sensor. */
     fun alsPoll(tenths: Int) {
@@ -458,6 +512,148 @@ class RayNeoIoSessionTest {
     }
 
     @Test
+    fun aWakeWithoutASuspendLeavesThePageAndItsContentsAlone() {
+        val s = IoSession()
+        s.core.configureBrightness(false, 70, 2, 100, "0:0,1000:100", 280)
+        s.core.configureCompositorScreen(540, 220)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        fun opens() = s.glasses.controls.count { it == RayNeoIoProtocol.CTRL_PAGE_OPEN }
+        try {
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { s.pageUp() }, s.tail())
+            s.submitFrame(0x7f, 1)
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() }, "frame never displayed:\n" + s.tail())
+            // The dashboard resumes the session on every wake. Nothing was suspended: no PAGE_OPEN, nothing
+            // cleared, nothing sent again (each wake used to evict and re-upload every resource).
+            val opened = opens()
+            val sent = s.glasses.messages.size
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(s.pageUp() && s.displayedMatchesDesired())
+            s.core.interruptibleSleep.interrupt()
+            sleepMs(300)
+            assertEquals(opened, opens())
+            assertEquals(sent, s.glasses.messages.size)
+
+            // a real suspend closes the page, and its resume reopens it and repaints
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.glasses.controls.last() == RayNeoIoProtocol.CTRL_PAGE_CLOSE }, s.tail())
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.pageUp() && opens() == opened + 1 }, "page not reopened:\n" + s.tail())
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() && s.glasses.messages.size > sent }, s.tail())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun aSuspendPutsThePageToSleepAndItsResumeWakesIt() {
+        val s = IoSession()
+        s.glasses.brightnessFirmware = true
+        s.glasses.sleepFirmware = true
+        s.core.configureBrightness(false, 70, 2, 100, "0:0,1000:100", 280)
+        s.core.configureCompositorScreen(540, 220)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        fun count(ctrl: Int) = s.glasses.controls.count { it == ctrl }
+        fun uploads() = s.glasses.messages.count { (it[0].toInt() and 255) == CFW_MSG_UPLOAD_RESOURCE }
+        val sleep = RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP
+        val wake = RayNeoIoProtocol.PAGE_SLEEP_ARG_WAKE
+        try {
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { s.pageUp() }, s.tail())
+            s.submitFrame(0x7f, 1)
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() }, "frame never displayed:\n" + s.tail())
+            assertEquals(emptyList(), s.glasses.sleepArgs)
+            val opened = count(RayNeoIoProtocol.CTRL_PAGE_OPEN)
+            val uploaded = uploads()
+
+            // The page is not closed: it sleeps, open, and the session still counts it as up.
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.glasses.pageAsleep }, "page not put to sleep:\n" + s.tail())
+            assertEquals(listOf(sleep), s.glasses.sleepArgs)
+            assertEquals(0, count(RayNeoIoProtocol.CTRL_PAGE_CLOSE))
+            assertTrue(s.glasses.pageOpen && s.pageUp())
+
+            // The wearer's input still comes, and by itself changes nothing: waking is the dashboard's call.
+            s.glasses.notify(0xf0, byteArrayOf(7, 3, 4, 0, 0, 0, 0))
+            s.glasses.notify(0xf0, byteArrayOf(7, 1, 0, 0, 0, 0, 0))
+            assertEquals(listOf("sys-event:3:1", "sys-event:1:1"), s.listener.events)
+            // Its lease is kept, each keepalive answered "asleep", and it is not told to sleep twice.
+            val keepalives = count(RayNeoIoProtocol.CTRL_KEEPALIVE)
+            s.platform.offsetMs += 31_000
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { count(RayNeoIoProtocol.CTRL_KEEPALIVE) > keepalives }, s.tail())
+            s.platform.offsetMs += 4_000
+            s.core.interruptibleSleep.interrupt()
+            sleepMs(300)
+            assertTrue(s.glasses.pageAsleep && s.pageUp())
+            assertEquals(listOf(sleep), s.glasses.sleepArgs)
+            assertEquals(opened, count(RayNeoIoProtocol.CTRL_PAGE_OPEN))
+
+            // The resume wakes it ahead of the frame, which lands on what the page still holds:
+            // no PAGE_OPEN, and nothing uploaded again.
+            val before = s.glasses.order.size
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() && !s.glasses.pageAsleep }, "not woken:\n" + s.tail())
+            assertEquals(listOf(sleep, wake), s.glasses.sleepArgs)
+            val after = s.glasses.order.drop(before)
+            assertEquals("ctrl:" + RayNeoIoProtocol.CTRL_PAGE_SLEEP + ":" + wake, after.first(), after.toString())
+            assertTrue(after.contains("msg:$CFW_MSG_BRIGHTNESS") && after.contains("msg:$CFW_MSG_PRESENT"), after.toString())
+            assertEquals(opened, count(RayNeoIoProtocol.CTRL_PAGE_OPEN))
+            assertEquals(uploaded, uploads())
+
+            // A wake that was lost shows in the next PAGE reply, and is said again.
+            s.glasses.pageAsleep = true
+            s.platform.offsetMs += 31_000
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { s.glasses.sleepArgs == listOf(sleep, wake, wake) && !s.glasses.pageAsleep }, s.tail())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun aPageLostInItsSleepIsReopenedAsleepAndAShutdownStillClosesIt() {
+        val s = IoSession()
+        s.glasses.sleepFirmware = true
+        s.core.configureBrightness(false, 70, 2, 100, "0:0,1000:100", 280)
+        s.core.configureCompositorScreen(540, 220)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        fun count(ctrl: Int) = s.glasses.controls.count { it == ctrl }
+        val sleep = RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP
+        try {
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { s.pageUp() }, s.tail())
+            s.submitFrame(0x7f, 1)
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() }, "frame never displayed:\n" + s.tail())
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.glasses.pageAsleep }, s.tail())
+
+            // The lease ran out on the glasses while the page slept: a new page, put to sleep in its turn.
+            val opened = count(RayNeoIoProtocol.CTRL_PAGE_OPEN)
+            s.glasses.pageOpen = false
+            s.glasses.pageAsleep = false
+            s.glasses.page(0, 3)
+            assertFalse(s.pageUp())
+            s.platform.offsetMs += 4_000
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { s.pageUp() && s.glasses.pageAsleep }, "not reopened asleep:\n" + s.tail())
+            assertEquals(opened + 1, count(RayNeoIoProtocol.CTRL_PAGE_OPEN))
+            assertEquals(listOf(sleep, sleep), s.glasses.sleepArgs)
+            // Its resume repaints the new page from scratch.
+            val sent = s.glasses.messages.size
+            assertTrue(s.core.resumeEvenHubSession())
+            assertTrue(awaitTrue(5_000) { s.displayedMatchesDesired() && !s.glasses.pageAsleep && s.glasses.messages.size > sent }, s.tail())
+
+            // A shutdown (the disconnect path) hands the display back: the page closes, sleep or no sleep.
+            assertTrue(s.core.sendShutdown(0))
+            assertTrue(awaitTrue(5_000) { s.glasses.controls.last() == RayNeoIoProtocol.CTRL_PAGE_CLOSE && !s.glasses.pageOpen }, s.tail())
+            assertFalse(s.glasses.pageAsleep)
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
     fun gesturesPageLossAndKeepalive() {
         val s = IoSession()
         s.core.configureCompositorScreen(540, 220)
@@ -495,6 +691,84 @@ class RayNeoIoSessionTest {
             s.glasses.notify(0xf0, byteArrayOf(7, 0, 1, 0, 0, 0, 0))
             s.core.interruptibleSleep.interrupt()
             assertTrue(awaitTrue(5_000) { s.pageUp() }, "touch did not reopen:\n" + s.tail())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun theHeadingStreamFollowsItsOwnersAndThePage() {
+        val s = IoSession()
+        s.core.configureCompositorScreen(540, 220)
+        val lock = s.platform.createLock()
+        val headings = ArrayList<String>()
+        s.core.addCompassListener(object : FaceclawCompassListener {
+            override fun onCompassEvent(command: Int, headingDegrees: Int, magneticAccuracy: Int, magneticAnomalies: Int,
+                orientationSource: Int, diagnosticFlags: Int, sampleTimeMs: Long) {
+                lock.withLock { headings.add("$command:$headingDegrees:$magneticAccuracy:$magneticAnomalies:$orientationSource:$diagnosticFlags") }
+            }
+        })
+        fun modes() = s.glasses.compassModes
+        fun skip(ms: Long) {
+            s.platform.offsetMs += ms
+            s.core.interruptibleSleep.interrupt()
+        }
+        try {
+            // wanted before there is a session: asked for once the page is up
+            s.core.setCompassEnabled("compass", true)
+            assertTrue(s.core.start())
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1) }, s.tail())
+            // listeners get the G2's event: degrees, the sweep as the accuracy, GMRV, sample-matched
+            s.glasses.heading(3596, 3)
+            s.glasses.heading(1234, 2)
+            assertEquals(listOf("15:90:0:-1:2:130", "15:0:3:-1:2:130", "15:123:2:-1:2:130"), lock.withLock { headings.toList() })
+
+            // another owner changes nothing; the stream stops when the last one lets go
+            s.core.setCompassEnabled("glanceboard", true)
+            s.core.setCompassEnabled("compass", false)
+            sleepMs(300)
+            assertEquals(listOf(1), modes())
+            s.core.setCompassEnabled("glanceboard", false)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0) }, s.tail())
+
+            // a start no heading follows is asked for again, until one comes
+            s.glasses.compassSilent = true
+            s.core.setCompassEnabled("compass", true)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1) }, s.tail())
+            skip(3_100)
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1) }, s.tail())
+            s.glasses.compassSilent = false
+            s.glasses.heading(100, 1)
+            skip(3_100)
+            sleepMs(300)
+            assertEquals(listOf(1, 0, 1, 1), modes())
+
+            // the wearer closed the page, which leaves the firmware streaming: stopped, then started with the page
+            s.glasses.pageOpen = false
+            s.glasses.page(0, 4)
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1, 0) }, s.tail())
+            s.glasses.notify(0xf0, byteArrayOf(7, 0, 1, 0, 0, 0, 0))
+            s.core.interruptibleSleep.interrupt()
+            assertTrue(awaitTrue(5_000) { modes() == listOf(1, 0, 1, 1, 0, 1) }, s.tail())
+
+            // the wearer resets the sensor: the forget goes with the running mode, once, and restarts nothing
+            val asked = s.glasses.compassArgs.size
+            assertTrue(s.core.resetCompassCalibration())
+            assertTrue(awaitTrue(5_000) { s.glasses.compassArgs.size == asked + 1 }, s.tail())
+            assertEquals(RayNeoIoProtocol.COMPASS_MODE_HEADINGS or RayNeoIoProtocol.COMPASS_ARG_FORGET, s.glasses.compassArgs.last())
+            skip(3_100)
+            sleepMs(300)
+            assertEquals(asked + 1, s.glasses.compassArgs.size)
+
+            // a suspend closes the page from the phone: the stream goes with it
+            assertTrue(s.core.suspendEvenHubSession())
+            assertTrue(awaitTrue(5_000) { modes().last() == 0 }, s.tail())
+            // reset while nothing streams: said with the stop, for the next start
+            val stopped = s.glasses.compassArgs.size
+            assertTrue(s.core.resetCompassCalibration())
+            assertTrue(awaitTrue(5_000) { s.glasses.compassArgs.size == stopped + 1 }, s.tail())
+            assertEquals(RayNeoIoProtocol.COMPASS_MODE_STOP or RayNeoIoProtocol.COMPASS_ARG_FORGET, s.glasses.compassArgs.last())
         } finally {
             s.core.close()
         }

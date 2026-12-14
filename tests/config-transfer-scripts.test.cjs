@@ -58,7 +58,7 @@ test('settings stored outside FaceclawSettings are the ones the Android config p
   const known = new Map([
     ['app/g2/device-addresses.ts', ['deviceAddress.', 'deviceIdentity.']],
     ['app/phone-ui/onboarding-state.ts', ['onboarding.complete', 'onboarding.previewOnly']],
-    ['app/apps/evenhub/session.ts', ['evenhub:']],
+    ['app/apps/evenhub/local-storage.ts', ['evenhub:']],
     // iOS-only: NSUserDefaults holds every setting there.
     ['app/native/ios-bluetooth.ts', null],
     ['app/native/settings-store.ios.ts', null],
@@ -77,7 +77,7 @@ test('settings stored outside FaceclawSettings are the ones the Android config p
   for (const [file, keys] of known) {
     for (const key of keys ?? []) {
       assert.ok(receiver.includes(`"${key}"`), `${file}: FaceclawSettingsPortReceiver.nativeScriptKey is missing ${key}`);
-      assert.ok(readFileSync(file, 'utf8').includes(key) || file.endsWith('session.ts'), `${file} no longer uses ${key}`);
+      assert.ok(readFileSync(file, 'utf8').includes(key), `${file} no longer uses ${key}`);
     }
   }
 });

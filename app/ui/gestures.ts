@@ -45,13 +45,18 @@ export type InputEventPayload =
   | { type: "long-press"; source: InputSource }
   | { type: "long-press-release"; source: InputSource }
   | { type: "long-press-cancel"; source: "neural-band" }
-  /** G2 2.2.9 tap-then-hold gesture: the app context-menu gesture (long-press is the system menu's). */
+  /**
+   * G2 2.2.9 tap-then-hold gesture: the context-menu gesture. A long-press
+   * is free for an app to claim, and otherwise does what Settings > Gestures
+   * says.
+   */
   | { type: "short-then-long-press"; source: InputSource }
   /**
    * Not a gesture: a shell -> foreground-window notification that the shell
-   * opened its system context menu over the window. An app with its own
-   * context menu up closes it in response, so the two menus never stack.
-   * Everything else ignores it.
+   * drew the System menu over the window itself, having had no answer to the
+   * context-menu gesture. A window whose own context menu does come up
+   * closes it in response, so the two never stack. Everything else ignores
+   * it.
    */
   | { type: "system-menu-opened" }
   /**
@@ -68,8 +73,11 @@ export type InputEventPayload =
   /**
    * The stock display lifecycle woke while no EvenHub page was running. This
    * is wake-only, unlike a normal double-click (which turns an on screen off).
+   * `doubleTap` is set when a physical double tap woke it, which the Double-tap
+   * wake gesture's setting then applies to; otherwise (a head tilt, a key on
+   * a paired keyboard) it is a plain wake of the regular UI.
    */
-  | { type: "display-wake" }
+  | { type: "display-wake"; doubleTap?: boolean }
   /**
    * The on-glasses "Hey Even" wakeword fired. Delivered on sid 0x07 by the
    * stock firmware regardless of CFW; the CFW additionally suppresses the stock

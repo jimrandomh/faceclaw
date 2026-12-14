@@ -95,7 +95,7 @@ test('adding a keybinding: the key is read from the keyboard, then an action is 
   // The waiting page is gone and the picker for that key is up, with every action in it.
   assert.equal(f.layers.length, 3); assert.equal(f.top().title, 'Volume Up');
   assert.deepEqual(f.labels(), ['Select', 'Back', 'Swipe up', 'Swipe down', 'Swipe left', 'Swipe right',
-    'Scroll up', 'Scroll down', 'System menu', 'App menu', 'Nothing']);
+    'Scroll up', 'Scroll down', 'Long press', 'Context menu', 'Nothing']);
   await f.choose('Scroll up');
   assert.deepEqual(f.service.list, [{ chord: f.chord('AudioVolumeUp'), action: 'scroll-up' }]);
   // Back on the list, on the new row.
@@ -112,13 +112,13 @@ test('a keybinding can be changed or removed, and a chord is one keybinding howe
   assert.deepEqual(f.labels(), ['Shift+Esc', 'Ctrl+Q', 'Add keybinding', 'Default keys']);
   await f.choose('Ctrl+Q');
   // The picker opens on the current action, marks it, and offers removal.
-  assert.equal(f.top().selectedItem.label, 'System menu *'); assert.equal(f.labels().at(-1), 'Remove keybinding');
-  await f.choose('App menu');
+  assert.equal(f.top().selectedItem.label, 'Long press *'); assert.equal(f.labels().at(-1), 'Remove keybinding');
+  await f.choose('Context menu');
   assert.equal(f.service.list[1].action, 'short-then-long-press'); assert.equal(f.service.list.length, 2);
   // Adding the same chord again edits it rather than making a second one.
   await f.choose('Add keybinding');
   f.service.capture(f.chord('KeyQ', { ctrl: true }));
-  assert.equal(f.top().selectedItem.label, 'App menu *');
+  assert.equal(f.top().selectedItem.label, 'Context menu *');
   await f.choose('Back');
   assert.deepEqual(f.service.list.map(b => b.action), ['none', 'double-click']);
   await f.choose('Shift+Esc');
@@ -157,4 +157,37 @@ test('the defaults are a page of their own, and a full list says so', async () =
   full.service.capture(full.chord('F5'));
   await full.choose('Select');
   assert.match(full.top().body, /no room/); assert.deepEqual(full.service.list, []);
+});
+
+test('keyboard settings: manage an old address after a full-table error, with no remembered keyboard', async () => {
+  const f = fixture();
+  f.ctx.stack.topMatches = predicate => predicate(f.top());
+  const bond = { addressType: 1, address: 'aa:bb:cc:dd:ee:01', active: false };
+  const deleted = [];
+  const service = {
+    snapshot: () => ({ state: 'error', error: 'Pairings full.', saved: null, scanResults: [], busy: false }),
+    subscribe: () => () => {},
+    bridge: {
+      listBonds: async () => ({ central: 5, peripheral: 1, bonds: [bond] }),
+      forget: async target => { deleted.push(target); return { central: 4, peripheral: 1, bonds: [] }; },
+    },
+  };
+  const { keyboardSettingsMenuItem } = load('app/ui/keyboard-settings.ts', {
+    '../graphics/ui-fonts': fonts, './menu': menu, './dashboard-settings': { ConfigSettingString: class {} },
+    '../g2/keyboard/bridge': require('../.test-build/app/g2/keyboard/bridge.js'),
+    '../g2/keyboard/protocol': require('../.test-build/app/g2/keyboard/protocol.js'),
+    '../g2/keyboard/service': { keyboardService: service },
+  });
+  keyboardSettingsMenuItem().onSelect(f.ctx);
+  await f.choose('Manage pairings');
+  assert.match(f.labels()[0], /5 of 5/);
+  await f.choose(bond.address + ' random');
+  assert.equal(f.top().selectedItem.label, 'Cancel');
+  await f.input('click');
+  assert.equal(deleted.length, 0);
+  await f.choose(bond.address + ' random');
+  await f.choose('Forget on glasses');
+  assert.deepEqual(deleted, [bond]);
+  assert.match(f.labels()[0], /4 of 5/);
+  assert.ok(!f.labels().some(label => label.includes(bond.address)));
 });

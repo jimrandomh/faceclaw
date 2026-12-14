@@ -6,7 +6,6 @@ import {
   glanceDepth,
   glanceLayout,
   glanceShowOnHeadTiltSetting,
-  glanceShowOnLongPressSetting,
   glanceShowOnTap,
   glanceTapTimeoutMs,
   glanceTiltTimeoutMs,
@@ -16,7 +15,13 @@ const glanceboardApp: AppDefinition = {
   appId: "glanceboard",
   title: "Glanceboard",
   icon: "eye",
-  launch: (ctx) => ctx.launchInProcessApp(GLANCEBOARD_WINDOW_ID, GLANCEBOARD_SURFACE_ID, createGlanceboardAppWindow),
+  launch: (ctx) =>
+    ctx.launchInProcessApp(GLANCEBOARD_WINDOW_ID, GLANCEBOARD_SURFACE_ID, (options) =>
+      createGlanceboardAppWindow(options, (section) => {
+        void ctx.launchApp("settings", { section }).catch((error) => {
+          ctx.appendLog(`settings launch failed: ${error}`);
+        });
+      })),
   glanceboard: {
     get size() {
       const layout = glanceLayout();
@@ -26,7 +31,6 @@ const glanceboardApp: AppDefinition = {
     showOnTap: glanceShowOnTap,
     tapTimeoutMs: glanceTapTimeoutMs,
     tiltTimeoutMs: glanceTiltTimeoutMs,
-    showOnLongPress: () => glanceShowOnLongPressSetting.get(),
     showOnHeadTilt: () => glanceShowOnHeadTiltSetting.get(),
     depth: glanceDepth,
     createBoard: (requestRender) => new GlanceBoard(requestRender),

@@ -73,13 +73,18 @@ export type TextLayout = {
   maxScroll: number;
 };
 
+/** Distance from a text container's edge to its text: border plus padding. */
+function textInset(container: EvenHubTextContainer): number {
+  return container.borderWidth + container.paddingLength;
+}
+
 /**
  * Stock lays text out at x + border + padding and wraps it at width - 2 *
  * padding: the label is sized ignoring the border, so a line can run into
  * the right border, where it is clipped.
  */
 export function layoutText(container: EvenHubTextContainer): TextLayout {
-  const inset = container.borderWidth + container.paddingLength;
+  const inset = textInset(container);
   const face = containerFace(container.font);
   const lines = face.wrap(container.content, Math.max(1, container.width - 2 * container.paddingLength));
   const viewportHeight = Math.max(0, container.height - 2 * inset);
@@ -117,12 +122,17 @@ function paintTextContainer(image: GrayImage, container: EvenHubTextContainer): 
     const bottom = y + layout.lineHeight;
     if (bottom <= clip.y || y >= clip.y + clip.height) continue;
     const line = layout.lines[i]!;
-    if (y >= clip.y && bottom <= clip.y + clip.height && layout.contentX + face.measureLine(line) <= clip.x + clip.width) {
-      face.drawText(image, layout.contentX, y, line, grey);
+    const lineWidth = face.measureLine(line);
+    // Right-to-left lines are right-aligned, at the same inset from the right edge as other lines from the left.
+    const x = face.lineDirection?.(line) === "rtl"
+      ? Math.max(layout.contentX, container.x + container.width - textInset(container) - Math.ceil(lineWidth))
+      : layout.contentX;
+    if (y >= clip.y && bottom <= clip.y + clip.height && x + lineWidth <= clip.x + clip.width) {
+      face.drawText(image, x, y, line, grey);
       continue;
     }
     const strip = new GrayImage(container.width, layout.lineHeight, 0);
-    face.drawText(strip, layout.contentX - container.x, 0, line, grey);
+    face.drawText(strip, x - container.x, 0, line, grey);
     const visibleTop = Math.max(y, clip.y);
     image.bitBlt(strip.withDrawsBaked(), clip.x, visibleTop, {
       sx: clip.x - container.x,

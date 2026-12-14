@@ -6,6 +6,7 @@ import {
   installedEvenHubAppId,
   renderInstalledEvenHubIcon,
 } from "../evenhub/installed-apps";
+import { evenCardId } from "../evenhub/widget/cards";
 
 /** Shared built-in and installed-app listing for both phone hosts. */
 export function launcherEntries(apps: readonly AppDefinition[]) {
@@ -25,6 +26,7 @@ export function launcherEntries(apps: readonly AppDefinition[]) {
       renderIcon: (size: number) => renderInstalledEvenHubIcon(app.packageId, size, app),
       iconKey: `${app.installedAt}:${app.iconFile ?? ""}`,
       uninstallable: true,
+      cardAppId: app.widget ? evenCardId(app.packageId) : undefined,
     })),
   ];
 }

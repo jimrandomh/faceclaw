@@ -237,6 +237,7 @@ function musicScreen() {
     '../../native/spotify': {},
     './media-browse': { MediaBrowseLayer: class { constructor({ app }) { events.push(`browse:${app.packageName}`); } } },
     './music-settings': {},
+    './now-playing-layout': load('app/apps/music/now-playing-layout.ts', () => ({ MIN_WINDOW_HEIGHT: 288, TOP_BAR_HEIGHT: 28 })),
     './spotify-menu': {},
     '../../ui/layers': {},
     '../../ui/shell/in-process-window': {

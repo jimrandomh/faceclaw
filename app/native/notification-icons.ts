@@ -3,12 +3,11 @@ import { logCurrent, spanCurrent } from "./frame-timings";
 import { toUint8Array } from "../util/array-util";
 import { rememberNotificationSources } from "./notification-sources";
 import { PHOTO_TONE, grayImageFromPacket } from "./image-files";
-import { NOTIFICATION_ICON_SIZE } from "./notification-types";
+import { notificationIconSize } from "./notification-icon-size";
 
 declare const com: any;
 declare const java: any;
 
-const ICON_SIZE = NOTIFICATION_ICON_SIZE;
 /** Ask the native listener for every active source, including those below the list's display limit. */
 export const ALL_NOTIFICATIONS = 0x7fffffff;
 // Backstop TTL only: the icon caches are invalidated eagerly whenever a
@@ -22,6 +21,8 @@ const ICON_CACHE_MS = 60_000;
 let cachedIcons: GrayImage[] = [];
 let cachedKeys: string[] = [];
 let cachedAtMs = 0;
+/** The size the cached icons were fetched at (notificationIconSize follows the paired glasses). */
+let cachedIconSize = 0;
 const keyedIconCache = new Map<string, { icon: GrayImage | null; atMs: number }>();
 const KEYED_ICON_CACHE_MAX = 128;
 let notificationListenerProxy: any = null;
@@ -33,6 +34,22 @@ const listenerStateListeners = new Set<() => void>();
 function invalidateIconCaches(): void {
   cachedAtMs = 0;
   keyedIconCache.clear();
+}
+
+/**
+ * The size to fetch and serve icons at now. Icons cached at another size
+ * (other glasses were paired since) are dropped, even as stale stand-ins:
+ * callers lay out by this size.
+ */
+function currentIconSize(): number {
+  const size = notificationIconSize();
+  if (size !== cachedIconSize) {
+    cachedIconSize = size;
+    cachedIcons = [];
+    cachedKeys = [];
+    invalidateIconCaches();
+  }
+  return size;
 }
 
 import type { AndroidNotification, AndroidNotificationAction } from "./notification-types";
@@ -60,6 +77,7 @@ export type NotificationIconsResult = {
 export function readActiveNotificationIcons(maxIcons: number, allowStale: boolean): NotificationIconsResult {
   if (!global.isAndroid || maxIcons <= 0) return { icons: [], keys: [], stale: false };
 
+  const iconSize = currentIconSize();
   const now = Date.now();
   if (cachedAtMs > 0 && now - cachedAtMs < ICON_CACHE_MS) {
     logCurrent("notification icons served from cache");
@@ -76,17 +94,17 @@ export function readActiveNotificationIcons(maxIcons: number, allowStale: boolea
   const bytes = spanCurrent("fetch-notification-icons", () =>
     toUint8Array(
       com.faceclaw.app.FaceclawMediaNotificationListenerService.getActiveNotificationIconGrays(
-        ICON_SIZE,
+        iconSize,
         ALL_NOTIFICATIONS,
         keyList,
       ),
     ),
   );
-  const iconByteLength = ICON_SIZE * ICON_SIZE;
+  const iconByteLength = iconSize * iconSize;
   const iconCount = Math.floor(bytes.length / iconByteLength);
   const icons: GrayImage[] = [];
   for (let index = 0; index < iconCount; index++) {
-    const icon = new GrayImage(ICON_SIZE, ICON_SIZE, 0);
+    const icon = new GrayImage(iconSize, iconSize, 0);
     icon.pixels.set(bytes.subarray(index * iconByteLength, (index + 1) * iconByteLength));
     icons.push(icon);
   }
@@ -123,6 +141,7 @@ export type NotificationIconResult = {
 export function readNotificationIconByKey(key: string, allowStale: boolean): NotificationIconResult {
   if (!global.isAndroid || !key) return { icon: null, stale: false };
 
+  const iconSize = currentIconSize();
   const now = Date.now();
   const cached = keyedIconCache.get(key);
   if (cached && now - cached.atMs < ICON_CACHE_MS) {
@@ -136,14 +155,14 @@ export function readNotificationIconByKey(key: string, allowStale: boolean): Not
     toUint8Array(
       com.faceclaw.app.FaceclawMediaNotificationListenerService.getNotificationIconGrayForKey(
         key,
-        ICON_SIZE,
+        iconSize,
       ),
     ),
   );
   let icon: GrayImage | null = null;
-  if (bytes.length >= ICON_SIZE * ICON_SIZE) {
-    icon = new GrayImage(ICON_SIZE, ICON_SIZE, 0);
-    icon.pixels.set(bytes.subarray(0, ICON_SIZE * ICON_SIZE));
+  if (bytes.length >= iconSize * iconSize) {
+    icon = new GrayImage(iconSize, iconSize, 0);
+    icon.pixels.set(bytes.subarray(0, iconSize * iconSize));
   }
   keyedIconCache.delete(key);
   keyedIconCache.set(key, { icon, atMs: now });

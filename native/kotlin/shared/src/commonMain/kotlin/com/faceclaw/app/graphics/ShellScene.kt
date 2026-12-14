@@ -5,7 +5,13 @@ package com.faceclaw.app
  * [screenDepth] is the stereo depth of the whole presentation: the screen copy and everything
  * drawn over it shift together per lens (see [calls]).
  */
-class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> = emptyList(), val screenDepth: Int = 0) {
+class ShellScene(
+    val layers: List<Layer>,
+    val selections: List<RetainedDrawing> = emptyList(),
+    val screenDepth: Int = 0,
+    /** The surface covering the shell in this composite, if any. */
+    val overlayId: String? = null,
+) {
     class Layer(val key: Int, val x: Int, val y: Int, val width: Int, val height: Int, val dim: Int, val packed: ByteArray, val selections: List<RetainedDrawing> = emptyList(), val depth: Int = 0) {
         // Layers are reused by every composite until the shell repaints, and hashing packed
         // byte-by-byte on each one was a measurable share of the compositor's time.
@@ -21,7 +27,9 @@ class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> 
      * The root list. A nonzero [screenDepth] adds to every positional call's own depth, so the
      * scene moves as one; depths are even (see uiDepthSetting) so the per-lens halves add
      * exactly. Dim LUTs stay put: they cover the whole target, and a shifted one would leave an
-     * undimmed strip at one edge.
+     * undimmed strip at one edge. A retained drawing that dims what is under it (a window's
+     * floating menu) gets its LUT ahead of its calls, so the windows dim and the shell's layers,
+     * drawn after, do not.
      */
     fun calls(width: Int, height: Int, surfaces: IntArray, selected: IntArray): List<ByteArray> {
         val calls = ArrayList<ByteArray>(); var rowId = 0
@@ -29,6 +37,7 @@ class ShellScene(val layers: List<Layer>, val selections: List<RetainedDrawing> 
         fun shifted(call: ByteArray) = DrawProtocol.withAddedDepth(call, screenDepth)
         calls.addAll(DrawProtocol.screenCopy(width, height, screenDepth))
         fun add(row: RetainedDrawing) {
+            if (row.dimUnderneath < RetainedDrawing.DIM_NONE) calls.add(DrawProtocol.lut(width, height, row.dimUnderneath))
             for (call in row.calls(selected.copyOfRange(rowId, rowId + row.resources.size), now)) calls.add(shifted(call))
             rowId += row.resources.size
         }

@@ -19,6 +19,9 @@ export function setCompassEnabled(enabled: boolean, owner = 'compass'): void {
   session?.setCompassEnabled(owners.size > 0)
 }
 
+/** Only a RayNeo iO's calibration is the phone's to reset, and iOS drives none. */
+export function resetCompassCalibration(): void {}
+
 export function addCompassListener(listener: (event: CompassEvent) => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

@@ -25,6 +25,29 @@ class RayNeoIoProtocolTest {
     }
 
     @Test
+    fun writesFitTheLinkAndAnAttributeValue() {
+        // A Pixel on Android 14+ gets an MTU of 517 from the iO; a 514-byte write made its GATT stack throw
+        // ("value should not be longer than max length of an attribute value") at the OTA manifest, 2026-11-29.
+        assertEquals(512, attWriteCapacity(517))
+        assertEquals(512, attWriteCapacity(515))
+        assertEquals(509, attWriteCapacity(512))
+        assertEquals(182, attWriteCapacity(185))
+        assertEquals(20, attWriteCapacity(23))
+        assertEquals(20, attWriteCapacity(0))
+        // To the iO, no more than the Mac flasher's 509 bytes, which is what the glasses have been sent.
+        val frame = RayNeoIoProtocol.encodeFrame(7, 9, ByteArray(51_200) { (it * 7).toByte() })
+        val writes = RayNeoIoProtocol.writes(frame, 517)
+        assertTrue(writes.all { it.size <= 509 })
+        assertEquals(509, writes.first().size)
+        assertEquals(182, RayNeoIoProtocol.writes(frame, 185).first().size)
+        assertContentEquals(frame, writes.reduce { all, next -> all + next })
+        assertEquals(listOf(7), RayNeoIoProtocol.FrameReassembler().let { r -> writes.flatMap { r.ingest(it) } }.map { it.messageNumber })
+        // MCUmgr frames to a G1 arm are split the same way.
+        assertTrue(G1Smp.split(ByteArray(2000), 517).all { it.size <= ATT_MAX_VALUE_BYTES })
+        assertEquals(244, G1Smp.split(ByteArray(2000), 247).first().size)
+    }
+
+    @Test
     fun reassemblerSpansNotificationsAndSkipsJunk() {
         val a = RayNeoIoProtocol.encodeFrame(1, 15, ByteArray(300) { it.toByte() })
         val b = RayNeoIoProtocol.encodeFrame(2, 0xf0, hex("0195000001070024cf"))
@@ -119,6 +142,20 @@ class RayNeoIoProtocolTest {
         assertTrue(bright.brightnessControl)
         // a Glassly build with no display lists has no brightness control, whatever else it says
         assertFalse(RayNeoIoProtocol.Ident(540, 220, 240, 13, 0x7f, "x", -1, listOf("bright30", "als16")).brightnessControl)
+        // FaceclawCFW-IO/18 as it answers QUERY (67 bytes): its page can sleep
+        val sleepy = RayNeoIoProtocol.parseIdent(hex("11121c02dc00f00000011200ff46616365636c61774346572d494f2f3138001946616365636c61772f343500627269676874333020616c73313620736c656570333200"))!!
+        assertEquals("FaceclawCFW-IO/18", sleepy.name)
+        assertEquals(18, sleepy.revision)
+        assertEquals(45, sleepy.faceclawRevision)
+        assertEquals(listOf("bright30", "als16", "sleep32"), sleepy.features)
+        assertTrue(sleepy.pageSleep && sleepy.brightnessControl)
+        assertFalse(bright.pageSleep)
+        assertFalse(RayNeoIoProtocol.Ident(540, 220, 240, 18, 0x7f, "x", -1, listOf("sleep32")).pageSleep)
+        assertContentEquals(hex("10002001"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_PAGE_SLEEP, RayNeoIoProtocol.PAGE_SLEEP_ARG_SLEEP))
+        assertContentEquals(hex("10002000"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_PAGE_SLEEP, RayNeoIoProtocol.PAGE_SLEEP_ARG_WAKE))
+        assertEquals(RayNeoIoProtocol.PAGE_REASON_ASLEEP, RayNeoIoProtocol.parsePageReason(hex("130120")))
+        assertEquals(0, RayNeoIoProtocol.parsePageReason(hex("130100")))
+        assertEquals(0, RayNeoIoProtocol.parsePageReason(hex("1301")))
 
         val als = ByteArray(25)
         als[0] = 0x1f; als[1] = 65; als[2] = 76; als[3] = 1
@@ -127,6 +164,22 @@ class RayNeoIoProtocolTest {
         assertNull(RayNeoIoProtocol.parseAlsReport(als.copyOf(24)))
         assertNull(RayNeoIoProtocol.parseAlsReport(als.copyOf().also { it[3] = 2 }))
         assertNull(RayNeoIoProtocol.parseAlsReport(als.copyOf().also { it[0] = 0x15 }))
+
+        assertContentEquals(hex("10000601"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS, RayNeoIoProtocol.COMPASS_MODE_HEADINGS))
+        assertContentEquals(hex("10000600"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS, RayNeoIoProtocol.COMPASS_MODE_STOP))
+        assertContentEquals(hex("10000605"), RayNeoIoProtocol.controlPacket(RayNeoIoProtocol.CTRL_COMPASS,
+            RayNeoIoProtocol.COMPASS_MODE_HEADINGS or RayNeoIoProtocol.COMPASS_ARG_FORGET))
+        val compass = RayNeoIoProtocol.parseCompass(hex("1bd20402"))!!
+        assertEquals(1234, compass.headingDeciDegrees)
+        assertEquals(123, compass.headingDegrees)
+        assertEquals(2, compass.accuracy)
+        // 359.6 degrees is north again, not 360
+        assertEquals(0, RayNeoIoProtocol.parseCompass(hex("1b0c0e03"))!!.headingDegrees)
+        assertEquals(3, RayNeoIoProtocol.parseCompass(hex("1bd20409"))!!.accuracy)
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1b100e03")))
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1bd204")))
+        // the raw-mode record is another kind
+        assertNull(RayNeoIoProtocol.parseCompass(hex("1dd20402")))
 
         assertEquals(1, RayNeoIoProtocol.parsePageState(hex("130100")))
         val g = RayNeoIoProtocol.parseGesture(hex("0703010a000000"))!!

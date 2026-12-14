@@ -14,8 +14,8 @@ standalone app: without Faceclaw on the iPhone it only tells you to install it.
 | --- | --- |
 | tap | select |
 | double-tap | **back**, everywhere: closes menus, leaves a settings column, leaves a folder or the launcher grid, returns to the sidebar (and from the sidebar turns the display off, as the ring does) |
-| press and hold | the system menu: Focus app switcher, Voice input, Close window (held until you lift your finger; games that use a long press as a move get it instead) |
-| tap, then press and hold | the app's context menu |
+| press and hold | a long press, held until you lift your finger: voice input, or the context menu, as the phone's Settings > Gestures says (apps that use a long press themselves, such as games, get it instead) |
+| tap, then press and hold | the context menu: the app's own entries beside Close window, Focus app switcher and Voice input |
 | swipe ↑ ↓ ← → | **spatial navigation**: the launcher moves one app by a row or a column, the settings panel moves between its columns and down its lists, the sidebar moves up and down, Music skips tracks. Right goes *into* things and left comes back *out*. Anywhere without a spatial meaning, up/down scroll, right selects and left goes back. One step per swipe. |
 | turn the crown | previous / next; clockwise is previous. Don't count on it: on a real watch the crown has triggered watchOS's own actions instead of reaching the app. Sensitivity is in the watch's own settings. |
 | the Double Tap hand gesture (Series 9, Ultra 2, SE 3 and later, watchOS 11) | select |

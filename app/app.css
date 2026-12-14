@@ -146,6 +146,19 @@ Button.-primary {
   padding: 8 16 12 16;
 }
 
+/* Collapsing a focused Android editor breaks the IME connection. Keep it
+ * out of the way until the next edit reopens the panel or focus moves. */
+.keyboard-input-idle {
+  opacity: 0;
+  width: 1;
+  height: 1;
+}
+
+.keyboard-input-idle .keyboard-input-header,
+.keyboard-input-idle .keyboard-input-buttons {
+  visibility: collapse;
+}
+
 .keyboard-input-panel TextView {
   margin: 4 0 0 0;
   padding: 6;
@@ -153,6 +166,7 @@ Button.-primary {
 
 /* Glasses-only: the field stays focused for the IME but is an invisible
  * sliver; the hint line takes its place. */
+.keyboard-input-idle TextView,
 .keyboard-input-panel TextView.keyboard-input-field-hidden {
   opacity: 0;
   height: 1;

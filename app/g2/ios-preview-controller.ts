@@ -5,7 +5,7 @@ import { bindIosNotifications, iosNotificationsChanged, onIosNotificationPopup, 
 import { launcherEntries } from '../apps/launcher'
 import { discardZeroedEvenHubPackage, getInstalledEvenHubAppById, installedEvenHubPackageId, uninstallEvenHubPackage } from '../apps/evenhub/installed-apps'
 import { isInstalledPackagePresent } from '../apps/evenhub/updates'
-import { openEvenHubStoreForPackage } from '../apps/evenhub'
+import { launchEvenHubCard, openEvenHubStoreForPackage } from '../apps/evenhub'
 import { launchInstalledPackage, closeRunningPackage, onPhoneShownChanged, phoneUiButton, showOnPhone, type PhoneUiButton } from '../apps/evenhub/manager'
 import { registerSystemTools } from '../assistant/system-tools'
 import { registerWindowTools } from '../assistant/window-tools'
@@ -26,6 +26,7 @@ import { PreviewDisplayTarget, type DisplayTarget } from '../native/preview-disp
 import { AncsClient } from './ancs-client'
 import { G1V0_IMAGE } from '../g1/firmware/g1v0-image'
 import { GlanceHost, type GlanceDisplay } from './glance-host'
+import { wakeGestureDestination } from '../ui/wake-gesture-settings'
 import { createLockScreenImage, LOCK_SCREEN_SURFACE_ID } from './lock-screen'
 import { OsEventTypeList } from './events'
 import { loadDeviceAddresses } from './device-addresses'
@@ -117,6 +118,7 @@ export class IosPreviewController {
   private readonly glance = new GlanceHost({
     getDisplay: () => this.display ? this.glanceDisplay : null,
     getProvider: () => ALL_APPS.find(app => app.glanceboard)?.glanceboard ?? null,
+    showsOnWakeGesture: gesture => wakeGestureDestination(gesture) === 'glanceboard',
     canShow: () => this.runtimeNeeded && !this.glassesLocked,
     // iOS retains the EvenHub session while the shell sleeps. The board's
     // opaque first frame is ready before we unblank the compositor.
@@ -682,8 +684,9 @@ export class IosPreviewController {
     const task = this.inputQueue.then(async () => {
       this.onActivity()
       // As on Android, and because the watch may be acting on a stale state snapshot: a dark
-      // display takes a double-click (wake) or a tap/hold (Glanceboard), and scrolls mean nothing.
-      if (!shell.isScreenOn() && (kind === 'scroll-up' || kind === 'scroll-down' || kind === 'short-then-long-press')) return
+      // display takes a tap (Glanceboard) or a wake gesture (double-click, hold, short-then-long:
+      // Settings > Gestures), and scrolls mean nothing.
+      if (!shell.isScreenOn() && (kind === 'scroll-up' || kind === 'scroll-down')) return
       // A real hold releases when the finger lifts; a discrete long-press releases at once.
       const type = kind === 'long-press-start' ? 'long-press' : kind
       await this.receiveInput(makeInputEvent({ type, source: 'watch' } as InputEventPayload))
@@ -708,7 +711,9 @@ export class IosPreviewController {
       return
     }
     if (!shell.isScreenOn()) {
-      const glanceEvent = this.glance.eventForGesture(headTilt ? 'head-tilt' : event.type)
+      // A display-wake from a physical double tap is the Double-tap wake gesture.
+      const doubleTapWake = event.type === 'display-wake' && event.doubleTap
+      const glanceEvent = this.glance.eventForGesture(headTilt ? 'head-tilt' : doubleTapWake ? 'double-click' : event.type)
       if (glanceEvent?.type === 'dismiss') this.glance.dismiss()
       else if (glanceEvent) {
         await this.glance.handleEvent(glanceEvent, 0)
@@ -744,6 +749,12 @@ export class IosPreviewController {
     if (!app) {
       const installed = getInstalledEvenHubAppById(id)
       const host = ALL_APPS.find(candidate => candidate.appId === 'evenhub')
+      // An installed EvenHub app's dashboard card, in a window of its own.
+      if (host && !installed) {
+        try { await launchEvenHubCard(this.buildAppContext({ ...host, appId: id }), id) }
+        catch (error) { this.fail(error) }
+        return
+      }
       if (installed && host) {
         try {
           if (isInstalledPackagePresent(installed.packageId)) {

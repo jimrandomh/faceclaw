@@ -27,10 +27,11 @@ const font = (size) => BdfFont.parse(fs.readFileSync(
 const small = font(12);
 const large = font(24);
 let viewportWidth = 576;
-const calibration = { isCompassCalibrated: () => true, normalizeHeading: (n) => ((n % 360) + 360) % 360 };
+const calibration = { isCompassCalibrated: () => true, needsCalibrationTurn: () => false, sensorCalibratesByTurning: () => false, normalizeHeading: (n) => ((n % 360) + 360) % 360 };
 // The rose renderer's private helpers are re-exported for referenceFrame.
 const rose = load('app/apps/compass/compass-rose.ts', {
   '../../graphics/image': graphics,
+  '../../native/compass-types': load('app/native/compass-types.ts'),
   './calibration': calibration,
 }, `
 export { rotatingRoseBounds, drawPlaneGrid, drawDiscWall, drawTiltedRing, drawHeadingTick };
