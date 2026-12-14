@@ -1,6 +1,7 @@
 import type { CloudSttClient, CloudSttOptions } from "./cloud-stt";
 import { ElevenLabsSttClient } from "./elevenlabs-stt";
 import { OpenAiRealtimeSttClient } from "./openai-stt";
+import { compatSessionUpdate, selfHostedRealtimeUrl } from "./realtime-stt-protocol";
 import { ReconnectingSttClient } from "./reconnecting-stt";
 import { SonioxSttClient } from "./soniox-stt";
 import type { VoiceProviderKind } from "./voice-control";
@@ -20,6 +21,8 @@ export type VoiceProviderSelection = {
   elevenLabsApiKey: string;
   openAiApiKey: string;
   sonioxApiKey: string;
+  /** OpenAI Realtime-compatible server. The key is optional. */
+  selfHosted?: { host: string; port: string; model: string; apiKey: string };
   /** Self-hosted Whisper ("whisper-server"); the key is optional there. */
   whisperServerUrl?: string;
   whisperServerModel?: string;
@@ -53,6 +56,21 @@ const CLOUD_PROVIDERS: Partial<Record<VoiceProviderKind, CloudProvider>> = {
     name: "OpenAI",
     apiKey: (selection) => selection.openAiApiKey,
     create: (options) => new OpenAiRealtimeSttClient(options),
+  },
+  selfhosted: {
+    name: "Realtime server",
+    apiKey: (selection) => selection.selfHosted?.apiKey ?? "",
+    configured: ({ selfHosted }) => !!selfHosted && !!selfHostedRealtimeUrl(selfHosted),
+    missing: "Check the Realtime server host, port and model. Using on-device voice.",
+    create: (options, selection) => {
+      const server = selection.selfHosted!;
+      return new OpenAiRealtimeSttClient(options, {
+        url: selfHostedRealtimeUrl(server)!,
+        authHeader: options.apiKey ? { name: "Authorization", value: `Bearer ${options.apiKey}` } : undefined,
+        sessionUpdate: compatSessionUpdate(server.model.trim()),
+        label: "Realtime server",
+      });
+    },
   },
   "whisper-server": {
     name: "Whisper server",

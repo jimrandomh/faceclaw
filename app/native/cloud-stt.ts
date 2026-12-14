@@ -1,6 +1,6 @@
 /**
  * Shared shape for the cloud speech-to-text providers (ElevenLabs, Whisper,
- * Soniox).
+ * Soniox, self-hosted).
  * The voice bridge holds one of these while a cloud provider owns the
  * transcript; the native capture (FaceclawVoiceController on Android,
  * FaceclawSpeech on iOS) then only decodes audio to PCM and hands it over

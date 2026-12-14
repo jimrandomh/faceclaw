@@ -80,6 +80,10 @@ import {
   lockScreenEnabledSetting,
   menuAnimationSetting,
   newNotificationDisplaySetting,
+  selfHostedApiKeySetting,
+  selfHostedHostSetting,
+  selfHostedModelSetting,
+  selfHostedPortSetting,
   showBleBandwidthSetting,
   suspendEvenHubWhenScreenOffSetting,
   temperatureUnitSetting,
@@ -178,7 +182,7 @@ function settingsSections(): SettingsSection[] {
     },
     {
       label: "Voice",
-      // The Whisper server's rows only show while it is the selected
+      // Server-specific rows only show while their server is the selected
       // provider; the panel re-reads the rows each paint.
       get items() {
         return voiceItems();
@@ -331,10 +335,7 @@ function settingsSections(): SettingsSection[] {
 }
 
 /**
- * The Voice rows, as a function of the current settings: the self-hosted
- * Whisper server's rows follow the Transcription Provider row while that
- * server is the selected provider. The same array while that holds, so the
- * panel's menu sees a stable list between paints.
+ * Show only the selected server's settings. Keep the list stable between paints.
  */
 function voiceRows(): () => MenuItem[] {
   const top = [enumSettingMenuItem(wakeWordActionSetting), enumSettingMenuItem(voiceProviderSetting)];
@@ -348,7 +349,21 @@ function voiceRows(): () => MenuItem[] {
   const models = global.isIOS ? [] : [asrModelMenuItem("moonshine"), asrModelMenuItem("whisper-base-en")];
   const plain = [...top, ...models];
   const withWhisperServer = [...top, ...whisperServer, ...models];
-  return () => (voiceProviderSetting.get() === "whisper-server" ? withWhisperServer : plain);
+  const withRealtimeServer = [
+    ...top,
+    textSettingMenuItem(selfHostedHostSetting),
+    textSettingMenuItem(selfHostedPortSetting),
+    textSettingMenuItem(selfHostedModelSetting),
+    textSettingMenuItem(selfHostedApiKeySetting),
+    ...models,
+  ];
+  return () => {
+    switch (voiceProviderSetting.get()) {
+      case "whisper-server": return withWhisperServer;
+      case "selfhosted": return withRealtimeServer;
+      default: return plain;
+    }
+  };
 }
 
 /**

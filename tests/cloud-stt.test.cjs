@@ -240,3 +240,33 @@ test('a spoken-language hint reaches each provider on the wire, and is left out 
     assert.equal(transcription.language, language || undefined);
   }
 });
+
+test('the Realtime server uses its own socket, optional key and session model', () => {
+  const sockets = [];
+  const load = loader({ setTimeout() {}, clearTimeout() {} }, {
+    './cloud-stt': { CLOUD_STT_SAMPLE_RATE: 16000 },
+    './socket': { openSocket(url, listener, header) {
+      const sent = [];
+      sockets.push({ url, listener, header, sent });
+      return { sendText(text) { sent.push(JSON.parse(text)); return true; }, close() {} };
+    } },
+  });
+  const { createCloudSttClient, usesCloudStt } = load('app/native/cloud-stt-provider.ts');
+  const options = { onTranscript() {}, onStatus() {}, onError: assert.fail };
+  const base = { provider: 'selfhosted', openAiApiKey: 'cloud-only', whisperServerApiKey: 'http-only' };
+  const server = { host: 'wss://desk.test:8443', port: '8000', model: 'local/model', apiKey: '' };
+  assert.equal(usesCloudStt(base), false);
+  assert.equal(createCloudSttClient({ ...base, selfHosted: { ...server, host: 'bad/path' } }, options, () => false), null);
+  for (const apiKey of ['', ' local-key ']) {
+    const selection = { ...base, selfHosted: { ...server, apiKey } };
+    assert.equal(usesCloudStt(selection), true);
+    const client = createCloudSttClient(selection, options, () => false);
+    client.start();
+    const socket = sockets.at(-1);
+    assert.equal(new URL(socket.url).origin, 'wss://desk.test:8443');
+    assert.equal(socket.header?.value, apiKey ? 'Bearer local-key' : undefined);
+    socket.listener.onOpen();
+    assert.equal(socket.sent[0].session.input_audio_transcription.model, 'local/model');
+    client.stop();
+  }
+});

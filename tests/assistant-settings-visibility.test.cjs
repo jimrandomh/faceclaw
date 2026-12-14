@@ -40,6 +40,10 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     assistantBridgeTokenSetting: { ...dummySetting, id: 'assistant-bridge-token', label: 'Bridge token' },
     assistantAllowProactiveSetting: { ...dummySetting, id: 'assistant-allow-proactive', label: 'Allow proactive agent actions' },
     voiceProviderSetting: { ...dummySetting, id: 'voice-provider', label: 'Transcription Provider', get: () => voiceProvider },
+    selfHostedHostSetting: { ...dummySetting, label: 'STT server host' },
+    selfHostedPortSetting: { ...dummySetting, label: 'STT server port' },
+    selfHostedModelSetting: { ...dummySetting, label: 'STT server model' },
+    selfHostedApiKeySetting: { ...dummySetting, label: 'STT server key' },
     whisperServerUrlSetting: { ...dummySetting, id: 'whisper-server-url', label: 'Whisper server URL' },
     whisperServerModelSetting: { ...dummySetting, id: 'whisper-server-model', label: 'Whisper server model' },
     whisperServerLanguageSetting: { ...dummySetting, id: 'whisper-server-language', label: 'Whisper language' },
@@ -226,6 +230,10 @@ test('Whisper server rows appear only while Whisper server is the selected trans
     env.setVoiceProvider('whisper-server');
     assert.equal(whisperRows(), JSON.stringify(['Whisper server URL', 'Whisper server model', 'Whisper language', 'Whisper server key']));
     assert.equal(labels().indexOf('Whisper server URL'), labels().indexOf('Transcription Provider') + 1, 'the rows follow the provider row');
+    assert.equal(labels().includes('STT server host'), false);
+    env.setVoiceProvider('selfhosted');
+    assert.equal(whisperRows(), '[]');
+    assert.deepEqual(Array.from(labels().slice(2, 6)), ['STT server host', 'STT server port', 'STT server model', 'STT server key']);
     // Android's downloadable on-device models stay listed either way; iOS has none.
     assert.equal(labels().filter(label => label.startsWith('On-device model')).length, ios ? 0 : 2);
     env.setVoiceProvider('soniox');

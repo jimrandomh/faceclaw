@@ -19,6 +19,7 @@ import {
 } from "~/assistant/models";
 import { isLocalModelReady } from "../native/local-llm";
 import { shouldShowNotificationOnGlasses } from "../native/notification-sources";
+import { selfHostedRealtimeUrl } from "../native/realtime-stt-protocol";
 import { normalizeWhisperServerUrl } from "../native/whisper-server-stt";
 import { normalizeOpenAiCompatibleUrl } from "../native/openai-chat";
 import { isValidSpotifyClientId, SPOTIFY_CLIENT_ID_KEY } from "../native/spotify-auth";
@@ -1044,7 +1045,7 @@ export function effectiveRingConnectionMode(): RingConnectionMode {
 // keeps its name (it's a persisted setting on real installs) but its label
 // below now says "OpenAI" to tell the two apart in the picker.
 // "whisper-server" is a self-hosted OpenAI-compatible Whisper (e.g. vLLM).
-export type VoiceProvider = "onboard" | "onboard-whisper" | "elevenlabs" | "whisper" | "soniox" | "whisper-server";
+export type VoiceProvider = "onboard" | "onboard-whisper" | "elevenlabs" | "whisper" | "soniox" | "whisper-server" | "selfhosted";
 
 // On iOS "onboard" is Apple's on-device recognizer, and there is no
 // "onboard-whisper" (the sherpa-onnx models are Android-only).
@@ -1055,6 +1056,7 @@ const voiceProviderLabels: Record<VoiceProvider, string> = {
   whisper: "OpenAI (Whisper)",
   soniox: "Soniox",
   "whisper-server": "Whisper server (self-hosted)",
+  selfhosted: "Realtime server (self-hosted)",
 };
 
 export const voiceProviderSetting = new ConfigSettingEnum<VoiceProvider>({
@@ -1063,20 +1065,71 @@ export const voiceProviderSetting = new ConfigSettingEnum<VoiceProvider>({
   storageKey: "voice.provider",
   defaultValue: "onboard",
   values: global.isIOS
-    ? ["onboard", "elevenlabs", "whisper", "soniox", "whisper-server"]
-    : ["onboard", "onboard-whisper", "elevenlabs", "whisper", "soniox", "whisper-server"],
+    ? ["onboard", "elevenlabs", "whisper", "soniox", "whisper-server", "selfhosted"]
+    : ["onboard", "onboard-whisper", "elevenlabs", "whisper", "soniox", "whisper-server", "selfhosted"],
   formatValue: (value) => voiceProviderLabels[value] ?? value,
-  // Whisper server stays selectable before it has a URL: its rows only appear
-  // in Settings once it is the selected provider.
-  isDisabled: (value) => value !== "whisper-server" && !isVoiceProviderSetUp(value),
+  // Both servers must be selectable before setup so their settings can appear.
+  isDisabled: (value) => value !== "whisper-server" && value !== "selfhosted" && !isVoiceProviderSetUp(value),
   description: global.isIOS
-    ? "Speech-to-text engine for voice input. ElevenLabs, OpenAI, and Soniox are cloud services that need an API key (Settings > API Keys), with significantly better accuracy than on-device transcription. Whisper server is your own OpenAI-compatible Whisper; choosing it shows its settings below. On-device uses your iPhone's speech language and never leaves the phone."
-    : "Speech-to-text engine for voice input. ElevenLabs, OpenAI, and Soniox are cloud services that need an API key, with significantly better accuracy than on-device transcription. Whisper server is your own OpenAI-compatible Whisper; choosing it shows its settings below. The two On-device options need their voice model downloaded (below) and never leave the phone.",
+    ? "Speech-to-text engine for voice input. ElevenLabs, OpenAI, and Soniox are cloud services that need an API key (Settings > API Keys), with significantly better accuracy than on-device transcription. Choose Whisper server for HTTP or Realtime server for WebSocket transcription. Server settings appear below. On-device uses your iPhone's speech language and never leaves the phone."
+    : "Speech-to-text engine for voice input. ElevenLabs, OpenAI, and Soniox are cloud services that need an API key, with significantly better accuracy than on-device transcription. Choose Whisper server for HTTP or Realtime server for WebSocket transcription. Server settings appear below. The two On-device options need their voice model downloaded (below) and never leave the phone.",
 });
+
+export const selfHostedHostSetting = new ConfigSettingString({
+  id: "self-hosted-stt-host",
+  label: "STT server host",
+  storageKey: "voice.selfHostedHost",
+  defaultValue: "",
+  editorTitle: "Speech-to-text server host",
+  glassesEditTitle: "Edit STT server host",
+  description:
+    "Hostname or IP address (e.g. a Tailscale address) of a machine running an OpenAI Realtime-compatible transcription server such as Speaches. Prefix with wss:// for TLS. A port included here overrides the port below.",
+});
+
+export const selfHostedPortSetting = new ConfigSettingString({
+  id: "self-hosted-stt-port",
+  label: "STT server port",
+  storageKey: "voice.selfHostedPort",
+  defaultValue: "8000",
+  editorTitle: "Speech-to-text server port",
+  glassesEditTitle: "Edit STT server port",
+  description: "TCP port of the transcription server. Speaches listens on 8000 by default.",
+});
+
+export const selfHostedModelSetting = new ConfigSettingString({
+  id: "self-hosted-stt-model",
+  label: "STT server model",
+  storageKey: "voice.selfHostedModel",
+  defaultValue: "Systran/faster-distil-whisper-small.en",
+  editorTitle: "Speech-to-text server model",
+  glassesEditTitle: "Edit STT server model",
+  description: "Transcription model id on the server. For Speaches, download it first (POST /v1/models/<id>).",
+});
+
+export const selfHostedApiKeySetting = new ConfigSettingString({
+  id: "self-hosted-stt-api-key",
+  label: "STT server key",
+  storageKey: "voice.selfHostedApiKey",
+  defaultValue: "",
+  inputKind: "password",
+  editorTitle: "Speech-to-text server API key",
+  glassesEditTitle: "Edit STT server key",
+  formatValue: (value) => (value ? "(set)" : "(not set)"),
+  description: "Optional. Only needed if the server is configured with an API key.",
+});
+
+export function readSelfHostedSttSettings() {
+  return {
+    host: selfHostedHostSetting.get(),
+    port: selfHostedPortSetting.get(),
+    model: selfHostedModelSetting.get(),
+    apiKey: selfHostedApiKeySetting.get(),
+  };
+}
 
 /**
  * Whether a transcription provider has what it needs to reach its service: an
- * API key, or the Whisper server's URL. The on-device ones always do here
+ * API key or a valid server address. The on-device ones always do here
  * (a missing model download is reported when a capture starts).
  */
 export function isVoiceProviderSetUp(value: VoiceProvider): boolean {
@@ -1084,6 +1137,7 @@ export function isVoiceProviderSetUp(value: VoiceProvider): boolean {
   if (value === "whisper") return openAiApiKeySetting.get().trim().length > 0;
   if (value === "soniox") return sonioxApiKeySetting.get().trim().length > 0;
   if (value === "whisper-server") return Boolean(normalizeWhisperServerUrl(whisperServerUrlSetting.get()));
+  if (value === "selfhosted") return Boolean(selfHostedRealtimeUrl(readSelfHostedSttSettings()));
   return true;
 }
 
@@ -1912,7 +1966,9 @@ export class EditTextSettingLayer implements Layer {
       image.drawText(font, x, messageTop + index * step, message[index]!, 200);
     }
     const valueY = messageTop + (message.length + 2) * step;
-    image.drawText(font, x, valueY, truncateSetting(this.setting.get(), 52), 220);
+    const value = this.setting.get();
+    const preview = this.setting.inputKind === "password" ? (value ? "(set)" : "(not set)") : value;
+    image.drawText(font, x, valueY, truncateSetting(preview, 52), 220);
     const error = this.setting.validationError();
     const errorLines = error ? wrapText(font, error, textWidth) : [];
     errorLines.forEach((line, index) =>
