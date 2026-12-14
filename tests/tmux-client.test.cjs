@@ -54,13 +54,22 @@ test('pane rows and labels', () => {
 });
 
 test('snapshot bytes restore cursor and key modes', () => {
-  const state = tmux.parsePaneState('%1|4|1|1|1|0|1|0|0|0|1|80|2|10|57|5|0');
+  const state = tmux.parsePaneState('%1|4|1|1|1|0|1|0|0|0|1|80|2|52|5|0|0|0|0|0');
   assert.equal(state.historyNext, 57);
   assert.equal(state.historyOldest, 5);
   const text = Buffer.from(tmux.snapshotBytes(state, ['$ ls', 'a b'], [])).toString();
   assert.equal(text, '$ ls\x1b[0m\r\na b\x1b[0m\x1b[2;5H\x1b[?1h');
-  // Without history_added (tmux < 3.8), history_size stands in.
-  assert.equal(tmux.parsePaneState('%1|0|0|1|0|0|1|0|0|0|23|80|24|10||||').historyNext, 10);
+  // Without history_collected (tmux < 3.8), history_size stands in.
+  assert.equal(tmux.parsePaneState('%1|0|0|1|0|0|1|0|0|0|23|80|24|10||||||').historyNext, 10);
+});
+
+test('attaching to an existing alternate-screen app restores its mouse modes', () => {
+  for (const [flags, mode] of [['1|0|0', 1000], ['0|1|0', 1002], ['0|0|1', 1003]]) {
+    const state = tmux.parsePaneState(`%1|0|0|1|0|0|1|0|1|0|1|80|2|0|0|0|${flags}|1`);
+    const snapshot = Buffer.from(tmux.snapshotBytes(state, ['pager'], ['shell'])).toString();
+    assert.ok(snapshot.includes('shell\x1b[0m\x1b[?1049h'));
+    assert.ok(snapshot.endsWith(`\x1b[?${mode}h\x1b[?1006h`));
+  }
 });
 
 test('send-keys commands are hex and chunked', () => {
@@ -199,9 +208,20 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
     assert.equal(histories[0].start, next - 5);
     assert.ok(histories[0].lines.some((line) => /^row\d+$/.test(line)), JSON.stringify(histories[0].lines));
 
+    // Shrinking moves rows off screen without incrementing history_added.
+    view.setViewport(72, 12);
+    await waitFor(() => snapshots.length >= 6, 'smaller snapshot');
+    const smaller = snapshots.at(-1);
+    assert.equal(tm('display', '-p', '-t', '%0', '#{pane_width}x#{pane_height}').stdout.trim(), '72x12');
+    const retained = Number(tm('display', '-p', '-t', '%0', '#{history_size}').stdout);
+    assert.equal(smaller.next - smaller.oldest, retained);
+    view.requestHistory(smaller.next, 5);
+    await waitFor(() => histories.length === 2, 'history after resize');
+    assert.deepEqual(histories[1].lines, tm('capture-pane', '-p', '-t', '%0', '-S', '-5', '-E', '-1').stdout.replace(/\n$/, '').split('\n'));
+
     // Unviewing gives the window back its own size.
     view.unview();
-    await waitFor(() => tm('display', '-p', '-t', '%0', '#{window_width}').stdout.trim() !== '80', 'size restored', 3000).catch(() => {});
+    await waitFor(() => tm('display', '-p', '-t', '%0', '#{window_width}').stdout.trim() !== '72', 'size restored', 3000).catch(() => {});
 
     // The pane going away ends the view.
     let detached = null;

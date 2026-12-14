@@ -4,6 +4,7 @@
 
 * G2 firmware 46 lets you remove old keyboard pairings from the glasses under Settings > Keyboard > Bluetooth keyboard > Manage pairings. A full pairing table now has its own error message.
 * Improve BLE bandwidth usage, animation framerates and screen-wake times
+* Terminal scroll gestures now reach apps that capture the mouse wheel. Fix missing shell history in g2mirror and after resizing tmux panes. Shift+PageUp and Shift+PageDown still browse terminal history
 * Tap-then-hold opens one context menu with app actions on the left and System actions (Close window, Focus app switcher, Voice input, Brightness, Debug) on the right. Tap the first row in either column to switch sides. A long press or another tap-then-hold switches to the same row on the other side, or its last row if the list is shorter. Scrolling past either end also changes columns. Double-tap to close
 * A long press now starts voice input (hold to talk) unless the app in front uses it. Settings > Gestures > Long press can make it open the context menu instead, and Listen until chooses when its voice input stops (release, silence or a tap)
 * While reviewing voice input, press and hold to continue dictating or describe an edit. Release to return to the menu

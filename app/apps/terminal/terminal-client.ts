@@ -3,6 +3,8 @@ import type {
   G2MirrorPhase,
   G2MirrorSession,
   G2MirrorState,
+  SnapshotListener,
+  TerminalDataListener,
 } from "../../native/terminal-session-types";
 
 /**
@@ -18,14 +20,14 @@ export interface TerminalClient {
   state(): G2MirrorState;
   onStateChange(listener: (state: G2MirrorState) => void): () => void;
   /** Raw VT100/xterm bytes to feed the emulator. Snapshot implies reset-first. */
-  onTerminalData(listener: (data: Uint8Array, kind: "snapshot" | "output") => void): () => void;
+  onTerminalData(listener: TerminalDataListener): () => void;
   onSessionAttached(listener: (command: string) => void): () => void;
   onSessionDetached(listener: (reason: string) => void): () => void;
   onBell(listener: (socket: string, lastBellAtMs: number) => void): () => void;
   onActivity(listener: (socket: string, lastOutputAtMs: number) => void): () => void;
   onTitle(listener: (socket: string, title: string) => void): () => void;
   /** Fired after a snapshot's terminal data, with its scrollback splice point. */
-  onSnapshot(listener: (historyNext: number, historyOldest: number) => void): () => void;
+  onSnapshot(listener: SnapshotListener): () => void;
   onHistoryLines(listener: (reply: G2MirrorHistoryReply) => void): () => void;
   setViewport(cols: number, rows: number): void;
   start(): void;
@@ -41,4 +43,4 @@ export interface TerminalClient {
   submitInput(text: string): void;
 }
 
-export type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState };
+export type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, SnapshotListener, TerminalDataListener };
