@@ -56,7 +56,8 @@ export function registerHomeTools(registry: ToolRegistry = toolRegistry): void {
     async (args) => {
       await homeAssistant.refresh();
       const snapshot = homeAssistant.snapshot();
-      if (snapshot.error && snapshot.devices.length === 0) return err(errorText(snapshot.error));
+      if (snapshot.error) return err(errorText(snapshot.error));
+      if (!snapshot.loaded) return err("Home Assistant changed. Please try again.");
       return ok(describeDevices(snapshot.devices, args?.room));
     },
   );

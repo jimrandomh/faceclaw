@@ -1,4 +1,4 @@
-import { homeAssistantTokenSetting, homeAssistantUrlSetting } from "../../ui/dashboard-settings";
+import { homeConnection } from "./ha-settings";
 import { fetchTextWithUserAgent } from "../../util/http";
 import {
   errorFromStatus,
@@ -40,12 +40,28 @@ class HomeAssistant {
   private refreshAgain = false;
   private readonly listeners = new Set<() => void>();
 
-  /** Identifies the URL and token in use, so a caller can tell when they changed. */
-  configKey(): string {
-    return `${homeAssistantUrlSetting.get()}\n${homeAssistantTokenSetting.get()}`;
+  private connection: ReturnType<typeof homeConnection> | null = null;
+  private generation = 0;
+
+  /** Never hand the token itself to rows or pending confirmations. */
+  configKey(): number {
+    const next = homeConnection();
+    if (!this.connection) {
+      this.connection = next;
+    } else if (next.url !== this.connection.url || next.token !== this.connection.token) {
+      this.connection = next;
+      this.generation++;
+      this.devices = [];
+      this.loaded = false;
+      this.error = null;
+      this.version++;
+      this.inFlight = null;
+    }
+    return this.generation;
   }
 
   snapshot(): HaSnapshot {
+    this.configKey();
     return { devices: this.devices, error: this.error, loaded: this.loaded, version: this.version };
   }
 
@@ -56,6 +72,7 @@ class HomeAssistant {
 
   /** Fetch the device list. A call while one is running makes it run once more, so it never returns older data. */
   refresh(): Promise<void> {
+    const key = this.configKey();
     if (this.inFlight) {
       this.refreshAgain = true;
       return this.inFlight;
@@ -63,10 +80,10 @@ class HomeAssistant {
     this.inFlight = (async () => {
       do {
         this.refreshAgain = false;
-        await this.load();
-      } while (this.refreshAgain);
+        await this.load(key);
+      } while (key === this.generation && this.refreshAgain);
     })().finally(() => {
-      this.inFlight = null;
+      if (key === this.generation) this.inFlight = null;
     });
     return this.inFlight;
   }
@@ -79,14 +96,17 @@ class HomeAssistant {
 
   /** Send one sentence to Home Assistant's assistant. */
   async converse(text: string): Promise<HaResult<HaReply>> {
+    const key = this.configKey();
     const result = await this.post("/conversation/process", { text }, CONVERSATION_TIMEOUT_MS);
+    if (key !== this.configKey()) return { value: null, error: "not-configured" };
     if (result.error) return { value: null, error: result.error };
     const reply = parseConversationReply(result.value!);
     return reply ? { value: reply, error: null } : { value: null, error: "bad-reply" };
   }
 
-  private async load(): Promise<void> {
+  private async load(key: number): Promise<void> {
     const result = await this.post("/template", { template: HA_SNAPSHOT_TEMPLATE }, REQUEST_TIMEOUT_MS);
+    if (key !== this.configKey()) return;
     let error = result.error;
     let devices = this.devices;
     if (!error) {
@@ -104,12 +124,13 @@ class HomeAssistant {
   }
 
   private async post(path: string, body: object, timeoutMs: number): Promise<HaResult<string>> {
-    const baseUrl = homeAssistantUrlSetting.get();
-    const token = homeAssistantTokenSetting.get();
+    this.configKey();
+    const { url: baseUrl, token } = this.connection!;
     if (!baseUrl || !token) return { value: null, error: "not-configured" };
     try {
       const response = await fetchTextWithUserAgent(`${baseUrl}${HA_API_PATH}${path}`, {
         method: "POST",
+        dontFollowRedirects: true,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         timeoutMs,

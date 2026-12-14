@@ -12,13 +12,8 @@ import {
   type MenuItem,
 } from "../../ui/menu";
 import { LIST_ROW_TEXT_INSET } from "../../ui/metrics";
-import { openSettingsSubMenu } from "../../ui/dashboard/settings-panel";
-import {
-  homeAssistantTokenSetting,
-  homeAssistantUrlSetting,
-  onAnySettingChanged,
-  textSettingMenuItem,
-} from "../../ui/dashboard-settings";
+import { onAnySettingChanged } from "../../ui/dashboard-settings";
+import { openHomeSettings } from "./ha-settings";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -125,8 +120,9 @@ class HomeListLayer implements Layer {
   private deviceRows(pick: (groups: HaGroups) => HaDevice[]): Rows {
     const snapshot = homeAssistant.snapshot();
     const devices = pick(groupDevices(snapshot.devices));
+    const key = homeAssistant.configKey();
     if (devices.length === 0 && !snapshot.error) return statusRows("No devices");
-    return withErrorRow({ items: devices.map(deviceRow), keys: devices.map((device) => device.id) }, snapshot.error);
+    return withErrorRow({ items: devices.map((device) => deviceRow(device, key)), keys: devices.map((device) => device.id) }, snapshot.error);
   }
 
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
@@ -174,12 +170,12 @@ function groupRow(title: string, on: number, pick: (groups: HaGroups) => HaDevic
   };
 }
 
-function deviceRow(device: HaDevice): MenuItem {
+function deviceRow(device: HaDevice, key: number): MenuItem {
   const action = tapAction(device);
   const item: MenuItem = {
     label: device.name,
     disabled: action === null,
-    onSelect: (ctx) => activate(ctx, device, action),
+    onSelect: (ctx) => activate(ctx, device, action, key),
   };
   const kind = rowKind(device);
   if (kind === "toggle") {
@@ -200,10 +196,10 @@ function deviceRow(device: HaDevice): MenuItem {
 }
 
 /** Do what a tap on the device means; unlocking asks first. */
-function activate(ctx: LayerContext, device: HaDevice, action: HaTapAction | null): void {
+function activate(ctx: LayerContext, device: HaDevice, action: HaTapAction | null, key: number): void {
   if (!action) return;
   if (!action.confirm) {
-    void runAction(device, action);
+    void runAction(device, action, key);
     return;
   }
   const title = truncateText(getDefaultSmallFont(), device.name, CONFIRM_TITLE_MAX_PX);
@@ -215,7 +211,7 @@ function activate(ctx: LayerContext, device: HaDevice, action: HaTapAction | nul
         label: "Unlock",
         onSelect: (confirmCtx) => {
           confirmCtx.stack.pop();
-          void runAction(device, action);
+          void runAction(device, action, key);
         },
       },
       { label: "Cancel", onSelect: (confirmCtx) => confirmCtx.stack.pop() },
@@ -224,18 +220,16 @@ function activate(ctx: LayerContext, device: HaDevice, action: HaTapAction | nul
   );
 }
 
-async function runAction(device: HaDevice, action: HaTapAction): Promise<void> {
+async function runAction(device: HaDevice, action: HaTapAction, key: number): Promise<void> {
+  // A confirmation can outlive the server or account that supplied its row.
+  if (key !== homeAssistant.configKey()) {
+    shell.showAlert("Home Assistant changed. Select the device again.");
+    return;
+  }
   const error = await homeAssistant.runService(action, device.id);
   if (error) shell.showAlert(errorText(error));
   await homeAssistant.refresh();
   setTimeout(() => void homeAssistant.refresh(), REFRESH_AFTER_ACTION_MS);
-}
-
-function openHomeSettings(ctx: LayerContext): void {
-  openSettingsSubMenu(ctx, "Home Assistant", [
-    textSettingMenuItem(homeAssistantUrlSetting),
-    textSettingMenuItem(homeAssistantTokenSetting),
-  ]);
 }
 
 /** App-specific entries for the window's context menu. */
@@ -280,11 +274,12 @@ export function createHomeAppWindow(options: InProcessAppOptions): InProcessWind
 
   const unsubscribers = [
     homeAssistant.onChange(() => created?.requestRender()),
-    // A new URL or token means a new list; the editor saves them one at a time.
+    // Discard the previous account’s rows before the new request finishes.
     onAnySettingChanged(() => {
       const key = homeAssistant.configKey();
       if (key === configKey) return;
       configKey = key;
+      created?.requestRender();
       void homeAssistant.refresh();
     }),
   ];

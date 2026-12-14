@@ -66,11 +66,8 @@ function setup() {
       openModalMenu: (ctx, title, items, index) => modals.push({ ctx, title, items, index }),
     },
     '../../ui/metrics': { LIST_ROW_TEXT_INSET: 4 },
-    '../../ui/dashboard/settings-panel': { openSettingsSubMenu: (_ctx, title, items) => settingsOpened.push({ title, labels: items.map(item => item.label) }) },
+    './ha-settings': { openHomeSettings: ctx => settingsOpened.push(ctx) },
     '../../ui/dashboard-settings': {
-      homeAssistantUrlSetting: { label: 'URL' },
-      homeAssistantTokenSetting: { label: 'Token' },
-      textSettingMenuItem: setting => ({ label: setting.label }),
       onAnySettingChanged: listener => { settingListeners.add(listener); return () => settingListeners.delete(listener) },
     },
     '../../ui/shell/in-process-window': {
@@ -148,7 +145,7 @@ test('the root page says when it is loading, empty, or not set up', () => {
   layer.paint(x.ctx, () => null)
   assert.deepEqual(plain(x.labels(layer)), ['Set up Home Assistant'])
   layer.menu.items[0].onSelect(x.ctx)
-  assert.deepEqual(plain(x.settingsOpened), [{ title: 'Home Assistant', labels: ['URL', 'Token'] }])
+  assert.deepEqual(x.settingsOpened, [x.ctx])
 })
 
 test('a failure shows as a last row that opens the settings, with the old list kept', () => {
@@ -339,7 +336,7 @@ test('the context menu has Refresh and Settings', async () => {
   assert.equal(x.ha.refreshes, before + 1)
   items[1].onSelect(x.ctx)
   assert.equal(x.stack.popped, 2)
-  assert.deepEqual(plain(x.settingsOpened), [{ title: 'Home Assistant', labels: ['URL', 'Token'] }])
+  assert.deepEqual(x.settingsOpened, [x.ctx])
 })
 
 test('the window is named and iconed like the app', () => {
@@ -347,4 +344,18 @@ test('the window is named and iconed like the app', () => {
   x.api.createHomeAppWindow(x.options)
   const { appId, windowId, title, icon, closeable } = x.windows[0].options
   assert.deepEqual({ appId, windowId, title, icon, closeable }, { appId: 'home-assistant', windowId: 'home-assistant', title: 'Home', icon: 'house', closeable: true })
+})
+
+test('a pending unlock cannot act on another connection', async () => {
+  const x = setup()
+  x.ha.set([dev('lock.front', 'Front door', 'locked', 'Hall')])
+  x.root().menu.items[0].onSelect(x.ctx)
+  const page = x.stack.pushed[0]
+  page.paint(x.ctx, () => null)
+  page.menu.items[0].onSelect(x.ctx)
+  x.ha.key = 'other'
+  x.modals[0].items[0].onSelect(x.ctx)
+  await flush()
+  assert.equal(x.ha.services.length, 0)
+  assert.match(x.alerts[0], /changed/)
 })

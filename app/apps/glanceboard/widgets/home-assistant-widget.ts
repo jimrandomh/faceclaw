@@ -2,7 +2,7 @@ import { type GrayImage } from "../../../graphics/image";
 import { truncateText } from "../../../graphics/textwrap";
 import { lineStep } from "../../../ui/metrics";
 import { errorText, summarizeHome } from "../../home-assistant/ha-model";
-import { homeAssistant, type HaSnapshot } from "../../home-assistant/ha-client";
+import { homeAssistant } from "../../home-assistant/ha-client";
 import { glanceFont } from "../glance-font";
 import { type GlanceCard, type GlanceWidget } from "../widget";
 
@@ -19,16 +19,12 @@ const BOTTOM_MARGIN = 2;
  * and only while the board is showing. Its URL and token are the Home app's.
  */
 export class HomeAssistantWidget implements GlanceWidget {
-  private state: HaSnapshot = homeAssistant.snapshot();
   private unsubscribe: (() => void) | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   start(requestRender: () => void): void {
     this.stop();
-    this.unsubscribe = homeAssistant.onChange(() => {
-      this.state = homeAssistant.snapshot();
-      requestRender();
-    });
+    this.unsubscribe = homeAssistant.onChange(requestRender);
     const refresh = (): void => void homeAssistant.refresh();
     refresh();
     this.timer = setInterval(refresh, REFRESH_INTERVAL_MS);
@@ -49,8 +45,8 @@ export class HomeAssistantWidget implements GlanceWidget {
     const width = image.width - 2 * pad;
     image.drawText(small, pad, pad, TITLE, 150);
 
-    const { devices, error, loaded } = this.state;
-    if (error && devices.length === 0) {
+    const { devices, error, loaded } = homeAssistant.snapshot();
+    if (error) {
       image.drawText(small, pad, pad + step + 4, truncateText(small, errorText(error), width), 140);
       return;
     }
