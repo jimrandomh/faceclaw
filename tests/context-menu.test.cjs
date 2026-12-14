@@ -41,7 +41,7 @@ const menu = load('app/ui/menu.ts', {
   './animation-speed': require('../.test-build/app/ui/animation-speed.js'),
   '../native/settings-store': { getStringSetting: (_key, fallback) => fallback },
   '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480 },
-  '../graphics/image': graphics, '../graphics/textwrap': { wrapText: (_font, text) => text.split('\n') },
+  '../graphics/image': graphics, '../graphics/textwrap': require('../.test-build/app/graphics/textwrap.js'),
   '../graphics/ui-fonts': { getDefaultSmallFont: () => font },
   '../util/numeric-util': numeric, './gestures': gestures, './metrics': metrics, './menu-core': menuCore, ...motion,
 });
@@ -71,14 +71,16 @@ const WINDOW_GRAY = 200;
 const event = (type) => gestures.makeInputEvent({ type, source: type.startsWith('swipe') ? 'watch' : 'ring' });
 const ENTRIES = () => systemMenu.systemMenuEntries({ closeable: true });
 
-function fixture({ viewport = G2_BAND, items = ['Refresh', 'Settings', 'Sign out'] } = {}) {
+function fixture({ viewport = G2_BAND, title = 'Weather', items = ['Refresh', 'Settings', 'Sign out'] } = {}) {
   const picked = [];
   const actions = [];
   const base = { paint: () => new graphics.GrayImage(viewport.width, viewport.height, WINDOW_GRAY), handleInput() {} };
   const stack = new layers.LayerStack(base, layers.noopLayerActions, viewport);
   const layer = new ContextMenuLayer(
-    'Weather',
-    items.map((label) => ({ label, onSelect: (ctx) => { ctx.stack.pop(); picked.push(label); } })),
+    title,
+    items.map((label) => typeof label === 'string'
+      ? { label, onSelect: (ctx) => { ctx.stack.pop(); picked.push(label); } }
+      : label),
     ENTRIES(),
     (action) => actions.push(action),
   );
@@ -156,7 +158,7 @@ test('the menu paints one box at depth, over a window it leaves undimmed for the
   assert.equal(window.image.getPixel(0, 0), WINDOW_GRAY);
   assert.equal(box.depth, 4);
   assert.equal(box.dimUnderneath, 0.25);
-  assert.deepEqual(boxOf(box), { x: 16, y: 8, width: 544, height: 150 });
+  assert.deepEqual(boxOf(box), { x: 16, y: 8, width: 544, height: 154 });
 
   // Flattened for the compositor: the screen keeps the window as painted, and
   // the box is a retained image that dims what is under it.
@@ -183,15 +185,88 @@ test('the menu paints one box at depth, over a window it leaves undimmed for the
   assert.equal(wire.encodePresentation({ ...retained, presentation: { mode: 'masked-image', depth: 4 } })[0], wire.DrawRecordKind.MASKED_IMAGE);
 });
 
-test('it opens on the window\'s column; a long press or tap-then-hold moves to the other, which keeps its row', async () => {
+test('the first row of each column switches to the other without picking an action', async () => {
   const f = fixture();
   assert.equal(f.layer.focusedColumn, 'app');
-  assert.equal(f.selected(), 'Refresh');
+  assert.equal(f.selected(), 'System -->');
+  assert.equal(f.layer.system.selectedIndex, null);
+  await f.input('click');
+  assert.equal(f.layer.focusedColumn, 'system');
+  assert.equal(f.selected(), '<-- Weather');
+  assert.equal(f.layer.app.selectedIndex, null);
+  await f.input('click');
+  assert.equal(f.selected(), 'System -->');
+  assert.deepEqual([f.picked, f.actions], [[], []]);
+  assert.ok(!f.stack.isAtBase());
+});
+
+test('only the active column has a highlight and the other column dims plain and custom rows', async () => {
+  const icon = new graphics.GrayImage(8, 8, 200);
+  const f = fixture({ items: [{ label: 'Icon', onSelect() {}, render: ({ image, x, y }) => image.drawImage(icon, x, y) }] });
+  const paint = () => {
+    const { image } = f.stack.paint().at(-1);
+    const highlights = image.draws.filter((draw) => draw.presentation);
+    assert.equal(highlights.length, 1);
+    const [highlight] = highlights;
+    const baked = image.withDrawsBaked(false);
+    // Compare unselected rows, one below the switch entries on both sides.
+    const y = highlight.y + metrics.listRowHeight(font) + metrics.LIST_ROW_TEXT_INSET + 2;
+    const middle = baked.width / 2;
+    const peak = (x) => Math.max(...baked.pixels.subarray(y * baked.width + x, y * baked.width + x + middle));
+    return { active: highlight.x < middle ? 'app' : 'system', left: peak(0), right: peak(middle) };
+  };
+  assert.deepEqual(paint(), { active: 'app', left: 200, right: 100 });
+  await f.input('long-press');
+  assert.deepEqual(paint(), { active: 'system', left: 100, right: 200 });
+});
+
+test('the System gesture hint stays below the scrolling rows in a short window', async (t) => {
+  const draw = t.mock.method(font, 'drawText');
+  const f = fixture({ viewport: IO_SHORT_WINDOW });
+  const paint = () => {
+    draw.mock.resetCalls();
+    const box = f.stack.paint().at(-1);
+    const { x, y, width, height } = boxOf(box);
+    const lines = draw.mock.calls.map((call) => call.arguments);
+    const hints = lines.filter(([, , , text]) => text === '— switch column   ●● close');
+    assert.equal(hints.length, 1);
+    const [, left, top, text] = hints[0];
+    assert.ok(left > x + width / 2 && left + font.measureText(text) < x + width);
+    assert.equal(top + font.lineHeight, y + height - 8);
+    return top;
+  };
+  const before = paint();
+  await f.input('scroll-up');
+  assert.equal(paint(), before);
+  const last = draw.mock.calls.find((call) => call.arguments[3] === 'Debug');
+  assert.ok(last.arguments[2] + font.lineHeight < before);
+});
+
+test('a long window name and both gestures fit their columns with wide text', async (t) => {
+  t.mock.method(font, 'measureText', (text) => text.length * 10);
+  const draw = t.mock.method(font, 'drawText');
+  const title = 'A very long window title on a narrow screen';
+  const f = fixture({ title, viewport: IO_SHORT_WINDOW });
+  await f.input('click');
+  assert.equal(f.selected(), `<-- ${title}`);
+  const lines = draw.mock.calls.map((call) => call.arguments);
+  const middle = IO_SHORT_WINDOW.width / 2;
+  for (const prefix of ['A very', '<-- A very', '— switch']) {
+    const [, x, , text] = lines.find(([, , , text]) => text.startsWith(prefix));
+    const edge = prefix === 'A very' ? middle : IO_SHORT_WINDOW.width - 8;
+    assert.ok(x + font.measureText(text) < edge);
+    assert.ok(text.endsWith(prefix === '— switch' ? '●● close' : '...'));
+  }
+});
+
+test('both hold gestures carry the selected row across, including changes made in the other column', async () => {
+  const f = fixture();
   await f.input('scroll-down');
-  assert.equal(f.selected(), 'Settings');
+  assert.equal(f.selected(), 'Refresh');
   await f.input('long-press');
   assert.equal(f.layer.focusedColumn, 'system');
-  // The System column opens on Focus app switcher, not on Close window above it.
+  assert.equal(f.selected(), 'Close window');
+  await f.input('scroll-down');
   assert.equal(f.selected(), 'Focus app switcher');
   await f.input('short-then-long-press');
   assert.equal(f.layer.focusedColumn, 'app');
@@ -202,32 +277,52 @@ test('it opens on the window\'s column; a long press or tap-then-hold moves to t
   assert.ok(!f.stack.isAtBase());
 });
 
+test('a long press clamps to the last row of a shorter column in either direction', async () => {
+  const f = fixture({ items: ['Refresh'] });
+  await f.input('scroll-up');
+  assert.equal(f.selected(), 'Debug');
+  await f.input('long-press');
+  assert.equal(f.selected(), 'Refresh');
+  await f.input('long-press');
+  assert.equal(f.selected(), 'Close window');
+
+  const g = fixture({ items: ['A', 'B', 'C', 'D', 'E', 'F'] });
+  await g.input('click', 'scroll-up');
+  assert.equal(g.selected(), 'F');
+  await g.input('long-press');
+  assert.equal(g.selected(), 'Debug');
+  await g.input('long-press');
+  assert.equal(g.selected(), 'D');
+});
+
 test('scrolling off either end of a column goes on in the other, so the two read as one list', async () => {
   const f = fixture();
-  await f.input('scroll-down', 'scroll-down');
+  await f.input('scroll-down', 'scroll-down', 'scroll-down');
   assert.equal(f.selected(), 'Sign out');
   await f.input('scroll-down');
   assert.equal(f.layer.focusedColumn, 'system');
-  assert.equal(f.selected(), 'Close window');
+  assert.equal(f.selected(), '<-- Weather');
   await f.input('scroll-up');
   assert.equal(f.layer.focusedColumn, 'app');
   assert.equal(f.selected(), 'Sign out');
-  await f.input('scroll-up', 'scroll-up', 'scroll-up');
+  await f.input('scroll-up', 'scroll-up', 'scroll-up', 'scroll-up');
   assert.equal(f.layer.focusedColumn, 'system');
   assert.equal(f.selected(), 'Debug');
   await f.input('scroll-down');
   assert.equal(f.layer.focusedColumn, 'app');
-  assert.equal(f.selected(), 'Refresh');
+  assert.equal(f.selected(), 'System -->');
 });
 
 test('watch swipes move between the columns, and mean select and back where there is no column to move to', async () => {
   const f = fixture();
-  await f.input('swipe-right');
+  await f.input('swipe-down', 'swipe-down', 'swipe-right');
   assert.equal(f.layer.focusedColumn, 'system');
+  assert.equal(f.selected(), 'Focus app switcher');
   await f.input('swipe-down');
   assert.equal(f.selected(), 'Voice input');
   await f.input('swipe-left');
   assert.equal(f.layer.focusedColumn, 'app');
+  assert.equal(f.selected(), 'Sign out');
   // Right from the right column selects.
   await f.input('swipe-right', 'swipe-right');
   assert.deepEqual(f.actions, ['voice-input']);
@@ -242,11 +337,11 @@ test('watch swipes move between the columns, and mean select and back where ther
 
 test('picking closes the menu: the window acts on its own entry, the shell is handed a System one', async () => {
   const f = fixture();
-  await f.input('scroll-down', 'click');
+  await f.input('scroll-down', 'scroll-down', 'click');
   assert.deepEqual(f.picked, ['Settings']);
   assert.ok(f.stack.isAtBase());
   const g = fixture();
-  await g.input('long-press', 'scroll-up', 'click');
+  await g.input('long-press', 'scroll-down', 'click');
   assert.deepEqual(g.actions, ['close-window']);
   assert.deepEqual(g.picked, []);
   assert.ok(g.stack.isAtBase());
@@ -303,6 +398,8 @@ test('a worker window\'s menu host opens the context menu, tells the shell, and 
   assert.deepEqual(gestureReports(), [false, true]);
   assert.equal(host.paint().length, 2);
   await host.handleInput(event('long-press'));
+  await host.handleInput(event('scroll-down'));
+  await host.handleInput(event('scroll-down'));
   await host.handleInput(event('click'));
   assert.ok(!host.isOpen());
   assert.deepEqual(posted.at(-2), { type: 'system-menu-action', windowId: 'blocks:1', action: 'focus-switcher' });
