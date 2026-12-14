@@ -1,27 +1,55 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { truncateText, wrapText } from "../../graphics/textwrap";
-import { clamp } from "../../util/numeric-util";
-import { GESTURE_CLICK, type InputEvent } from "../../ui/gestures";
+import { directionalFallback, GESTURE_CLICK, isDirectionalInput, type InputEvent } from "../../ui/gestures";
 import { type Layer, type LayerActions, type LayerContext, type LayerStack } from "../../ui/layers";
-import { drawListScrollbar, drawSelectionHighlight, scrollToKeepSelectionVisible, type MenuItem } from "../../ui/menu";
+import { drawSelectionHighlight, type MenuItem } from "../../ui/menu";
+import { Menu } from "../../ui/menu-core";
 import { shell } from "../../ui/shell/shell";
 import { ConfigSettingString } from "../../ui/dashboard-settings";
 import { evenHubApi, EvenHubAuthenticationError, isEvenHubStoreConfigured, type EvenHubStoreApp, type EvenHubStorePage } from "./even-api";
 import { clearEvenHubLoginForm, clearEvenHubSession, clearTransientEvenHubSession, evenHubLoginEmailSetting, evenHubLoginPasswordSetting, evenHubRememberMeSetting, resetEvenHubLoginForm } from "./credentials";
 import { getInstalledEvenHubApps, uninstallEvenHubPackage, type InstalledEvenHubApp } from "./installed-apps";
-import { EvenHubStoreDetailLayer } from "./store-detail-layer";
+import { EvenHubStoreDetailLayer, type EvenHubStoreDetailOptions } from "./store-detail-layer";
 import { cleanError, installStoreApp } from "./store-install";
 import { checkForEvenHubUpdates, describeUpdate, type EvenHubAppUpdate } from "./updates";
 import { lineStep } from "../../ui/metrics";
+import type { Viewport } from "../../ui/viewport";
+import { isEvenHubStoreAvailable } from "./glasses-compat";
 
-const LIST_X = 18;
+/** Horizontal inset of a row's text from its highlight box; the header's text lines up with it. */
+const ROW_TEXT_INSET = 6;
 /** Horizontal gap between tab labels. */
 const TAB_GAP = 18;
+/** How far a focused tab's highlight box reaches past its label, sideways and above/below. */
+const TAB_HIGHLIGHT_PAD_X = 6;
+const TAB_HIGHLIGHT_PAD_Y = 3;
+/** Room kept right of the rows for the scrollbar, and the bar's own width. */
+const SCROLLBAR_GUTTER = 6;
+const SCROLLBAR_WIDTH = 3;
 
-/** Header: title + tabs line, then the status/subtitle line, then a small gap. */
-function headerHeight(font: UiFont): number {
-  return 8 + lineStep(font) + font.lineHeight + 6;
+/**
+ * Where the header sits in a viewport. Its text shares a column with the
+ * rows' text, whose highlight boxes start at the left edge's padding. The
+ * outermost thing it draws toward the top is a focused tab's highlight box,
+ * so that box sits at the top edge's padding and the title line follows
+ * from it. `bottom` is where the header ends: title + tabs line, then the
+ * status/subtitle line, then a small gap.
+ */
+function headerLayout(viewport: Viewport, font: UiFont): { textX: number; textWidth: number; titleY: number; bottom: number } {
+  const { width, padding } = viewport;
+  const titleY = padding.top + TAB_HIGHLIGHT_PAD_Y;
+  return {
+    textX: padding.left + ROW_TEXT_INSET,
+    textWidth: Math.max(0, width - padding.left - padding.right - 2 * ROW_TEXT_INSET),
+    titleY,
+    bottom: titleY + lineStep(font) + font.lineHeight + 6,
+  };
+}
+
+/** Row pitch of the two-line app list (title + detail), including the 2px gap between highlights. */
+function storeRowHeight(font: UiFont): number {
+  return Math.max(30, 2 * lineStep(font) + 4);
 }
 
 /** Last search typed on the phone; kept so reopening the store shows it again. */
@@ -50,7 +78,32 @@ type StoreRow =
   /** The Search tab's first row: shows the query and opens the phone editor. */
   | { kind: "search-query" }
   /** A registry entry whose package is gone and which the store no longer lists. */
-  | { kind: "orphan"; update: EvenHubAppUpdate };
+  | { kind: "orphan"; update: EvenHubAppUpdate }
+  /** The Updates tab's first row while any update is installable; `busy` while Update All runs. */
+  | { kind: "update-all"; count: number; busy: boolean };
+
+type AppRow = Extract<StoreRow, { kind: "app" }>;
+
+/** An Updates row that installing the store's version would satisfy. */
+function isUpdatableRow(row: StoreRow): row is AppRow {
+  return row.kind === "app" && row.update !== undefined;
+}
+
+/** An Updates row for one installed app (not the Update All row). */
+function isInstalledAppRow(row: StoreRow): boolean {
+  return row.kind === "app" || row.kind === "orphan";
+}
+
+function rowPackageId(row: StoreRow): string | undefined {
+  switch (row.kind) {
+    case "app":
+      return row.app.packageId;
+    case "orphan":
+      return row.update.installed.packageId;
+    default:
+      return undefined;
+  }
+}
 
 type TabState = {
   rows: StoreRow[];
@@ -64,25 +117,44 @@ type TabState = {
   loading: boolean;
   /** Progress or error text for the subtitle line. */
   status: string;
-  selectedIndex: number;
-  scrollRow: number;
+  /** Selection and scroll over `rows` (resynced before each paint and input). */
+  menu: Menu<StoreRow>;
   /** Search only: the query the rows belong to. */
   query: string;
 };
 
 function emptyTab(): TabState {
+  const rows: StoreRow[] = [];
   return {
-    rows: [],
+    rows,
     total: 0,
     nextPage: 1,
     exhausted: false,
     loaded: false,
     loading: false,
     status: "",
-    selectedIndex: 0,
-    scrollRow: 0,
+    menu: new Menu<StoreRow>({
+      items: rows,
+      rowGap: 2,
+      highlight: { radius: 5 },
+      getHeight: () => storeRowHeight(getDefaultSmallFont()),
+      draw: ({ image, item, x, y, width }) => {
+        const font = getDefaultSmallFont();
+        const { title, detail, titleValue } = rowText(item);
+        const textX = x + ROW_TEXT_INSET;
+        const textW = width - 2 * ROW_TEXT_INSET;
+        image.drawText(font, textX, y + 2, truncateText(font, title, textW), titleValue);
+        image.drawText(font, textX, y + 2 + lineStep(font), truncateText(font, detail, textW), 115);
+      },
+    }),
     query: "",
   };
+}
+
+/** The tab's menu, with its items brought up to date with `rows` (which loads replace or extend). */
+function tabMenu(tab: TabState): Menu<StoreRow> {
+  if (tab.menu.items !== tab.rows) tab.menu.setItems(tab.rows);
+  return tab.menu;
 }
 
 export type EvenHubStoreLayerOptions = {
@@ -94,10 +166,18 @@ export type EvenHubStoreLayerOptions = {
  * The EvenHub storefront: Top (leaderboard), New (by first publication),
  * Search, and Updates (installed apps that are stale or whose package is
  * missing). The tab row is its own focus level above the list: double-click
- * in the list focuses the tabs, scrolling there switches tabs, and a click
- * returns to the list.
+ * in the list focuses the tabs, scrolling (or a watch swipe in any direction)
+ * there switches tabs, and a click returns to the list.
+ *
+ * With glasses that can't use the store (a RayNeo iO; see glasses-compat.ts)
+ * it shows only a notice saying so, and loads nothing. That is checked on
+ * every paint and input, so a window open across a re-pair follows the
+ * glasses either way.
  */
 export class EvenHubStoreLayer implements Layer {
+  /** Swipes left/right switch tabs on the tab strip; elsewhere they get the usual fallback. */
+  readonly acceptsDirectional = true;
+
   private readonly tabs: Record<StoreTab, TabState> = {
     top: emptyTab(),
     new: emptyTab(),
@@ -116,91 +196,117 @@ export class EvenHubStoreLayer implements Layer {
   private updatingAll = false;
   /** An app page requested while the login form was up; opened once signed in. */
   private pendingPackage: InstalledEvenHubApp | null = null;
+  /** An app page requested while the store was unavailable, named on its notice. */
+  private unavailablePackageName: string | null = null;
 
   constructor(private readonly options: EvenHubStoreLayerOptions) {
     if (this.showingLogin) resetEvenHubLoginForm();
   }
 
   paint(ctx: LayerContext): GrayImage {
+    if (!isEvenHubStoreAvailable()) return this.paintUnavailable(ctx);
     if (!this.started) {
       this.started = true;
-      if (this.showingLogin) {
-        this.openCredentialEditor(ctx);
-      } else {
+      // Do NOT open the phone credential editor here. This runs on the first
+      // paint, which includes the restore of a still-open EvenHub at app
+      // startup -- so an unfinished sign-in re-opened the form on every
+      // launch, unasked. The login pane already says "Enter your Even account
+      // email and password in the phone app" and already opens the editor on
+      // click (handleInput), so the editor is still one tap away for someone
+      // who actually wants it.
+      if (!this.showingLogin) {
         void this.ensureTabLoaded(ctx, this.activeTab);
       }
     }
 
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const viewport = ctx.stack.getBaseSize();
+    const { width, height, padding } = viewport;
     const image = new GrayImage(width, height, 0);
-    const headerH = headerHeight(font);
-    image.drawText(font, LIST_X, 8, "EvenHub", 220);
+    const { textX, textWidth, titleY, bottom: headerBottom } = headerLayout(viewport, font);
+    image.drawText(font, textX, titleY, "EvenHub", 220);
 
     if (this.showingLogin) {
-      image.drawText(font, LIST_X, 8 + lineStep(font), truncateText(font, this.loginStatus, width - LIST_X * 2), 125);
+      image.drawText(font, textX, titleY + lineStep(font), truncateText(font, this.loginStatus, textWidth), 125);
       const message = this.loginBusy
         ? "Signing in..."
         : "Enter your Even account email and password in the phone app.";
-      for (const [index, line] of wrapText(font, message, width - LIST_X * 2).entries()) {
-        image.drawText(font, LIST_X, headerH + 16 + index * lineStep(font), line, 190);
+      for (const [index, line] of wrapText(font, message, textWidth).entries()) {
+        image.drawText(font, textX, headerBottom + 16 + index * lineStep(font), line, 190);
       }
-      image.drawText(font, LIST_X, height - font.lineHeight - 4, `${GESTURE_CLICK} edit credentials`, 105);
+      image.drawText(font, textX, height - padding.bottom - font.lineHeight, `${GESTURE_CLICK} log in`, 105);
       return image;
     }
 
-    this.paintTabs(image, font, ctx);
+    this.paintTabs(image, font, ctx, textX, titleY);
 
     const tab = this.tabs[this.activeTab];
     const subtitle = tab.status || this.subtitle(this.activeTab, tab);
-    image.drawText(font, LIST_X, 8 + lineStep(font), truncateText(font, subtitle, width - LIST_X * 2), 125);
+    image.drawText(font, textX, titleY + lineStep(font), truncateText(font, subtitle, textWidth), 125);
 
     if (tab.rows.length === 0) {
       const message = tab.loading ? "Loading..." : this.emptyMessage(this.activeTab, tab);
-      for (const [index, line] of wrapText(font, message, width - LIST_X * 2).slice(0, 3).entries()) {
-        image.drawText(font, LIST_X, headerH + 22 + index * lineStep(font), line, 190);
+      for (const [index, line] of wrapText(font, message, textWidth).slice(0, 3).entries()) {
+        image.drawText(font, textX, headerBottom + 22 + index * lineStep(font), line, 190);
       }
       return image;
     }
+    if (height <= headerBottom) return image;
 
-    tab.selectedIndex = clamp(tab.selectedIndex, 0, tab.rows.length - 1);
-    const rowH = Math.max(30, 2 * lineStep(font) + 4);
-    const visibleRows = Math.max(1, Math.floor((height - headerH - 4) / rowH));
-    tab.scrollRow = scrollToKeepSelectionVisible(tab.scrollRow, tab.selectedIndex, visibleRows, tab.rows.length);
-    const last = Math.min(tab.rows.length, tab.scrollRow + visibleRows);
+    // The header stays put, so the list starts right under it with no
+    // padding of its own there. It scrolls, so it runs to the window's
+    // bottom edge, the padding suggested for that edge inside it: the last
+    // row keeps clear of a border there, and a row cut off for scrolling
+    // meets the edge rather than a blank strip. The scrollbar keeps inside
+    // the padding, in a gutter the rows leave free.
     const listFocused = ctx.stack.isFocused() && this.focus === "list";
-    for (let index = tab.scrollRow; index < last; index++) {
-      const row = tab.rows[index]!;
-      const y = headerH + (index - tab.scrollRow) * rowH;
-      if (index === tab.selectedIndex) {
-        drawSelectionHighlight(image, LIST_X - 6, y, width - LIST_X * 2 + 12, rowH - 2, listFocused, 5);
-      }
-      const { title, detail, titleValue } = this.rowText(row);
-      image.drawText(font, LIST_X, y + 2, truncateText(font, title, width - LIST_X * 2), titleValue);
-      image.drawText(font, LIST_X, y + 2 + lineStep(font), truncateText(font, detail, width - LIST_X * 2), 115);
+    const menu = tabMenu(tab);
+    const rowsWidth = Math.max(0, width - padding.left - padding.right - SCROLLBAR_GUTTER);
+    menu.paint(
+      image,
+      { x: padding.left, y: headerBottom, width: rowsWidth, height: height - headerBottom, padTop: 0, padBottom: padding.bottom },
+      listFocused,
+    );
+    menu.drawScrollbar(image, width - padding.right - SCROLLBAR_WIDTH, headerBottom,
+      Math.max(0, height - padding.bottom - headerBottom));
+    return image;
+  }
+
+  /** The notice that replaces the store when the paired glasses can't use it. */
+  private paintUnavailable(ctx: LayerContext): GrayImage {
+    const font = getDefaultSmallFont();
+    const viewport = ctx.stack.getBaseSize();
+    const image = new GrayImage(viewport.width, viewport.height, 0);
+    const { textX, textWidth, titleY, bottom: headerBottom } = headerLayout(viewport, font);
+    image.drawText(font, textX, titleY, "EvenHub", 220);
+    if (this.unavailablePackageName) {
+      const status = `${this.unavailablePackageName}'s package is missing.`;
+      image.drawText(font, textX, titleY + lineStep(font), truncateText(font, status, textWidth), 125);
     }
-    if (tab.rows.length > visibleRows) {
-      drawListScrollbar(image, width - 5, headerH, visibleRows * rowH - 3, tab.scrollRow, visibleRows, tab.rows.length);
+    const message = "Using the Even Realities app store requires Even Realities glasses.";
+    for (const [index, line] of wrapText(font, message, textWidth).entries()) {
+      image.drawText(font, textX, headerBottom + 16 + index * lineStep(font), line, 190);
     }
     return image;
   }
 
-  /** Tab labels to the right of the title; the active one is bright and underlined. */
-  private paintTabs(image: GrayImage, font: UiFont, ctx: LayerContext): void {
+  /** Tab labels to the right of the title (at titleX, titleY); the active one is bright and underlined. */
+  private paintTabs(image: GrayImage, font: UiFont, ctx: LayerContext, titleX: number, titleY: number): void {
     const tabsFocused = ctx.stack.isFocused() && this.focus === "tabs";
-    let x = LIST_X + font.measureText("EvenHub") + 28;
+    let x = titleX + font.measureText("EvenHub") + 28;
     for (const tab of TABS) {
       const label = this.tabLabel(tab.id);
       const w = font.measureText(label);
       const active = tab.id === this.activeTab;
       if (active) {
         if (tabsFocused) {
-          drawSelectionHighlight(image, x - 6, 5, w + 12, font.lineHeight + 6, true, 4);
+          drawSelectionHighlight(image, x - TAB_HIGHLIGHT_PAD_X, titleY - TAB_HIGHLIGHT_PAD_Y,
+            w + 2 * TAB_HIGHLIGHT_PAD_X, font.lineHeight + 2 * TAB_HIGHLIGHT_PAD_Y, true, 4);
         } else {
-          image.fillRect(x, 8 + font.lineHeight + 1, w, 1, 150);
+          image.fillRect(x, titleY + font.lineHeight + 1, w, 1, 150);
         }
       }
-      image.drawText(font, x, 8, label, active ? 235 : 120);
+      image.drawText(font, x, titleY, label, active ? 235 : 120);
       x += w + TAB_GAP;
     }
   }
@@ -209,7 +315,7 @@ export class EvenHubStoreLayer implements Layer {
     const label = TABS.find((entry) => entry.id === tab)!.label;
     if (tab !== "updates") return label;
     const updates = this.tabs.updates;
-    const count = updates.rows.filter((row) => row.kind !== "search-query").length;
+    const count = updates.rows.filter(isInstalledAppRow).length;
     return updates.loaded && count > 0 ? `${label} (${count})` : label;
   }
 
@@ -225,9 +331,11 @@ export class EvenHubStoreLayer implements Layer {
         if (!state.query) return "Search public apps";
         return results === 1 ? `1 result for "${state.query}"` : `${results} results for "${state.query}"`;
       }
-      case "updates":
+      case "updates": {
         if (!state.loaded) return "Installed apps with newer versions";
-        return count === 0 ? "All installed apps are up to date" : count === 1 ? "1 app needs attention" : `${count} apps need attention`;
+        const apps = state.rows.filter(isInstalledAppRow).length;
+        return apps === 0 ? "All installed apps are up to date" : apps === 1 ? "1 app needs attention" : `${apps} apps need attention`;
+      }
     }
   }
 
@@ -243,42 +351,14 @@ export class EvenHubStoreLayer implements Layer {
     }
   }
 
-  private rowText(row: StoreRow): { title: string; detail: string; titleValue: number } {
-    switch (row.kind) {
-      case "search-query": {
-        const query = evenHubSearchQuerySetting.get();
-        return {
-          title: query ? `Search: ${query}` : "Search: (enter a query)",
-          detail: "Click to type on the phone, or use voice input.",
-          titleValue: 200,
-        };
-      }
-      case "orphan":
-        return {
-          title: row.update.installed.name,
-          detail: row.update.error
-            ? `Package missing · store lookup failed: ${row.update.error}`
-            : "Package missing · not in the store · click to forget",
-          titleValue: 170,
-        };
-      case "app": {
-        const { app, update } = row;
-        if (!update) {
-          return {
-            title: app.name,
-            detail: app.tagline || `${app.creatorName} · ${formatCount(app.installCount)} installs`,
-            titleValue: 215,
-          };
-        }
-        const detail = update.packageMissing
-          ? `Package missing · reinstall ${app.version ? `version ${app.version}` : ""}`.trim()
-          : `Version ${update.installed.version} installed · ${app.version} available`;
-        return { title: app.name, detail, titleValue: 215 };
-      }
+  async handleInput(rawEvent: InputEvent, ctx: LayerContext): Promise<void> {
+    if (!isEvenHubStoreAvailable()) {
+      if (directionalFallback(rawEvent).type === "double-click") shell.yieldFocusToSidebar();
+      return;
     }
-  }
-
-  async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
+    const tabSwipe = !this.showingLogin && this.focus === "tabs"
+      && (rawEvent.type === "swipe-left" || rawEvent.type === "swipe-right");
+    const event = isDirectionalInput(rawEvent) && !tabSwipe ? directionalFallback(rawEvent) : rawEvent;
     if (this.showingLogin) {
       if (event.type === "click" && !this.loginBusy) {
         this.openCredentialEditor(ctx);
@@ -292,16 +372,17 @@ export class EvenHubStoreLayer implements Layer {
       return;
     }
     const tab = this.tabs[this.activeTab];
+    const menu = tabMenu(tab);
     switch (event.type) {
       case "scroll-up":
-        tab.selectedIndex = Math.max(0, tab.selectedIndex - 1);
+        await menu.handleInput(event);
         return;
       case "scroll-down":
-        tab.selectedIndex = Math.min(Math.max(0, tab.rows.length - 1), tab.selectedIndex + 1);
-        if (tab.selectedIndex >= tab.rows.length - 4) void this.loadNextPage(ctx, this.activeTab);
+        await menu.handleInput(event);
+        if ((menu.selectedIndex ?? 0) >= tab.rows.length - 4) void this.loadNextPage(ctx, this.activeTab);
         return;
       case "click":
-        await this.activateRow(ctx, tab.rows[tab.selectedIndex]);
+        await this.activateRow(ctx, menu.selectedItem ?? undefined);
         return;
       case "double-click":
         this.focus = "tabs";
@@ -315,9 +396,11 @@ export class EvenHubStoreLayer implements Layer {
     const index = TABS.findIndex((tab) => tab.id === this.activeTab);
     switch (event.type) {
       case "scroll-up":
+      case "swipe-left":
         this.switchTab(ctx, TABS[Math.max(0, index - 1)]!.id);
         return;
       case "scroll-down":
+      case "swipe-right":
         this.switchTab(ctx, TABS[Math.min(TABS.length - 1, index + 1)]!.id);
         return;
       case "click":
@@ -347,6 +430,9 @@ export class EvenHubStoreLayer implements Layer {
       case "search-query":
         this.openSearchEditor(ctx);
         return;
+      case "update-all":
+        void this.updateAll(ctx);
+        return;
       case "orphan": {
         // Nothing can be reinstalled; the only useful action is to drop the
         // dead registry entry so the launcher stops offering it.
@@ -360,13 +446,7 @@ export class EvenHubStoreLayer implements Layer {
       }
       case "app":
         if (this.updatingAll) return;
-        ctx.stack.push(
-          new EvenHubStoreDetailLayer(row.app, {
-            launchApp: this.options.launchApp,
-            appendLog: this.options.appendLog,
-            onInstalled: (installed) => this.onInstalled(installed),
-          }),
-        );
+        ctx.stack.push(new EvenHubStoreDetailLayer(row.app, this.detailOptions()));
         return;
     }
   }
@@ -378,24 +458,24 @@ export class EvenHubStoreLayer implements Layer {
    * placeholder built from the registry entry stands in.
    */
   showInstalledPackage(stack: LayerStack, installed: InstalledEvenHubApp): void {
+    if (!isEvenHubStoreAvailable()) {
+      this.unavailablePackageName = installed.name;
+      stack.clearToBase();
+      return;
+    }
+    this.unavailablePackageName = null;
     if (this.showingLogin) {
       this.pendingPackage = installed;
       return;
     }
     this.pendingPackage = null;
     stack.clearToBase();
-    stack.push(
-      new EvenHubStoreDetailLayer(placeholderStoreApp(installed), {
-        launchApp: this.options.launchApp,
-        appendLog: this.options.appendLog,
-        onInstalled: (result) => this.onInstalled(result),
-      }),
-    );
+    stack.push(new EvenHubStoreDetailLayer(placeholderStoreApp(installed), this.detailOptions()));
   }
 
   /** Dictated text becomes a search (the shell's "Type Into App" / voice input). */
   receiveTextInput(text: string, ctx: LayerContext): void {
-    if (this.showingLogin) return;
+    if (this.showingLogin || !isEvenHubStoreAvailable()) return;
     const query = evenHubSearchQuerySetting.set(text);
     if (!query) return;
     this.closePhoneEditor(ctx.actions, "search");
@@ -405,7 +485,7 @@ export class EvenHubStoreLayer implements Layer {
   }
 
   buildMenuItems(): MenuItem[] {
-    if (this.showingLogin) return [];
+    if (this.showingLogin || !isEvenHubStoreAvailable()) return [];
     const items: MenuItem[] = [];
     if (this.activeTab === "search") {
       items.push({
@@ -533,7 +613,7 @@ export class EvenHubStoreLayer implements Layer {
     state.rows = [{ kind: "search-query" }];
     state.loaded = !query;
     // Keep the cursor on the first result once there are some.
-    state.selectedIndex = query ? 1 : 0;
+    state.menu.setItems(state.rows, query ? 1 : 0);
     this.tabs.search = state;
     ctx.actions.requestRender();
     if (query) await this.loadNextPage(ctx, "search");
@@ -558,9 +638,8 @@ export class EvenHubStoreLayer implements Layer {
       const rows: StoreRow[] = updates.map((update) =>
         update.latest ? { kind: "app", app: update.latest, update } : { kind: "orphan", update },
       );
-      state.rows = rows;
-      state.selectedIndex = 0;
-      state.scrollRow = 0;
+      this.setUpdateRows(state, rows, 0);
+      state.menu.scrollTop = 0;
       state.status = "";
       state.exhausted = true;
     } catch (error) {
@@ -574,10 +653,20 @@ export class EvenHubStoreLayer implements Layer {
     }
   }
 
-  private updatableRows(): Extract<StoreRow, { kind: "app" }>[] {
-    return this.tabs.updates.rows.filter(
-      (row): row is Extract<StoreRow, { kind: "app" }> => row.kind === "app" && row.update !== undefined,
-    );
+  private updatableRows(): AppRow[] {
+    return this.tabs.updates.rows.filter(isUpdatableRow);
+  }
+
+  /**
+   * Replace the Updates rows, putting an Update All row on top while any of
+   * them can be installed (and dropping it once none can).
+   */
+  private setUpdateRows(state: TabState, entries: readonly StoreRow[], selectedIndex?: number): void {
+    const rows = entries.filter(isInstalledAppRow);
+    const count = rows.filter(isUpdatableRow).length;
+    if (count > 0) rows.unshift({ kind: "update-all", count, busy: this.updatingAll });
+    state.rows = rows;
+    state.menu.setItems(rows, selectedIndex);
   }
 
   /** Install every pending update in turn; a declined permission dialog skips that app. */
@@ -585,6 +674,7 @@ export class EvenHubStoreLayer implements Layer {
     if (this.updatingAll) return;
     this.updatingAll = true;
     const state = this.tabs.updates;
+    this.setUpdateRows(state, state.rows);
     const pending = this.updatableRows();
     let installed = 0;
     const failures: string[] = [];
@@ -607,6 +697,8 @@ export class EvenHubStoreLayer implements Layer {
             failures.push(`${row.app.name} (declined)`);
           }
         } catch (error) {
+          // An expired session fails every remaining update the same way.
+          if (this.handleAuthError(ctx, error)) return;
           const message = cleanError(error);
           this.options.appendLog(`evenhub store: update of ${row.app.packageId} failed: ${message}`);
           failures.push(row.app.name);
@@ -617,6 +709,7 @@ export class EvenHubStoreLayer implements Layer {
         : installed === 1 ? "Updated 1 app." : `Updated ${installed} apps.`;
     } finally {
       this.updatingAll = false;
+      this.setUpdateRows(this.tabs.updates, this.tabs.updates.rows);
       if (!this.closed) ctx.actions.requestRender();
     }
   }
@@ -633,24 +726,43 @@ export class EvenHubStoreLayer implements Layer {
 
   private removeUpdateRow(packageId: string): void {
     const state = this.tabs.updates;
-    state.rows = state.rows.filter((row) =>
-      row.kind === "search-query" ? true : row.kind === "app" ? row.app.packageId !== packageId : row.update.installed.packageId !== packageId,
-    );
-    state.selectedIndex = clamp(state.selectedIndex, 0, Math.max(0, state.rows.length - 1));
+    this.setUpdateRows(state, state.rows.filter((row) => rowPackageId(row) !== packageId));
   }
 
   // ---- login and phone editors --------------------------------------------
 
-  /** Route a rejected session back to the login form; true if it was one. */
+  /**
+   * Drop back to the logged-out pane when Even rejects the session (an
+   * expired login); true if the error was one. Anything open above the list
+   * (an app page, a permission dialog) needed the session too, so it goes.
+   * The phone form is not opened: this can happen on the first load of a
+   * store window restored at startup (see paint), and the pane's click
+   * opens it.
+   */
   private handleAuthError(ctx: LayerContext, error: unknown): boolean {
     if (!(error instanceof EvenHubAuthenticationError)) return false;
     const message = cleanError(error);
-    this.options.appendLog(`evenhub store login failed: ${message}`);
-    this.enterLogin(ctx, `Login failed: ${message}`);
+    this.options.appendLog(`evenhub store: session rejected: ${message}`);
+    if (this.closed) return true;
+    ctx.stack.clearToBase();
+    this.enterLogin(ctx, `Signed out: ${message}`, false);
     return true;
   }
 
-  private enterLogin(ctx: LayerContext, status = "Sign in to browse public apps."): void {
+  private detailOptions(): EvenHubStoreDetailOptions {
+    return {
+      launchApp: this.options.launchApp,
+      appendLog: this.options.appendLog,
+      onInstalled: (installed) => this.onInstalled(installed),
+      onAuthError: (ctx, error) => this.handleAuthError(ctx, error),
+    };
+  }
+
+  private enterLogin(
+    ctx: LayerContext,
+    status = "Sign in to browse public apps.",
+    openEditor = true,
+  ): void {
     const wasShowingLogin = this.showingLogin;
     this.closePhoneEditor(ctx.actions, "search");
     this.showingLogin = true;
@@ -659,7 +771,7 @@ export class EvenHubStoreLayer implements Layer {
     for (const tab of TABS) this.tabs[tab.id] = emptyTab();
     this.focus = "list";
     if (!wasShowingLogin) resetEvenHubLoginForm();
-    this.openCredentialEditor(ctx);
+    if (openEditor) this.openCredentialEditor(ctx);
     ctx.actions.requestRender();
   }
 
@@ -674,6 +786,7 @@ export class EvenHubStoreLayer implements Layer {
         void this.submitCredentials(ctx);
       },
       { setting: evenHubRememberMeSetting, label: "Remember me" },
+      () => { this.phoneEditor = "none"; clearEvenHubLoginForm(); },
     );
   }
 
@@ -684,7 +797,7 @@ export class EvenHubStoreLayer implements Layer {
       this.phoneEditor = "none";
       if (this.closed) return;
       void this.runSearch(ctx, evenHubSearchQuerySetting.get());
-    });
+    }, undefined, () => { this.phoneEditor = "none"; });
   }
 
   /** Close the phone editor if one is open (optionally only a given kind). */
@@ -698,7 +811,17 @@ export class EvenHubStoreLayer implements Layer {
     const email = evenHubLoginEmailSetting.get();
     const password = evenHubLoginPasswordSetting.get();
     if (!email.trim() || !password) {
-      this.enterLogin(ctx, "Email and password are required.");
+      // A wholly empty submission (the keyboard's Done key on an untouched
+      // form) is treated as a cancel and leaves the editor closed -- the login
+      // pane still says how to get back in, and a click reopens the editor.
+      // A half-filled form is a real mistake, so that still reopens with the
+      // message.
+      const cancelled = !email.trim() && !password;
+      this.enterLogin(
+        ctx,
+        cancelled ? "Sign in to browse public apps." : "Email and password are required.",
+        !cancelled,
+      );
       return;
     }
     this.loginBusy = true;
@@ -727,6 +850,50 @@ export class EvenHubStoreLayer implements Layer {
       evenHubLoginPasswordSetting.set("");
       this.loginBusy = false;
       if (!this.closed) ctx.actions.requestRender();
+    }
+  }
+}
+
+/** A list row's title (with its shade) and dim detail line. */
+function rowText(row: StoreRow): { title: string; detail: string; titleValue: number } {
+  switch (row.kind) {
+    case "search-query": {
+      const query = evenHubSearchQuerySetting.get();
+      return {
+        title: query ? `Search: ${query}` : "Search: (enter a query)",
+        detail: "Click to type on the phone, or use voice input.",
+        titleValue: 200,
+      };
+    }
+    case "update-all":
+      return {
+        title: row.busy ? "Updating..." : "Update All",
+        detail: row.busy
+          ? "Installing updates; progress is shown above."
+          : row.count === 1 ? "Install the 1 available update" : `Install all ${row.count} available updates`,
+        titleValue: row.busy ? 150 : 230,
+      };
+    case "orphan":
+      return {
+        title: row.update.installed.name,
+        detail: row.update.error
+          ? `Package missing · store lookup failed: ${row.update.error}`
+          : "Package missing · not in the store · click to forget",
+        titleValue: 170,
+      };
+    case "app": {
+      const { app, update } = row;
+      if (!update) {
+        return {
+          title: app.name,
+          detail: app.tagline || `${app.creatorName} · ${formatCount(app.installCount)} installs`,
+          titleValue: 215,
+        };
+      }
+      const detail = update.packageMissing
+        ? `Package missing · reinstall ${app.version ? `version ${app.version}` : ""}`.trim()
+        : `Version ${update.installed.version} installed · ${app.version} available`;
+      return { title: app.name, detail, titleValue: 215 };
     }
   }
 }

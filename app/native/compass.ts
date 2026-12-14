@@ -1,28 +1,8 @@
 declare const com: any;
 declare const global: any;
 
-export const COMPASS_CHANGED = 15;
-export const COMPASS_CALIBRATION_STARTED = 16;
-export const COMPASS_CALIBRATION_COMPLETE = 17;
-
-export type CompassDiagnostics = {
-  /** 0 uncalibrated .. 3 well calibrated; -1 unavailable. */
-  magneticAccuracy: number;
-  /** 0 none, 1 small/temperature, 2 large; -1 unavailable. */
-  magneticAnomalies: number;
-  /** 0 unknown, 1 GRV (relative), 2 GMRV, 3 RV. */
-  orientationSource: number;
-  flags: number;
-  sampleTimeMs: number;
-};
-
-export type CompassEvent = {
-  command: number;
-  /** Magnetic heading in degrees, or -1 for calibration-only events. */
-  headingDegrees: number;
-  /** Absent with stock/older CFW or an unrecognized diagnostic extension. */
-  diagnostics?: CompassDiagnostics;
-};
+import { type CompassEvent } from "./compass-types";
+export * from "./compass-types";
 
 function activeCommunicator(): any {
   if (!global.isAndroid) return null;
@@ -43,6 +23,20 @@ export function setCompassEnabled(enabled: boolean, owner = "compass"): void {
     activeCommunicator()?.setCompassEnabled(owner, enabled);
   } catch (error) {
     console.warn(`setCompassEnabled failed: ${error}`);
+  }
+}
+
+/**
+ * Have the glasses forget their own magnetometer calibration and find it
+ * again as the wearer turns around. Only a RayNeo iO takes this: its firmware
+ * keeps the range of readings it has seen, which a magnet can stretch for
+ * good. A G2 calibrates itself.
+ */
+export function resetCompassCalibration(): void {
+  try {
+    activeCommunicator()?.resetCompassCalibration();
+  } catch (error) {
+    console.warn(`resetCompassCalibration failed: ${error}`);
   }
 }
 

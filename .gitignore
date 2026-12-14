@@ -1,10 +1,16 @@
 # NativeScript
-hooks/
+hooks/*
+!hooks/before-prepare/
+hooks/before-prepare/*
+!hooks/before-prepare/faceclaw-kotlin.js
 node_modules/
 platforms/
 
 # Release APKs from scripts/release.sh
 dist/
+
+# CPU captures and source maps pulled from the installed app
+profiles/
 
 # Logs
 logs
@@ -29,6 +35,7 @@ typings/
 App_Resources/Android/src/main/jniLibs/**/*.so
 App_Resources/Android/src/main/assets/faceclaw-voice-asr/
 old
+__pycache__
 
 # Visual Studio Code
 .vscode/*
@@ -37,9 +44,37 @@ old
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# pull_config.sh output: the phone's live settings, including API keys
+# pull_config*.sh output: the phone's live settings, including API keys
 faceclaw_settings.xml
+faceclaw_settings*.json
 
 # Developer configs
 build_paths.sh
+**/xcuserdata/
 
+# Kotlin build outputs and staged NativeScript artifacts
+native/kotlin/.gradle/
+native/kotlin/.kotlin/
+native/kotlin/build/
+native/kotlin/shared/build/
+native/kotlin/local.properties
+# Go SSH transport build outputs (scripts/go-ssh-build.cjs)
+native/ssh/build/
+native/kotlin/plugin/platforms/android/*.aar
+native/kotlin/plugin/platforms/ios/
+!native/kotlin/plugin/platforms/
+!native/kotlin/plugin/platforms/android/
+!native/kotlin/plugin/platforms/android/include.gradle
+
+tests/kotlin/.gradle/
+tests/kotlin/.kotlin/
+tests/kotlin/build/
+
+# tools/health-preview.cjs output (rendered PNGs, regenerate with the tool)
+preview/
+
+# Apple Watch app: build output, and the settings build_apple_watch.sh writes from build_paths.sh
+apple-watch/build/
+apple-watch/Local.xcconfig
+App_Resources/iOS/watchapp/
+xcuserdata/

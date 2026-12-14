@@ -1,15 +1,9 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
-import { clamp } from "../../util/numeric-util";
 import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_SCROLL, type InputEvent } from "../../ui/gestures";
-import {
-  MenuLayer,
-  drawListScrollbar,
-  drawSelectionHighlight,
-  drawSubmenuIndicator,
-  scrollToKeepSelectionVisible,
-} from "../../ui/menu";
-import { lineStep, tightRowHeight } from "../../ui/metrics";
+import { MenuLayer, drawSubmenuIndicator } from "../../ui/menu";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
+import { centeredTextY, lineStep, tightRowHeight } from "../../ui/metrics";
 import {
   mediaBrowserBridge,
   type MediaBrowseItem,
@@ -17,11 +11,24 @@ import {
 } from "../../native/media-browser";
 import { Layer, type LayerContext } from "../../ui/layers";
 
-/** Header: title line + path line (34px at the 12px bitmap default). */
+/** Header: title line + path line (26px at the 12px bitmap default), below the window's top padding. */
 function headerHeight(font: UiFont): number {
-  return 8 + lineStep(font) + font.lineHeight;
+  return lineStep(font) + font.lineHeight;
 }
-const LIST_X = 20;
+/**
+ * The selection box extends this far left and right of the row text. The
+ * boxes start at the window's left padding, so the title, path and hint
+ * line, which line up with the row text, start this far in from it.
+ */
+const LIST_HIGHLIGHT_PAD = 6;
+/** Status messages (connecting, errors, empty) are indented this far from the title, and sit this far under the header. */
+const MESSAGE_INDENT = 4;
+const MESSAGE_GAP = 8;
+/** Clear rows between the list and the hint line under it. */
+const FOOTER_GAP = 7;
+/** Width of the bar Menu.drawScrollbar draws, and the room kept for it right of the rows. */
+const SCROLLBAR_WIDTH = 3;
+const SCROLLBAR_GUTTER = 6;
 
 export type MediaBrowseOptions = {
   app: MediaBrowserApp;
@@ -37,8 +44,8 @@ type BrowseLevel = {
   /** null while the listing is loading. */
   items: MediaBrowseItem[] | null;
   error: string;
-  selectedIndex: number;
-  scrollRow: number;
+  /** Holds the loaded items; keeps this level's selection and scroll while a child level is open. */
+  menu: Menu<MediaBrowseItem>;
 };
 
 type BrowsePhase = "idle" | "connecting" | "ready" | "failed";
@@ -63,89 +70,68 @@ export class MediaBrowseLayer implements Layer {
       this.startConnect(ctx);
     }
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const { width, height, padding } = ctx.stack.getBaseSize();
     const image = new GrayImage(width, height, 0);
+    // The list's selection boxes span the window's side padding, less the
+    // scrollbar's gutter. The header and the hint line are fixed, inside the
+    // top and bottom padding, with the list scrolling between them.
+    const listX = padding.left;
+    const textX = listX + LIST_HIGHLIGHT_PAD;
+    const textWidth = width - padding.left - padding.right - 2 * LIST_HIGHLIGHT_PAD;
+    const headerBottom = padding.top + headerHeight(font);
+    const messageX = textX + MESSAGE_INDENT;
+    const messageY = headerBottom + MESSAGE_GAP;
+    const footerY = height - padding.bottom - font.lineHeight;
 
-    image.drawText(font, 20, 8, `Library: ${this.options.app.appName}`, 220);
+    image.drawText(font, textX, padding.top, `Library: ${this.options.app.appName}`, 220);
 
     if (this.phase === "connecting" || this.phase === "idle") {
-      image.drawText(font, 24, headerHeight(font) + 8, `Starting ${this.options.app.appName}...`, 150);
-      image.drawText(font, 20, height - font.lineHeight - 4, `${GESTURE_DOUBLE_CLICK} back`, 110);
+      image.drawText(font, messageX, messageY, `Starting ${this.options.app.appName}...`, 150);
+      image.drawText(font, textX, footerY, `${GESTURE_DOUBLE_CLICK} back`, 110);
       return image;
     }
     if (this.phase === "failed") {
-      image.drawText(font, 24, headerHeight(font) + 8, "Could not connect:", 180);
-      image.drawText(font, 24, headerHeight(font) + 8 + lineStep(font), truncateRight(font, this.connectError, width - 48), 140);
-      image.drawText(font, 20, height - font.lineHeight - 4, `${GESTURE_CLICK} retry   ${GESTURE_DOUBLE_CLICK} back`, 110);
+      image.drawText(font, messageX, messageY, "Could not connect:", 180);
+      image.drawText(font, messageX, messageY + lineStep(font), truncateRight(font, this.connectError, textWidth - 2 * MESSAGE_INDENT), 140);
+      image.drawText(font, textX, footerY, `${GESTURE_CLICK} retry   ${GESTURE_DOUBLE_CLICK} back`, 110);
       return image;
     }
 
     const level = this.currentLevel();
     const path = this.levels.map((entry) => entry.title).join(" / ");
-    image.drawText(font, 20, 8 + lineStep(font), truncateLeft(font, path, width - 40), 130);
+    image.drawText(font, textX, padding.top + lineStep(font), truncateLeft(font, path, textWidth), 130);
 
     if (!level || level.items === null) {
-      image.drawText(font, 24, headerHeight(font) + 8, level?.error ? level.error : "Loading...", level?.error ? 140 : 150);
-      image.drawText(font, 20, height - font.lineHeight - 4, `${GESTURE_DOUBLE_CLICK} up / back`, 110);
+      image.drawText(font, messageX, messageY, level?.error ? level.error : "Loading...", level?.error ? 140 : 150);
+      image.drawText(font, textX, footerY, `${GESTURE_DOUBLE_CLICK} up / back`, 110);
       return image;
     }
 
     const items = level.items;
     if (!items.length) {
-      image.drawText(font, 24, headerHeight(font) + 8, "(empty)", 120);
-      image.drawText(font, 20, height - font.lineHeight - 4, `${GESTURE_DOUBLE_CLICK} up / back`, 110);
+      image.drawText(font, messageX, messageY, "(empty)", 120);
+      image.drawText(font, textX, footerY, `${GESTURE_DOUBLE_CLICK} up / back`, 110);
       return image;
     }
 
-    level.selectedIndex = clamp(level.selectedIndex, 0, items.length - 1);
-    const listHeight = height - headerHeight(font) - font.lineHeight - 10;
-    const rowH = tightRowHeight(font);
-    const visibleRows = Math.max(1, (listHeight / rowH) | 0);
-    level.scrollRow = scrollToKeepSelectionVisible(level.scrollRow, level.selectedIndex, visibleRows, items.length);
-
-    const rowWidth = width - 2 * LIST_X;
-    const lastVisible = Math.min(items.length, level.scrollRow + visibleRows);
-    for (let index = level.scrollRow; index < lastVisible; index++) {
-      const item = items[index]!;
-      const y = headerHeight(font) + (index - level.scrollRow) * rowH;
-      const selected = index === level.selectedIndex;
-      const highlightX = LIST_X - 6;
-      const highlightY = y - 1;
-      const highlightWidth = rowWidth + 12;
-      const highlightHeight = rowH - 1;
-      if (selected) {
-        drawSelectionHighlight(image, highlightX, highlightY, highlightWidth, highlightHeight, ctx.stack.isFocused(), 4);
-      }
-      const value = selected ? 255 : 200;
-      const title = truncateRight(font, item.title || "(untitled)", rowWidth - 16);
-      image.drawText(font, LIST_X, y + 1, title, value);
-      if (item.subtitle) {
-        const titleWidth = font.measureText(title);
-        const subtitleWidth = font.measureText(item.subtitle);
-        if (titleWidth + subtitleWidth + 24 <= rowWidth - 16) {
-          image.drawText(font, LIST_X + rowWidth - 16 - subtitleWidth, y + 1, item.subtitle, 110);
-        }
-      }
-      if (item.browsable) {
-        drawSubmenuIndicator(image, font, highlightX, highlightY, highlightWidth, highlightHeight, selected ? value : 110);
-      }
-    }
-    if (items.length > visibleRows) {
-      drawListScrollbar(
+    // Row boxes start one pixel above the header's bottom edge.
+    const listTop = headerBottom - 1;
+    const listBottom = footerY - FOOTER_GAP;
+    if (listBottom > listTop) {
+      level.menu.paint(
         image,
-        width - 12,
-        headerHeight(font),
-        visibleRows * rowH - 4,
-        level.scrollRow,
-        visibleRows,
-        items.length,
+        { x: listX, y: listTop, width: width - padding.left - padding.right - SCROLLBAR_GUTTER, height: listBottom - listTop },
+        ctx.stack.isFocused(),
       );
+      // The bar hugs the window's right padding, a little short of the list's ends.
+      const trackHeight = listBottom - listTop - 4;
+      if (trackHeight > 0) level.menu.drawScrollbar(image, width - padding.right - SCROLLBAR_WIDTH, headerBottom, trackHeight);
     }
 
     image.drawText(
       font,
-      20,
-      height - 16,
+      textX,
+      footerY,
       `${GESTURE_SCROLL} select   ${GESTURE_CLICK} open/play   ${GESTURE_DOUBLE_CLICK} up / back`,
       110,
     );
@@ -175,13 +161,11 @@ export class MediaBrowseLayer implements Layer {
     if (!level || !items || !items.length) return;
     switch (event.type) {
       case "scroll-up":
-        level.selectedIndex = Math.max(0, level.selectedIndex - 1);
-        return;
       case "scroll-down":
-        level.selectedIndex = Math.min(items.length - 1, level.selectedIndex + 1);
+        await level.menu.handleInput(event);
         return;
       case "click": {
-        const item = items[clamp(level.selectedIndex, 0, items.length - 1)];
+        const item = level.menu.selectedItem;
         if (!item) return;
         if (item.browsable && item.playable) {
           ctx.stack.push(
@@ -233,16 +217,44 @@ export class MediaBrowseLayer implements Layer {
   }
 
   private descendInto(ctx: LayerContext, item: MediaBrowseItem): void {
-    const level: BrowseLevel = {
-      parentId: item.mediaId,
-      title: item.title || "(untitled)",
-      items: null,
-      error: "",
-      selectedIndex: 0,
-      scrollRow: 0,
-    };
+    const level = this.createLevel(item.mediaId, item.title || "(untitled)");
     this.levels.push(level);
     this.loadLevel(ctx, level);
+  }
+
+  private createLevel(parentId: string, title: string): BrowseLevel {
+    return {
+      parentId,
+      title,
+      items: null,
+      error: "",
+      menu: new Menu<MediaBrowseItem>({
+        wrap: false,
+        rowGap: 1,
+        highlight: { radius: 4 },
+        getHeight: () => tightRowHeight(getDefaultSmallFont()),
+        draw: (args) => this.drawItem(args),
+      }),
+    };
+  }
+
+  private drawItem({ image, item, x, y, width, height, selected }: MenuDrawArgs<MediaBrowseItem>): void {
+    const font = getDefaultSmallFont();
+    const value = selected ? 255 : 200;
+    const textWidth = width - 2 * LIST_HIGHLIGHT_PAD - 16;
+    const textY = centeredTextY(font, y, height);
+    const title = truncateRight(font, item.title || "(untitled)", textWidth);
+    image.drawText(font, x + LIST_HIGHLIGHT_PAD, textY, title, value);
+    if (item.subtitle) {
+      const titleWidth = font.measureText(title);
+      const subtitleWidth = font.measureText(item.subtitle);
+      if (titleWidth + subtitleWidth + 24 <= textWidth) {
+        image.drawText(font, x + LIST_HIGHLIGHT_PAD + textWidth - subtitleWidth, textY, item.subtitle, 110);
+      }
+    }
+    if (item.browsable) {
+      drawSubmenuIndicator(image, font, x, y, width, height, selected ? value : 110);
+    }
   }
 
   private startConnect(ctx: LayerContext): void {
@@ -252,14 +264,7 @@ export class MediaBrowseLayer implements Layer {
       .then((rootId) => {
         if (this.removed) return;
         this.phase = "ready";
-        const root: BrowseLevel = {
-          parentId: rootId,
-          title: "Library",
-          items: null,
-          error: "",
-          selectedIndex: 0,
-          scrollRow: 0,
-        };
+        const root = this.createLevel(rootId, "Library");
         this.levels = [root];
         this.loadLevel(ctx, root);
         ctx.actions.requestRender();
@@ -278,6 +283,7 @@ export class MediaBrowseLayer implements Layer {
       .then((items) => {
         if (this.removed) return;
         level.items = items;
+        level.menu.setItems(items, 0);
         ctx.actions.requestRender();
       })
       .catch((error) => {

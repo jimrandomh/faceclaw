@@ -36,7 +36,6 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -143,16 +142,18 @@ fun RemoteScreen(
 
     fun glassesScreenIsOff(): Boolean = currentState?.connected == true && currentState?.screenOn == false
 
-    // A dark display still takes a double-click (wake), and a tap or a hold
-    // (the phone's Glanceboard: a tap shows it for a few seconds, a hold
-    // until released). Scrolls, swipes and the menu gesture mean nothing
-    // there, so they are dropped here without a buzz.
+    // A dark display still takes a tap (the phone's Glanceboard, for a few
+    // seconds) and the wake gestures: a double-click, a hold (with its
+    // release) and a short-then-long press each do what the phone's Settings >
+    // Gestures gives them. Scrolls and swipes mean nothing there, so they are
+    // dropped here without a buzz.
     fun gestureAllowed(gesture: Gesture): Boolean =
         !glassesScreenIsOff() ||
             gesture == Gesture.DOUBLE_CLICK ||
             gesture == Gesture.CLICK ||
             gesture == Gesture.LONG_PRESS_START ||
-            gesture == Gesture.LONG_PRESS_RELEASE
+            gesture == Gesture.LONG_PRESS_RELEASE ||
+            gesture == Gesture.SHORT_THEN_LONG_PRESS
 
     fun scroll(gesture: Gesture, steps: Int) {
         if (!gestureAllowed(gesture)) return
@@ -179,10 +180,14 @@ fun RemoteScreen(
 
     val callbacks = remember(link, haptics) {
         TouchpadCallbacks(
+            onPress = { link.sendPress() },
             onTap = { _ -> click() },
             onDoubleTap = { _ -> doubleClick() },
+            // Its release is sent as a hold's is (onLongPressEnd below).
             onShortThenLongPress = {
-                if (!glassesScreenIsOff()) { haptics.heavy(); link.sendGesture(Gesture.SHORT_THEN_LONG_PRESS) }
+                longPressSent = true
+                haptics.heavy()
+                link.sendGesture(Gesture.SHORT_THEN_LONG_PRESS)
             },
             // Two fingers = back as well: easier than timing a double-tap.
             onTwoFingerTap = { doubleClick() },
@@ -306,13 +311,10 @@ fun RemoteScreen(
             modifier = Modifier.align(Alignment.Center).offset(y = 46.dp),
         ) {
             val pad = padLine(state, linkStatus)
-            Text(
-                text = pad.text,
-                style = MaterialTheme.typography.title3,
+            PadStatusText(
+                pad = pad,
                 color = if (pad.tone == StatusTone.GOOD) MaterialTheme.colors.onSurface else pad.tone.color(),
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                detailColor = MaterialTheme.colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 42.dp),
             )
         }

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { bordered, unbordered } = require('./helpers/viewport.cjs');
 
 function load(file, modules = {}, extra = '', globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8') + extra;
@@ -19,17 +20,18 @@ function load(file, modules = {}, extra = '', globals = {}) {
 
 const textwrap = load('app/graphics/textwrap.ts');
 const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} });
-const graphics = load('app/graphics/image.ts', { './textwrap': textwrap });
+const graphics = require('../.test-build/app/graphics/image.js');
 const { GrayImage } = graphics;
 const font = (size) => BdfFont.parse(fs.readFileSync(
   path.join(__dirname, `../app/fonts/terminus/ter-u${size}n.bdf`), 'utf8'));
 const small = font(12);
 const large = font(24);
 let viewportWidth = 576;
-const calibration = { isCompassCalibrated: () => true, normalizeHeading: (n) => ((n % 360) + 360) % 360 };
+const calibration = { isCompassCalibrated: () => true, needsCalibrationTurn: () => false, sensorCalibratesByTurning: () => false, normalizeHeading: (n) => ((n % 360) + 360) % 360 };
 // The rose renderer's private helpers are re-exported for referenceFrame.
 const rose = load('app/apps/compass/compass-rose.ts', {
   '../../graphics/image': graphics,
+  '../../native/compass-types': load('app/native/compass-types.ts'),
   './calibration': calibration,
 }, `
 export { rotatingRoseBounds, drawPlaneGrid, drawDiscWall, drawTiltedRing, drawHeadingTick };
@@ -43,11 +45,11 @@ const compass = load('app/apps/compass/compass-app.ts', {
   '../../ui/shell/geometry': { screenCenterInViewportX: () => viewportWidth - 320 },
   '../../ui/shell/in-process-window': {},
   '../../ui/shell/shell': {},
-  '../../g2/android-permissions': {},
+  '../../native/location-permissions': {},
+  '../../ui/dashboard-settings': { glassesHaveCompass: () => true },
   './calibration': calibration,
   './calibration-layer': {},
   './compass-rose': rose,
-  './debug': { compassDebugLines: () => [], isCompassDebugEnabled: () => false, setCompassDebugEnabled: () => {} },
   './declination': {},
   './heading': { getNorthReference: () => 'magnetic', resolveHeading: (n) => ({ displayDegrees: n }) },
 }, `
@@ -124,7 +126,8 @@ test('heading updates reuse the texture; brightness, layout and clipping changes
   const layer = new compass.CompassLayer(() => {});
   layer.enabled = true;
   let height = 260;
-  const ctx = { stack: { getBaseSize: () => ({ width: viewportWidth, height }) } };
+  let viewport = bordered;
+  const ctx = { stack: { getBaseSize: () => viewport(viewportWidth, height) } };
   const texture = () => layer.paint(ctx).draws.find((draw) => draw.kind === 'image').source;
   const waiting = texture();
   layer.rawHeading = 0;
@@ -143,19 +146,24 @@ test('heading updates reuse the texture; brightness, layout and clipping changes
   const wide = texture();
   assert.notEqual(wide, tall);
   layer.firmwareStatus = 'Calibration status '.repeat(12);
-  assert.notEqual(texture(), wide);
+  const wrapped = texture();
+  assert.notEqual(wrapped, wide);
+  // Losing the borders moves the rose toward the edges, at the same size.
+  viewport = unbordered;
+  assert.notEqual(texture(), wrapped);
   viewportWidth = 576;
 });
 
 test('the background registers once and uses a nine-byte image reference on later frames', () => {
   const registered = [];
-  const { prepareFrameDraws } = load('app/graphics/glyph-wire.ts', {}, '', {
+  const atlas = load('app/native/texture-atlas.ts', { './java-direct-buffer': { copyToJavaByteBuffer: (bytes) => bytes } }, '', {
     global: { isAndroid: true },
-    com: { faceclaw: { app: { ImageAtlas: { ensure: (...args) => {
+    com: { faceclaw: { app: { AndroidByteReader: class { constructor(buffer) { this.buffer = buffer; } }, ImageAtlas: { ensure: (...args) => {
       registered.push(args);
       return 1;
     } } } } },
   });
+  const { prepareFrameDraws } = load('app/graphics/glyph-wire.ts', { '../native/texture-atlas': atlas, './presentation-wire': require('../.test-build/app/graphics/presentation-wire.js') });
   const background = compass.createCompassBackground(576, 260, 256, 193.25, 98, 140, 1);
   for (const heading of [0, 1, 2, 45, 90]) {
     const image = background.clone();

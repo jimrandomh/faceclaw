@@ -1,7 +1,8 @@
-import { GrayImage } from "../../graphics/image";
+import { GrayImage, grayToNibble } from "../../graphics/image";
 import { onAnySettingChanged } from "../../ui/dashboard-settings";
-import { glanceShowLinesSetting, glanceSlotSettings } from "./glanceboard-settings";
-import { QUADRANT_LAYOUT, resolveGlanceRegions, slotDividers, type GlanceLayout, type GlanceRegion } from "./layout";
+import { glanceLayout, glanceShowLinesSetting, glanceSlotSettings } from "./glanceboard-settings";
+import { dividerFadeList } from "./divider-list";
+import { dividerLines, resolveGlanceRegions, type GlanceLayout, type GlanceRegion } from "./layout";
 import { type GlanceWidget } from "./widget";
 import { findGlanceWidget, glanceWidgetSpans } from "./widgets";
 
@@ -27,11 +28,18 @@ export class GlanceBoard {
   private regions: LiveRegion[] = [];
   private started = false;
   private unsubscribeSettings: (() => void) | null = null;
+  private currentLayout: GlanceLayout;
 
   constructor(
     private readonly requestRender: () => void,
-    readonly layout: GlanceLayout = QUADRANT_LAYOUT,
-  ) {}
+    private readonly fixedLayout?: GlanceLayout,
+  ) {
+    this.currentLayout = fixedLayout ?? glanceLayout();
+  }
+
+  get layout(): GlanceLayout {
+    return this.currentLayout;
+  }
 
   get width(): number {
     return this.layout.width;
@@ -65,14 +73,19 @@ export class GlanceBoard {
   /** Rebuild the live regions from the settings, keeping widgets whose region is unchanged. */
   private applySlotSettings(): void {
     if (!this.started) return;
+    const layout = this.fixedLayout ?? glanceLayout();
+    const layoutChanged = layout !== this.currentLayout;
+    this.currentLayout = layout;
     const previous = new Map(this.regions.map((live) => [live.key, live]));
     const next: LiveRegion[] = [];
-    let changed = false;
+    let changed = layoutChanged;
     for (const region of this.currentRegions()) {
       const key = regionKey(region);
       const kept = previous.get(key);
       if (kept) {
         previous.delete(key);
+        // Its slots may be elsewhere, or another size, in a new layout.
+        kept.region = region;
         next.push(kept);
         continue;
       }
@@ -97,7 +110,7 @@ export class GlanceBoard {
       const { rect } = live.region;
       const canvas = new GrayImage(rect.width, rect.height, 0);
       try {
-        live.widget.paint(canvas);
+        live.widget.paint(canvas, { padding: this.layout.padding });
       } catch (error) {
         console.warn(`glanceboard widget ${live.region.choice} paint failed`, error);
       }
@@ -110,8 +123,18 @@ export class GlanceBoard {
   }
 }
 
+/**
+ * The hairlines between regions. They are drawn into the board's pixels, and
+ * again by a display list that follows the screen's fade: as the board fades
+ * in, each line grows out from the middle of the board to its full length,
+ * and as it fades out they shrink back. The phone's mirror, which doesn't
+ * fade, shows the lines whole.
+ */
 function drawDividers(image: GrayImage, layout: GlanceLayout, regions: readonly GlanceRegion[]): void {
-  for (const line of slotDividers(layout, regions)) {
+  const lines = dividerLines(layout, regions);
+  if (!lines.length) return;
+  for (const line of lines) {
     image.drawLine(line.x0, line.y0, line.x1, line.y1, DIVIDER_VALUE);
   }
+  image.drawDisplayList(dividerFadeList(lines, grayToNibble(DIVIDER_VALUE)), 0, 0, layout.width, layout.height);
 }

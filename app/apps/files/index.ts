@@ -13,6 +13,8 @@ import {
   FILES_SURFACE_ID,
   FILES_WINDOW_ID,
 } from "./files-app";
+import { createVideoPlayerWindow } from "./video-window";
+import { openRecordingInTranscribe } from "../transcribe";
 
 // Document windows are closeable and non-singleton; the serial keeps their
 // windowIds unique.
@@ -51,6 +53,17 @@ function openFontDocumentWindow(ctx: AppContext, title: string, path: string): v
     });
 }
 
+function openVideoWindow(ctx: AppContext, title: string, path: string): void {
+  const windowId = `files:doc:${nextDocumentSerial++}`;
+  void ctx
+    .launchInProcessApp(windowId, `window:${windowId}`, (options) =>
+      createVideoPlayerWindow(windowId, title, path, options),
+    )
+    .catch((error) => {
+      ctx.appendLog(`video window failed: ${error}`);
+    });
+}
+
 const filesApp: AppDefinition = {
   appId: "files",
   title: "Files",
@@ -64,6 +77,7 @@ const filesApp: AppDefinition = {
         openEhpkApp: (path) => {
           void openEvenHubPackage(ctx, path).catch((error) => {
             ctx.appendLog(`evenhub launch failed: ${error}`);
+            openTextDocumentWindow(ctx, 'Could not run app', String(error));
           });
         },
         installEhpkApp: async (path) => {
@@ -77,6 +91,10 @@ const filesApp: AppDefinition = {
           }
         },
         openFontWindow: (title, path) => openFontDocumentWindow(ctx, title, path),
+        openVideoWindow: (title, path) => openVideoWindow(ctx, title, path),
+        openRecordingInTranscribe: (title, path) => {
+          openRecordingInTranscribe(ctx, path, title);
+        },
       }),
     ),
   // A document arriving via Android's Share intent opens as its own window.

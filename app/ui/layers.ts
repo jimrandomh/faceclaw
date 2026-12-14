@@ -1,13 +1,42 @@
-import { G2_LENS_HEIGHT, G2_LENS_WIDTH, GrayImage } from "../graphics/image";
+import { GrayImage } from "../graphics/image";
+import { screenHeight, screenWidth } from "../graphics/screen-size";
 import { dimPlanes, type Plane } from "../graphics/plane";
 import { spanCurrent } from "../native/frame-timings";
-import { type ConfigSettingBoolean, type ConfigSettingString } from "./dashboard-settings";
+import { type ConfigSettingBoolean, type ConfigSettingString, type VoiceProvider } from "./dashboard-settings";
+import { type VoiceReplay } from "../native/voice-control";
 import { directionalFallback, isDirectionalInput, type InputEvent } from "./gestures";
+import { toViewport, type Viewport, type ViewportSize } from "./viewport";
 
 export type TextSettingsEditToggle = {
   setting: ConfigSettingBoolean;
   label: string;
 };
+
+/** A continuous-capture client's needs (see LayerActions.startContinuousVoiceCapture). */
+export type ContinuousCaptureOptions = {
+  /** Names a recording (.mka) of the captured audio in Downloads, written while Save Recording is on. */
+  recordAs?: string;
+  /**
+   * How many of the glasses' microphones to capture: 1 is their own mixed
+   * stream; 2 (one per temple) and 4 (both of each temple) stream the
+   * microphones separately through the custom firmware, for recording and
+   * array processing. While any client asks for more than one, every capture
+   * uses the most asked for. Glasses without the microphone channel, and the
+   * phone's microphone, give 1 whatever is asked.
+   */
+  mics?: MicCount;
+  /**
+   * Transcribe with this provider, expecting this spoken language (ISO 639-1,
+   * or "" for the provider to detect it), instead of the Transcription
+   * Provider setting (Translate). While any client asks for one, every
+   * capture uses it, and a shared capture running another restarts on it.
+   */
+  transcription?: TranscriptionChoice;
+};
+
+export type TranscriptionChoice = { provider: VoiceProvider; language: string };
+
+export type MicCount = 1 | 2 | 4;
 
 export type LayerActions = {
   /** Ask for a dashboard repaint+transmit, e.g. when async data arrives. */
@@ -20,6 +49,7 @@ export type LayerActions = {
     title: string,
     onFinish?: () => void,
     toggle?: TextSettingsEditToggle,
+    onCancel?: () => void,
   ) => Promise<void> | void;
   endTextSettingEdit: () => Promise<void> | void;
   /**
@@ -28,11 +58,21 @@ export type LayerActions = {
    * (hands-free); otherwise it runs until stopVoiceCapture.
    */
   startVoiceCapture: (endpointing?: boolean) => Promise<void> | void;
-  /** Stop push-to-talk; for a cloud provider this also commits for a final result. */
+  /** Stop push-to-talk; awaits native recognition, or commits a cloud provider for a final result. */
   stopVoiceCapture: () => Promise<void> | void;
-  /** Start continuous capture (Transcribe); shares the mic with push-to-talk. */
-  startContinuousVoiceCapture: () => Promise<void> | void;
-  stopContinuousVoiceCapture: () => Promise<void> | void;
+  /**
+   * Start continuous capture on behalf of `client` (one id per window); shares
+   * the mic with push-to-talk, and runs while any client wants it. Calling it
+   * again for the same client replaces its options.
+   */
+  startContinuousVoiceCapture: (client: string, options?: ContinuousCaptureOptions) => Promise<void> | void;
+  stopContinuousVoiceCapture: (client: string) => Promise<void> | void;
+  /**
+   * Open a recording (.mka) for playing back through transcription in place
+   * of the microphone; the caller starts and closes it. Absent, or null,
+   * where recordings can't be replayed.
+   */
+  openVoiceReplay?: (path: string) => VoiceReplay | null;
   /** Play a CFW tone-sequencer payload (see sound-effects.ts). */
   playBuzzerSequence: (payload: Uint8Array) => Promise<void> | void;
 };
@@ -79,14 +119,28 @@ export interface LayerContext {
 }
 
 export interface Layer {
+  readonly depth?: number;
+  paintParts?(): Plane[];
   readonly paintOverBase?: boolean;
+  /**
+   * True when this layer stands in for `below`, a stacked layer directly
+   * beneath it (or beneath another layer it stands in for): when this layer
+   * calls paintBelow, the stack skips `below` and paints what is under it
+   * instead. A submenu replacing the menu it opened from uses this, so the
+   * hidden menu costs no plane and its dimUnderneath doesn't dim the content
+   * a second time; popping the submenu still returns to it.
+   */
+  replacesLayerBelow?(below: Layer): boolean;
   /**
    * Dim everything painted beneath this layer: a 0..1 brightness factor
    * applied to the pixels and glyphs of every plane below it in the stack
    * (only meaningful for layers that call paintBelow). false, the default,
    * leaves the planes below as painted. For the shell's stack the factor also
    * reaches the window surfaces beneath the shell surface (see
-   * LayerStack.baseDim).
+   * LayerStack.baseDim). Under a layer with stereo depth the planes below
+   * are left as painted and the layer's own plane carries the factor
+   * (Plane.dimUnderneath): the glasses dim what is under it as they draw,
+   * so the content beneath is not sent again dimmed.
    */
   readonly dimUnderneath?: false | number;
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage;
@@ -115,16 +169,27 @@ export interface Layer {
 
 export class LayerStack {
   private readonly layers: Layer[];
+  private static nextShellKey = 3;
+  static allocateShellKey(): number {
+    if (this.nextShellKey > 65535) this.nextShellKey = 3;
+    return this.nextShellKey++;
+  }
+  private readonly shellKeys = new WeakMap<Layer, number>();
   private readonly ctx: LayerContext;
-  private baseWidth: number;
-  private baseHeight: number;
+  /**
+   * The base viewport, or null to follow the paired glasses' screen as it
+   * is now: the shell's own stack lives for the whole process, and
+   * re-pairing with the other glasses type changes the screen under it.
+   */
+  private baseSize: Viewport | null;
   private readonly focusedFn: () => boolean;
   private lastBaseDim: number | false = 1;
 
   constructor(
     baseLayer: Layer,
     actions: LayerActions,
-    baseSize?: { width: number; height: number },
+    // A bare size is a viewport nothing borders (see toViewport).
+    baseSize?: ViewportSize | Viewport,
     // Whether this stack is the current input target; drives the strength of
     // selection highlights (a visible-but-unfocused window dims its selection).
     // Defaults to always-focused for shell overlays and standalone stacks.
@@ -135,8 +200,7 @@ export class LayerStack {
       stack: this,
       actions,
     };
-    this.baseWidth = baseSize?.width ?? G2_LENS_WIDTH;
-    this.baseHeight = baseSize?.height ?? G2_LENS_HEIGHT;
+    this.baseSize = baseSize ? toViewport(baseSize) : null;
     this.focusedFn = isFocused;
   }
 
@@ -189,18 +253,39 @@ export class LayerStack {
     return true;
   }
 
+  /**
+   * Remove one stacked layer wherever it sits, leaving the layers above it in
+   * place (e.g. a notification modal that closes under a menu opened over it).
+   * Returns false if the layer isn't stacked (the base layer can never be removed).
+   */
+  remove(layer: Layer): boolean {
+    const index = this.layers.indexOf(layer);
+    if (index <= 0) return false;
+    this.layers.splice(index, 1);
+    notifyRemoved(layer);
+    return true;
+  }
+
   isAtBase(): boolean {
     return this.layers.length === 1;
   }
 
-  getBaseSize(): { width: number; height: number } {
-    return { width: this.baseWidth, height: this.baseHeight };
+  /**
+   * The viewport layers lay out in: its size, what each of its edges
+   * touches, and the padding suggested for them (see viewport.ts). A host
+   * that gave only a size, and the shell's own screen-sized stack, have
+   * edges nothing borders and no padding.
+   */
+  getBaseSize(): Viewport {
+    return toViewport(this.baseSize ?? { width: screenWidth(), height: screenHeight() });
   }
 
-  /** Resize the base viewport (e.g. an EvenHub window switching to the tall canvas). */
-  setBaseSize(size: { width: number; height: number }): void {
-    this.baseWidth = size.width;
-    this.baseHeight = size.height;
+  /**
+   * Resize the base viewport (e.g. an EvenHub window switching to the tall
+   * canvas), or change what its edges touch.
+   */
+  setBaseSize(size: ViewportSize | Viewport): void {
+    this.baseSize = toViewport(size);
   }
 
   setActions(actions: Partial<LayerActions>): void {
@@ -224,6 +309,8 @@ export class LayerStack {
    * A stack whose base is transparent over something else (the shell chrome
    * over the window surfaces) forwards this to what lies beneath.
    */
+  paintUndimmed(): Plane[] { return this.paintLayer(this.layers.length - 1, 1, true); }
+
   baseDim(): number | false {
     return this.lastBaseDim;
   }
@@ -235,17 +322,15 @@ export class LayerStack {
   }
 
   /**
-   * Pass a mirror touch to the base layer when nothing is stacked on it.
-   * With a layer stacked (a menu, a dialog) the touch is consumed without
-   * acting: positions mean nothing to the overlay, and falling back to a
-   * blind synthetic click would activate whatever happens to be highlighted
-   * rather than what was tapped.
+   * Pass a mirror touch to the top layer. A stacked layer that takes no
+   * touches (a menu, a dialog) consumes it without acting: positions mean
+   * nothing to it, and falling back to a blind synthetic click would
+   * activate whatever happens to be highlighted rather than what was tapped.
    */
   async hitTest(x: number, y: number): Promise<boolean> {
-    if (this.layers.length !== 1) return true;
-    const base = this.layers[0]!;
-    if (!base.hitTest) return false;
-    return await base.hitTest(x, y, this.ctx);
+    const top = this.layers[this.layers.length - 1]!;
+    if (!top.hitTest) return this.layers.length !== 1;
+    return await top.hitTest(x, y, this.ctx);
   }
 
   /** Hand text to the top layer; false if it doesn't take text input. */
@@ -258,20 +343,30 @@ export class LayerStack {
 
 
   /** Paint layer `index`; `dimSoFar` is the factor the layers above apply to it. */
-  private paintLayer(index: number, dimSoFar: number): Plane[] {
+  private paintLayer(index: number, dimSoFar: number, raw = false): Plane[] {
     const layer = this.layers[index]!;
+    if (raw && index === 0 && layer.paintParts) return layer.paintParts();
+    let key = this.shellKeys.get(layer);
+    if (key === undefined) { key = LayerStack.allocateShellKey(); this.shellKeys.set(layer, key); }
     let canvas: GrayImage | null = null;
     let belowRequested = false;
     const image = spanCurrent(`paint[${index}]:${layer.constructor.name}`, () =>
       layer.paint(this.ctx, () => {
         belowRequested = true;
         if (!canvas) {
-          canvas = new GrayImage(this.baseWidth, this.baseHeight, 0);
+          const { width, height } = this.getBaseSize();
+          canvas = new GrayImage(width, height, 0);
         }
         return canvas;
       }),
     );
-    const ownPlane: Plane = { image, x: 0, y: 0 };
+    const dim = layer.dimUnderneath || 1;
+    // Whoever composites the planes dims under this one: always for the
+    // shell's scene (raw), and for a plane with stereo depth, which the
+    // glasses draw over the screen rather than into it. Otherwise the planes
+    // below are dimmed here, and this plane asks for no more.
+    const dimsAtComposite = raw || !!layer.depth;
+    const ownPlane: Plane = { image, x: 0, y: 0, shellKey: key, depth: layer.depth, dimUnderneath: dimsAtComposite ? dim : 1 };
     if (index <= 0) {
       this.lastBaseDim = dimSoFar;
       return [ownPlane];
@@ -279,8 +374,9 @@ export class LayerStack {
     if (!belowRequested) {
       return [ownPlane];
     }
-    const dim = layer.dimUnderneath || 1;
-    const below = this.paintLayer(layer.paintOverBase ? 0 : index - 1, dimSoFar * dim);
-    return [...(dim < 1 ? dimPlanes(below, dim) : below), ownPlane];
+    let belowIndex = layer.paintOverBase ? 0 : index - 1;
+    while (belowIndex > 0 && layer.replacesLayerBelow?.(this.layers[belowIndex]!)) belowIndex--;
+    const below = this.paintLayer(belowIndex, dimSoFar * dim, raw);
+    return [...(!dimsAtComposite && dim < 1 ? dimPlanes(below, dim) : below), ownPlane];
   }
 }

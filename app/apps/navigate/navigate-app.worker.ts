@@ -7,6 +7,7 @@
  * guidance text (right pane) updates per GPS fix and ships as small deltas.
  */
 import "@nativescript/core/globals";
+import { finishWorkerShutdown } from "../../ui/shell/worker-lifecycle";
 import { GrayImage } from "../../graphics/image";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../../graphics/plane";
 import { prepareFrameDraws } from "../../graphics/glyph-wire";
@@ -15,27 +16,29 @@ import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import * as frameTimings from "../../native/frame-timings";
 import { getActiveDisplay } from "../../native/active-display";
 import {
-  drawListScrollbar,
   drawRightValueMenuItem,
-  drawSelectionHighlight,
   drawSubmenuIndicator,
   drawToggleMenuItem,
-  scrollToKeepSelectionVisible,
+  submenuItem,
   type MenuItem,
 } from "../../ui/menu";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import { WindowMenu, WindowMenuLayer } from "../../ui/window-menu";
 import type { LayerContext } from "../../ui/layers";
 import { truncateText, wrapText } from "../../graphics/textwrap";
 import { onSettingsStoreChanged } from "../../native/settings-store";
+import { formatClockTime } from "../../ui/clock-format";
 import { openUrlOnPhone } from "../../native/open-url";
 import {
   navigateDestinationAddressDraftSetting,
   navigateDestinationNameDraftSetting,
   navigateRememberRecentSetting,
-  navigateDisplayModeSetting,
-  navigateVerticalPositionSetting,
+  navigateDisplayLayoutSetting,
   mapboxApiKeySetting,
+  distanceUnitSetting,
+  DISTANCE_UNIT_SETTING_KEY,
+  TIME_FORMAT_SETTING_KEY,
   enumSettingMenuItem,
   type ConfigSettingString,
 } from "../../ui/dashboard-settings";
@@ -56,6 +59,7 @@ import {
   type SavedDestination,
 } from "./destinations";
 import type { WorkerAppMessage, WorkerAppReply } from "../../ui/shell/worker-window";
+import { sameViewport, type Viewport } from "../../ui/viewport";
 import type { ToolSpec, ToolResult } from "../../assistant/tool-registry";
 import {
   GESTURE_CLICK,
@@ -64,7 +68,16 @@ import {
   GESTURE_SHORT_THEN_LONG_PRESS,
   type InputEvent,
 } from "../../ui/gestures";
-import { LocationTracker, type TrackedLocation } from "../../native/location-tracker";
+import {
+  addCompassListener,
+  COMPASS_CHANGED,
+  handleNavigationSensorEvent,
+  LocationTracker,
+  magneticDeclinationDegrees,
+  setCompassEnabled,
+  type CompassEvent,
+  type TrackedLocation,
+} from "./navigation-sensors";
 import {
   fetchRoute,
   fetchStaticMapGray,
@@ -76,17 +89,23 @@ import {
   type RouteProfile,
   type StaticMapCamera,
 } from "../../native/mapbox";
-import { addCompassListener, COMPASS_CHANGED, setCompassEnabled, type CompassEvent } from "../../native/compass";
-import { magneticDeclinationDegrees } from "../../native/geomagnetic";
 import { calibrateHeading, normalizeHeading } from "../compass/calibration";
 import { bearingDegrees, haversineMeters, RouteFollower, type RouteProgress } from "./route-follower";
 import { drawManeuverGlyph } from "./maneuver-icons";
 
 declare const global: any;
-declare const com: any;
 
+/**
+ * Side of the square map pane beside the guidance panel, in a window with
+ * the rows for it; a shorter window (every one on a RayNeo iO) gets a pane
+ * as tall as itself (mapPaneSize).
+ */
 const MAP_SIZE = 260;
-const PANEL_X = MAP_SIZE + 10;
+/** The guidance panel's region, right of the map pane, and how far in its content starts. */
+const PANEL_GAP = 10;
+const PANEL_INSET = 8;
+/** Clear space between the footer hint line and what ends above it (the idle list, the map-mode map). */
+const FOOTER_GAP = 8;
 /** Map refetch policy knobs (design doc: never per-fix, only when stale). */
 const BEARING_BUCKET_DEG = 15;
 const MOVE_REFRESH_FRACTION = 0.15;
@@ -94,7 +113,29 @@ const IDLE_REFRESH_MS = 5_000;
 const IDLE_REFRESH_MIN_MOVE_M = 10;
 const MAP_RETRY_BACKOFF_MS = 5_000;
 const REROUTE_MIN_INTERVAL_MS = 20_000;
-const FIRST_FIX_TIMEOUT_MS = 10_000;
+/**
+ * How long the tracker stays on waiting for a first fix. A GPS receiver
+ * starting cold has to listen without interruption until it has the
+ * satellites' orbits, which takes the better part of a minute under open sky;
+ * giving up sooner and retrying starts that over, and never gets there.
+ */
+const FIRST_FIX_TIMEOUT_MS = 120_000;
+/** Still without a fix after this long, the status line says what the wait is for. */
+const SLOW_FIX_HINT_MS = 10_000;
+/**
+ * How long start_route waits for a first fix before answering that the phone
+ * is still locating. The rest of the tool's timeoutMs is for the geocoding and
+ * routing calls that follow a fix.
+ */
+const TOOL_FIX_WAIT_MS = 10_000;
+/**
+ * Guidance ignores fixes vaguer than this. One made without GPS, from cell
+ * towers, can sit several hundred meters off the road: following it would
+ * call the wearer off-route and reroute from the wrong place.
+ */
+const GUIDANCE_MAX_ACCURACY_M = 100;
+/** What a start rejects with when it was overtaken by another, or by closing. */
+const CANCELLED_MESSAGE = "Navigation cancelled.";
 const LOCATION_INTERVAL_MS = 1_000;
 /**
  * A fix older than this is not where the user is now. The tracker seeds each
@@ -114,7 +155,7 @@ const largeFont = getFont("terminus32");
 const mediumFont = getFont("terminus24");
 const smallFont = getDefaultSmallFont();
 
-type NavPhase = "idle" | "acquiring" | "routing" | "navigating" | "arrived";
+type NavPhase = "idle" | "acquiring" | "routing" | "navigating" | "map" | "arrived";
 type MapMode = "follow" | "overview";
 
 type NavWindow = {
@@ -123,6 +164,13 @@ type NavWindow = {
   title: string;
   viewportWidth: number;
   viewportHeight: number;
+  /**
+   * The viewport as the shell last sent it: besides the size above, what each
+   * edge touches and the padding suggested there. The maps fill their panes
+   * whatever the edges touch; text, the idle list and the footer hints keep
+   * the padding.
+   */
+  viewport: Viewport;
   foreground: boolean;
   focused: boolean;
   menu: WindowMenu | null;
@@ -148,7 +196,7 @@ const NAVIGATE_TOOLS: ToolSpec[] = [
       additionalProperties: false,
     },
     availability: "open",
-    // Under the 15 s host backstop; first GPS fix + two API calls can be slow.
+    // Under the 15 s host backstop; a first fix (TOOL_FIX_WAIT_MS) + two API calls can be slow.
     timeoutMs: 14_000,
   },
   {
@@ -184,6 +232,8 @@ let lastRerouteAtMs = 0;
 let rerouteInFlight = false;
 /** Bumped on every new route/mode so stale map fetches can be discarded. */
 let routeGeneration = 0;
+/** Invalidates GPS/geocoding/routing work when the route is replaced or closed. */
+let navigationGeneration = 0;
 
 /**
  * Where to go: free text to geocode (optionally shown under a saved
@@ -194,17 +244,16 @@ type NavTarget =
   | { kind: "place"; name: string; place: string; longitude: number; latitude: number };
 
 /**
- * An entry on the idle page's list: a destination, or (while no Mapbox
- * token is set) one of the setup actions offered in its place.
+ * An entry on the idle page's list: the map, a destination, or (while no
+ * Mapbox token is set) one of the setup actions offered in its place.
  */
 type IdleEntry =
   | { kind: "saved"; destination: SavedDestination }
   | { kind: "recent"; destination: RecentDestination }
   | { kind: "action"; label: string; detail: string; run: () => void };
 
-/** Idle-page list selection (index into idleEntries()). */
-let idleSelection = 0;
-let idleScrollRow = 0;
+/** The idle page's list; created on first use (idleList) so module load stays free of paint dependencies. */
+let idleMenu: Menu<IdleEntry> | null = null;
 
 /**
  * In-progress destination edit: the phone text editor is open on `setting`
@@ -239,16 +288,17 @@ let compassActive = false;
 let unsubscribeCompass: (() => void) | null = null;
 /** Wearer's true heading (degrees clockwise from north) as last drawn, or null before compass data arrives. */
 let headHeadingDeg: number | null = null;
-let declinationCache: { latitude: number; longitude: number; degrees: number | null } | null = null;
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
-let firstFixWaiters: Array<(fix: TrackedLocation) => void> = [];
+/** A caller of waitForFix; settling one also clears its timers. */
+type FixWaiter = { resolve: (fix: TrackedLocation) => void; reject: (error: Error) => void };
+let firstFixWaiters: FixWaiter[] = [];
 
 const tracker = new LocationTracker({
   onLocation: (fix) => handleFix(fix),
   onError: (message) => {
     statusMessage = message;
-    if (phase === "acquiring") phase = "idle";
+    if (phase === "acquiring") stopNavigation(message);
     render();
   },
 });
@@ -257,12 +307,19 @@ function post(message: WorkerAppReply): void {
   global.postMessage(message);
 }
 
-// Destinations edited on the phone (the text editor, or the Settings app's
-// Home/Work rows) repaint the idle list / the edit screen live.
+// Destinations edited on the phone (the text editor) repaint the idle list /
+// the edit screen live.
 onSettingsStoreChanged((key) => {
   // The token key repaints too: the phone editor writes it live during
-  // Edit token, and the idle page changes shape once one is set.
-  if (key.startsWith("navigate.") || key === MAPBOX_TOKEN_SETTING_KEY) render();
+  // Edit token, and the idle page changes shape once one is set. So do the
+  // distance unit and time format (Settings > Customization), for the
+  // guidance panel.
+  if (
+    key.startsWith("navigate.") ||
+    key === MAPBOX_TOKEN_SETTING_KEY ||
+    key === DISTANCE_UNIT_SETTING_KEY ||
+    key === TIME_FORMAT_SETTING_KEY
+  ) render();
 });
 
 // The host queues messages until this arrives: posts to a worker whose bundle
@@ -274,6 +331,15 @@ post({ type: "worker-ready" });
 global.onmessage = (event: { data: WorkerAppMessage }) => {
   const message = event.data;
   switch (message.type) {
+    case "check-idle":
+      post({ type: "worker-idle" });
+      break;
+    case "shutdown":
+      finishWorkerShutdown();
+      break;
+    case "navigation-sensors":
+      handleNavigationSensorEvent(message.event);
+      break;
     case "open-window":
       window = {
         windowId: message.windowId,
@@ -281,6 +347,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         title: message.title,
         viewportWidth: message.viewport.width,
         viewportHeight: message.viewport.height,
+        viewport: message.viewport,
         foreground: false,
         focused: false,
         menu: null,
@@ -288,15 +355,27 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       };
       post({ type: "set-tools", windowId: message.windowId, tools: NAVIGATE_TOOLS });
       break;
-    case "resize-window":
+    case "resize-window": {
       if (!window || window.windowId !== message.windowId) break;
-      if (window.viewportWidth === message.viewport.width && window.viewportHeight === message.viewport.height) break;
+      // The layout follows the padding as well as the size, so a change to
+      // what the edges touch alone is laid out and painted again too.
+      if (sameViewport(window.viewport, message.viewport)) break;
+      const mapSize = mapDimensions();
       window.viewportWidth = message.viewport.width;
       window.viewportHeight = message.viewport.height;
+      window.viewport = message.viewport;
       window.menu?.resize(message.viewport);
       window.lastSubmittedFingerprint = "";
+      // The map is fetched at the size it is shown at: only a change to that
+      // needs a new one.
+      const resized = mapDimensions();
+      if (resized.width !== mapSize.width || resized.height !== mapSize.height) {
+        resetMapState();
+        maybeRefreshMap();
+      }
       render();
       break;
+    }
     case "close-window":
       if (editing) {
         // Window closed mid-edit: shut the phone editor down.
@@ -317,6 +396,9 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       // unexplained gap inside the shell's handle-input span.
       frameTimings.logFrame(message.frameId, `input received in ${message.windowId} worker`);
       handleInput(window, message.event as InputEvent, message.frameId);
+      break;
+    case "key":
+      // Only windows opened with acceptsKeys are sent keys.
       break;
     case "text-input":
       if (editing) {
@@ -364,6 +446,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         );
       break;
     }
+    case "input-focus":
+      break;
   }
 };
 
@@ -382,6 +466,31 @@ function startNavigation(query: string, requestedProfile: RouteProfile): Promise
   );
 }
 
+async function startMap(): Promise<void> {
+  if (!isMapboxConfigured()) return;
+  stopNavigation("");
+  const generation = navigationGeneration;
+  phase = "acquiring";
+  mapMode = "follow";
+  zoomOffset = 0;
+  statusMessage = "Locating you for the map...";
+  render();
+  try {
+    ensureTracking();
+    await waitForFix();
+    if (generation !== navigationGeneration) return;
+    phase = "map";
+    statusMessage = "";
+    ensureTickTimer();
+    maybeRefreshMap();
+    render();
+  } catch (error) {
+    if (generation !== navigationGeneration) return;
+    stopNavigation(String((error as Error)?.message ?? error));
+    render();
+  }
+}
+
 async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfile): Promise<string> {
   const query = target.kind === "query" ? target.query : target.name;
   if (!isMapboxConfigured()) {
@@ -390,7 +499,10 @@ async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfi
     render();
     throw new Error(statusMessage);
   }
+  const generation = ++navigationGeneration;
+  const checkCurrent = () => { if (generation !== navigationGeneration) throw new Error(CANCELLED_MESSAGE); };
   const hadActiveRoute = phase === "navigating" && follower !== null;
+  const hadActiveMap = phase === "map";
   const previous = {
     destination,
     destinationName,
@@ -404,6 +516,7 @@ async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfi
     render();
     ensureTracking();
     const fix = await waitForFix();
+    checkCurrent();
 
     phase = "routing";
     let picked: GeocodeCandidate;
@@ -420,6 +533,7 @@ async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfi
       statusMessage = `Finding ${query}...`;
       render();
       candidates = await geocodeForward(query, fix, 5);
+      checkCurrent();
       if (!candidates.length) {
         throw new Error(`No places found matching "${query}".`);
       }
@@ -432,6 +546,7 @@ async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfi
     statusMessage = `Routing to ${destinationName}...`;
     render();
     const route = await fetchRoute(fix, destination, profile);
+    checkCurrent();
     adoptRoute(route);
     // Saved destinations already have a row of their own on the idle page;
     // everything else (voice, assistant, a re-picked recent) goes on the
@@ -447,13 +562,13 @@ async function startNavigationTo(target: NavTarget, requestedProfile: RouteProfi
     if (window) post({ type: "focus-window", windowId: window.windowId });
     return startSummary(picked, candidates, route);
   } catch (error) {
+    if (generation !== navigationGeneration) throw error;
     const message = String((error as Error)?.message ?? error);
     statusMessage = message;
-    // A failed new destination shouldn't kill guidance that was already
-    // running; fall back to the ongoing route (and its destination, which
-    // the geocode step may have partially overwritten).
-    if (hadActiveRoute) {
-      phase = "navigating";
+    // A failed new destination shouldn't close the existing map or guidance.
+    // Restore the destination too: geocoding may have overwritten it.
+    if (hadActiveRoute || hadActiveMap) {
+      phase = hadActiveRoute ? "navigating" : "map";
       destination = previous.destination;
       destinationName = previous.destinationName;
       destinationPlace = previous.destinationPlace;
@@ -474,7 +589,6 @@ function adoptRoute(route: Route): void {
   mapMode = "follow";
   zoomOffset = 0;
   statusMessage = "";
-  routeGeneration++;
   resetMapState();
   ensureTracking();
   ensureTickTimer();
@@ -484,6 +598,7 @@ function adoptRoute(route: Route): void {
 }
 
 function stopNavigation(finalStatus: string): void {
+  ++navigationGeneration;
   phase = "idle";
   statusMessage = finalStatus;
   follower = null;
@@ -491,7 +606,6 @@ function stopNavigation(finalStatus: string): void {
   destination = null;
   destinationName = "";
   destinationPlace = "";
-  routeGeneration++;
   resetMapState();
   stopTrackingIfIdle();
   ensureTickTimer();
@@ -510,9 +624,16 @@ function handleFix(fix: TrackedLocation): void {
   if (fix.bearingDeg !== null && (fix.speedMps ?? 0) >= BEARING_MIN_SPEED_MPS) {
     lastBearingDeg = fix.bearingDeg;
   }
-  for (const waiter of firstFixWaiters.splice(0)) waiter(fix);
+  for (const waiter of firstFixWaiters.splice(0)) waiter.resolve(fix);
 
+  if (phase === "map") {
+    statusMessage = "";
+    maybeRefreshMap();
+    render();
+    return;
+  }
   if (phase !== "navigating" || !follower) return;
+  if (fix.accuracyMeters !== null && fix.accuracyMeters > GUIDANCE_MAX_ACCURACY_M) return;
   progress = follower.update(fix.longitude, fix.latitude);
 
   if (progress.arrived) {
@@ -533,14 +654,16 @@ function handleFix(fix: TrackedLocation): void {
 async function maybeReroute(fix: TrackedLocation): Promise<void> {
   if (rerouteInFlight || !destination) return;
   if (Date.now() - lastRerouteAtMs < REROUTE_MIN_INTERVAL_MS) return;
+  const generation = navigationGeneration;
   rerouteInFlight = true;
   lastRerouteAtMs = Date.now();
   statusMessage = "Rerouting...";
   render();
   try {
     const route = await fetchRoute(fix, destination, profile);
-    if (phase === "navigating") adoptRoute(route);
+    if (generation === navigationGeneration && phase === "navigating") adoptRoute(route);
   } catch (error) {
+    if (generation !== navigationGeneration) return;
     statusMessage = `Reroute failed: ${String((error as Error)?.message ?? error)}`;
     render();
   } finally {
@@ -555,24 +678,45 @@ function ensureTracking(): void {
 function stopTrackingIfIdle(): void {
   if (phase === "idle" || phase === "arrived") {
     tracker.stop();
-    firstFixWaiters = [];
+    for (const waiter of firstFixWaiters.splice(0)) waiter.reject(new Error(CANCELLED_MESSAGE));
   }
 }
 
+/**
+ * The phone's current position: the last fix if it is still fresh, otherwise
+ * the next one. The tracker must already be running (ensureTracking), and
+ * stays on for the whole wait.
+ */
 function waitForFix(): Promise<TrackedLocation> {
   if (lastFix && isFreshFix(lastFix)) {
     return Promise.resolve(lastFix);
   }
   return new Promise<TrackedLocation>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      firstFixWaiters = firstFixWaiters.filter((waiter) => waiter !== onFix);
-      reject(new Error("Couldn't get a GPS fix yet; try again in a moment."));
+    const generation = navigationGeneration;
+    const hintTimer = setTimeout(() => {
+      if (generation !== navigationGeneration || phase !== "acquiring") return;
+      statusMessage = "Still locating you. GPS can take a minute, and needs a view of the sky.";
+      render();
+    }, SLOW_FIX_HINT_MS);
+    const timeoutTimer = setTimeout(() => {
+      waiter.reject(new Error("Couldn't find your location. Try again somewhere with a view of the sky."));
     }, FIRST_FIX_TIMEOUT_MS);
-    const onFix = (fix: TrackedLocation) => {
-      clearTimeout(timer);
-      resolve(fix);
+    const settle = () => {
+      clearTimeout(hintTimer);
+      clearTimeout(timeoutTimer);
+      firstFixWaiters = firstFixWaiters.filter((entry) => entry !== waiter);
     };
-    firstFixWaiters.push(onFix);
+    const waiter: FixWaiter = {
+      resolve: (fix) => {
+        settle();
+        resolve(fix);
+      },
+      reject: (error) => {
+        settle();
+        reject(error);
+      },
+    };
+    firstFixWaiters.push(waiter);
   });
 }
 
@@ -582,7 +726,7 @@ function waitForFix(): Promise<TrackedLocation> {
 /** Hold the magnetometer only while its reading is actually on screen. */
 function reconcileCompass(): void {
   const wanted =
-    window !== null && window.foreground && screenOn && phase === "navigating" && mapMode === "follow";
+    window !== null && window.foreground && screenOn && (phase === "navigating" || phase === "map") && mapMode === "follow";
   if (wanted === compassActive) return;
   compassActive = wanted;
   if (wanted) {
@@ -601,7 +745,9 @@ function handleCompassEvent(event: CompassEvent): void {
   // Wearer-fit offset from the Compass app's calibration, then declination
   // from our own GPS fix: the map is always true-north referenced.
   const magnetic = calibrateHeading(event.headingDegrees);
-  const heading = normalizeHeading(magnetic + (currentDeclination() ?? 0));
+  const correction = currentDeclination();
+  if (correction === null) return; // Keep the travel-direction arrow until true north is known.
+  const heading = normalizeHeading(magnetic + correction);
   if (headHeadingDeg !== null && angularDistance(heading, headHeadingDeg) < HEADING_STEP_DEG) return;
   headHeadingDeg = heading;
   render();
@@ -609,19 +755,7 @@ function handleCompassEvent(event: CompassEvent): void {
 
 /** Declination at the last fix; it only varies over tens of kilometres, so cache per coarse position. */
 function currentDeclination(): number | null {
-  if (!lastFix) return null;
-  if (
-    !declinationCache ||
-    Math.abs(declinationCache.latitude - lastFix.latitude) > 0.5 ||
-    Math.abs(declinationCache.longitude - lastFix.longitude) > 0.5
-  ) {
-    declinationCache = {
-      latitude: lastFix.latitude,
-      longitude: lastFix.longitude,
-      degrees: magneticDeclinationDegrees(lastFix.latitude, lastFix.longitude),
-    };
-  }
-  return declinationCache.degrees;
+  return lastFix ? magneticDeclinationDegrees(lastFix.latitude, lastFix.longitude) : null;
 }
 
 function angularDistance(a: number, b: number): number {
@@ -630,7 +764,7 @@ function angularDistance(a: number, b: number): number {
 }
 
 function ensureTickTimer(): void {
-  const shouldRun = phase === "navigating";
+  const shouldRun = phase === "navigating" || phase === "map";
   if (shouldRun && tickTimer === null) {
     tickTimer = setInterval(() => {
       maybeRefreshMap();
@@ -646,6 +780,7 @@ function ensureTickTimer(): void {
 // Map pane
 
 function resetMapState(): void {
+  routeGeneration++;
   mapImage = null;
   mapFetchedKey = "";
   mapInFlight = false;
@@ -676,7 +811,7 @@ function currentBearing(): number {
 
 function currentZoom(): number {
   let zoom: number;
-  if (profile === "walking") {
+  if (phase === "map" || profile === "walking") {
     zoom = 16.5;
   } else if (progress && progress.metersToNextManeuver < 250) {
     zoom = 16.5;
@@ -703,7 +838,7 @@ function desiredMapView(): { camera: StaticMapCamera; key: string; path: Array<[
   const position = currentPosition();
   if (!position) return null;
   const zoom = currentZoom();
-  const bearing = Math.round(currentBearing() / BEARING_BUCKET_DEG) * BEARING_BUCKET_DEG;
+  const bearing = phase === "map" ? 0 : Math.round(currentBearing() / BEARING_BUCKET_DEG) * BEARING_BUCKET_DEG;
   const path =
     follower && progress
       ? simplifyPath(follower.routeSliceAround(progress.alongMeters, 250, 3000), 80)
@@ -721,6 +856,7 @@ function desiredMapView(): { camera: StaticMapCamera; key: string; path: Array<[
  * a few seconds passed while moving. Single-flight with failure backoff.
  */
 function maybeRefreshMap(): void {
+  if (phase !== "navigating" && phase !== "map") return;
   if (!window || !window.foreground || !screenOn) return;
   if (mapInFlight || Date.now() < mapNextRetryAtMs) return;
   if (!isMapboxConfigured()) return;
@@ -730,7 +866,8 @@ function maybeRefreshMap(): void {
   let stale = mapImage === null || view.key !== mapFetchedKey;
   if (!stale && view.camera.kind === "center" && mapLastFetchCenter) {
     const moved = haversineMeters(mapLastFetchCenter, [view.camera.longitude, view.camera.latitude]);
-    const viewportMeters = MAP_SIZE * metersPerPixel(view.camera.zoom, view.camera.latitude);
+    const size = mapDimensions();
+    const viewportMeters = Math.min(size.width, size.height) * metersPerPixel(view.camera.zoom, view.camera.latitude);
     if (moved > viewportMeters * MOVE_REFRESH_FRACTION) stale = true;
     else if (Date.now() - mapLastFetchAtMs > IDLE_REFRESH_MS && moved > IDLE_REFRESH_MIN_MOVE_M) stale = true;
   }
@@ -740,13 +877,12 @@ function maybeRefreshMap(): void {
   const generation = routeGeneration;
   fetchStaticMapGray({
     camera: view.camera,
-    width: MAP_SIZE,
-    height: MAP_SIZE,
+    ...mapDimensions(),
     routePath: view.path.length >= 2 ? view.path : undefined,
   })
     .then((image) => {
-      mapInFlight = false;
       if (generation !== routeGeneration) return; // Route/mode changed mid-fetch.
+      mapInFlight = false;
       levelMap(image);
       mapImage = image;
       mapFetchedKey = view.key;
@@ -757,11 +893,29 @@ function maybeRefreshMap(): void {
       render();
     })
     .catch((error) => {
+      if (generation !== routeGeneration) return;
       mapInFlight = false;
       mapNextRetryAtMs = Date.now() + MAP_RETRY_BACKOFF_MS;
       mapLastError = String((error as Error)?.message ?? error);
       render();
     });
+}
+
+/** Side of the square map pane beside the guidance panel: MAP_SIZE, or the window's height where that is less. */
+function mapPaneSize(): number {
+  return window ? Math.max(1, Math.min(MAP_SIZE, window.viewportHeight)) : MAP_SIZE;
+}
+
+/**
+ * The map's size: the pane beside the guidance panel, or in map mode the
+ * whole window down to the footer hint.
+ */
+function mapDimensions(): { width: number; height: number } {
+  if (phase === "map" && window) {
+    return { width: window.viewportWidth, height: Math.max(1, footerY(window.viewport) - FOOTER_GAP) };
+  }
+  const size = mapPaneSize();
+  return { width: size, height: size };
 }
 
 /** Keep every Nth point (ends always included) to bound the overlay URL size. */
@@ -808,12 +962,7 @@ async function handleNavigateTool(name: string, args: any): Promise<ToolResult> 
       const requested = String(args?.profile ?? "driving");
       const routeProfile: RouteProfile =
         requested === "walking" || requested === "cycling" ? requested : "driving";
-      try {
-        const summary = await startNavigation(query, routeProfile);
-        return { ok: true, content: summary };
-      } catch (error) {
-        return { ok: false, error: String((error as Error)?.message ?? error) };
-      }
+      return startRouteForTool(query, routeProfile);
     }
     case "stop_route":
       if (phase === "idle") return { ok: true, content: "Navigation was not active." };
@@ -824,6 +973,39 @@ async function handleNavigateTool(name: string, args: any): Promise<ToolResult> 
       return { ok: true, content: describeRouteStatus() };
     default:
       return { ok: false, error: `Unknown navigate tool: ${name}` };
+  }
+}
+
+/**
+ * start_route's answer. Locating the phone can outlast the tool's time budget
+ * (see FIRST_FIX_TIMEOUT_MS) and carries on regardless, so past
+ * TOOL_FIX_WAIT_MS the answer says that, rather than the call timing out as
+ * though navigation had failed.
+ */
+async function startRouteForTool(query: string, routeProfile: RouteProfile): Promise<ToolResult> {
+  const starting = startNavigation(query, routeProfile);
+  const generation = navigationGeneration;
+  let waitTimer: ReturnType<typeof setTimeout> | null = null;
+  const waitedLongEnough = new Promise<null>((resolve) => {
+    waitTimer = setTimeout(() => resolve(null), TOOL_FIX_WAIT_MS);
+  });
+  try {
+    const summary = await Promise.race([starting, waitedLongEnough]);
+    if (summary !== null) return { ok: true, content: summary };
+    if (generation === navigationGeneration && phase === "acquiring") {
+      starting.catch(() => {});
+      return {
+        ok: true,
+        content:
+          `The phone is still finding its location, which can take a minute. ` +
+          `Navigation to "${query}" will start on the glasses by itself once it has a fix.`,
+      };
+    }
+    return { ok: true, content: await starting };
+  } catch (error) {
+    return { ok: false, error: String((error as Error)?.message ?? error) };
+  } finally {
+    if (waitTimer !== null) clearTimeout(waitTimer);
   }
 }
 
@@ -845,6 +1027,7 @@ function startSummary(picked: GeocodeCandidate, candidates: GeocodeCandidate[], 
 }
 
 function describeRouteStatus(): string {
+  if (phase === "map") return "Showing the map around your current location. No destination set.";
   if (phase === "arrived") return `Arrived at ${destinationName}.`;
   if (phase !== "navigating" || !follower) return "Navigation is not active.";
   if (!progress) return `Navigating to ${destinationName}; waiting for a GPS fix.`;
@@ -864,38 +1047,28 @@ function describeRouteStatus(): string {
  * display and saved-destination settings (Home, Work, custom named places), and the
  * recent-destinations preference.
  */
-function windowMenuItems(win: NavWindow): MenuItem[] {
+function windowMenuItems(): MenuItem[] {
   const items: MenuItem[] = [];
-  if (phase === "navigating" || phase === "arrived") {
+  if (phase !== "idle") {
     items.push({
-      label: "Stop navigation",
+      label: phase === "map" ? "Close map" : "Stop navigation",
       onSelect: (ctx) => {
         ctx.stack.pop();
-        stopNavigation("Navigation stopped.");
+        stopNavigation(phase === "map" ? "" : "Navigation stopped.");
         render();
       },
     });
   }
-  items.push(
-    enumSettingMenuItem(navigateDisplayModeSetting),
-    enumSettingMenuItem(navigateVerticalPositionSetting),
-  );
-  items.push({
-    label: "Saved destinations",
-    onSelect: (ctx) => {
-      ctx.stack.push(new WindowMenuLayer("Saved destinations", savedDestinationMenuItems()));
-    },
-    render: ({ image, x, y, width, height, text }) => {
-      image.drawText(smallFont, x, y + LIST_ROW_TEXT_INSET, text, 200);
-      drawSubmenuIndicator(image, smallFont, x - 10, y, width + 20, height, 150);
-    },
-  });
+  items.push(enumSettingMenuItem(navigateDisplayLayoutSetting));
+  items.push(submenuItem("Saved destinations", (ctx) => {
+    ctx.stack.push(new WindowMenuLayer("Saved destinations", savedDestinationMenuItems()));
+  }));
   items.push({
     label: navigateRememberRecentSetting.label,
     onSelect: () => {
       const enabled = navigateRememberRecentSetting.toggle();
       if (!enabled) clearRecentDestinations();
-      clampIdleSelection();
+      syncIdleList();
     },
     render: ({ image, x, y, width, selected }) => {
       drawToggleMenuItem(
@@ -907,10 +1080,11 @@ function windowMenuItems(win: NavWindow): MenuItem[] {
         navigateRememberRecentSetting.label,
         navigateRememberRecentSetting.get(),
         selected,
+        `setting:${navigateRememberRecentSetting.id}`,
       );
     },
   });
-  const selectedEntry = phase === "idle" ? idleEntries()[idleSelection] : undefined;
+  const selectedEntry = phase === "idle" ? syncIdleList().selectedItem : null;
   if (selectedEntry?.kind === "recent") {
     const recent = selectedEntry.destination;
     items.push({
@@ -918,7 +1092,7 @@ function windowMenuItems(win: NavWindow): MenuItem[] {
       onSelect: (ctx) => {
         ctx.stack.pop();
         removeRecentDestination(recent);
-        clampIdleSelection();
+        syncIdleList();
       },
     });
   }
@@ -928,7 +1102,7 @@ function windowMenuItems(win: NavWindow): MenuItem[] {
       onSelect: (ctx) => {
         ctx.stack.pop();
         clearRecentDestinations();
-        clampIdleSelection();
+        syncIdleList();
       },
     });
   }
@@ -943,15 +1117,15 @@ function savedDestinationMenuItems(): MenuItem[] {
   const work = saved.find((d) => d.id === WORK_DESTINATION_ID);
   items.push(addressMenuItem("Home", HOME_DESTINATION_ID, home?.address ?? ""));
   items.push(addressMenuItem("Work", WORK_DESTINATION_ID, work?.address ?? ""));
-  for (const destination of saved) {
-    if (destination.builtin) continue;
+  for (const dest of saved) {
+    if (dest.builtin) continue;
     items.push({
-      label: destination.name,
+      label: dest.name,
       onSelect: (ctx) => {
-        ctx.stack.push(new WindowMenuLayer(destination.name, customDestinationMenuItems(destination)));
+        ctx.stack.push(new WindowMenuLayer(dest.name, customDestinationMenuItems(dest)));
       },
       render: ({ image, x, y, width, height }) => {
-        drawAddressRow(image, x, y, width, destination.name, destination.address, true);
+        drawAddressRow(image, x, y, width, dest.name, dest.address, true);
         drawSubmenuIndicator(image, smallFont, x - 10, y, width + 20, height, 150);
       },
     });
@@ -978,14 +1152,14 @@ function addressMenuItem(label: string, id: string, address: string): MenuItem {
   };
 }
 
-function customDestinationMenuItems(destination: SavedDestination): MenuItem[] {
+function customDestinationMenuItems(dest: SavedDestination): MenuItem[] {
   return [
     {
       label: "Navigate there",
-      disabled: !destination.address,
+      disabled: !dest.address,
       onSelect: (ctx) => {
         closeMenusAnd(ctx, () => {
-          void startNavigationTo({ kind: "query", query: destination.address, label: destination.name }, profile).catch(
+          void startNavigationTo({ kind: "query", query: dest.address, label: dest.name }, profile).catch(
             () => {},
           );
         });
@@ -994,16 +1168,16 @@ function customDestinationMenuItems(destination: SavedDestination): MenuItem[] {
     {
       label: "Set address",
       onSelect: (ctx) => {
-        closeMenusAnd(ctx, () => beginAddressEdit(destination.id, destination.name, destination.address));
+        closeMenusAnd(ctx, () => beginAddressEdit(dest.id, dest.name, dest.address));
       },
     },
     {
       label: "Rename",
       onSelect: (ctx) => {
         closeMenusAnd(ctx, () => {
-          navigateDestinationNameDraftSetting.set(destination.name);
-          beginEdit(navigateDestinationNameDraftSetting, `Rename ${destination.name}`, (name) => {
-            if (name) updateCustomDestination(destination.id, { name });
+          navigateDestinationNameDraftSetting.set(dest.name);
+          beginEdit(navigateDestinationNameDraftSetting, `Rename ${dest.name}`, (name) => {
+            if (name) updateCustomDestination(dest.id, { name });
           });
         });
       },
@@ -1012,8 +1186,8 @@ function customDestinationMenuItems(destination: SavedDestination): MenuItem[] {
       label: "Remove",
       onSelect: (ctx) => {
         closeMenusAnd(ctx, () => {
-          removeCustomDestination(destination.id);
-          clampIdleSelection();
+          removeCustomDestination(dest.id);
+          syncIdleList();
         });
       },
     },
@@ -1068,7 +1242,7 @@ function finishEdit(confirmed: boolean): void {
   if (!editing) {
     navigateDestinationNameDraftSetting.set("");
     navigateDestinationAddressDraftSetting.set("");
-    clampIdleSelection();
+    syncIdleList();
     render();
   }
 }
@@ -1123,7 +1297,7 @@ function tokenSetupEntries(): IdleEntry[] {
       detail: "Get a free token in the phone browser",
       run: () => {
         statusMessage = openUrlOnPhone(MAPBOX_TOKENS_URL)
-          ? "Opened mapbox.com on your phone. Copy your public token (pk...) and pick Edit token."
+          ? "Opening mapbox.com on your phone. Copy your public token (pk...) and pick Edit token."
           : "Could not open a browser on the phone. Visit account.mapbox.com/access-tokens to get a token.";
       },
     },
@@ -1138,18 +1312,43 @@ function tokenSetupEntries(): IdleEntry[] {
 
 function idleEntries(): IdleEntry[] {
   if (!isMapboxConfigured()) return tokenSetupEntries();
-  const entries: IdleEntry[] = loadSavedDestinations()
-    .filter((destination) => destination.address)
-    .map((destination): IdleEntry => ({ kind: "saved", destination }));
-  for (const destination of loadRecentDestinations()) {
-    entries.push({ kind: "recent", destination });
+  const entries: IdleEntry[] = [{
+    kind: "action",
+    label: "Map around me",
+    detail: "Follow my location",
+    run: () => { void startMap(); },
+  }];
+  entries.push(...loadSavedDestinations()
+    .filter((dest) => dest.address)
+    .map((dest): IdleEntry => ({ kind: "saved", destination: dest })));
+  for (const dest of loadRecentDestinations()) {
+    entries.push({ kind: "recent", destination: dest });
   }
   return entries;
 }
 
-function clampIdleSelection(): void {
-  const count = idleEntries().length;
-  idleSelection = Math.max(0, Math.min(idleSelection, count - 1));
+/** Pixels between consecutive idle rows' selection boxes. */
+const IDLE_ROW_GAP = 2;
+/** The idle list's scrollbar, and the gap its rows leave before it. */
+const IDLE_SCROLLBAR_WIDTH = 3;
+const IDLE_SCROLLBAR_GAP = 4;
+
+function idleList(): Menu<IdleEntry> {
+  idleMenu ??= new Menu<IdleEntry>({
+    wrap: false,
+    rowGap: IDLE_ROW_GAP,
+    highlight: { radius: 6 },
+    getHeight: () => listRowHeight(smallFont),
+    draw: drawIdleRow,
+  });
+  return idleMenu;
+}
+
+/** Refresh the idle list from idleEntries(); the selection keeps its index, clamped into range. */
+function syncIdleList(): Menu<IdleEntry> {
+  const list = idleList();
+  list.setItems(idleEntries());
+  return list;
 }
 
 function navigateToIdleEntry(entry: IdleEntry): void {
@@ -1176,8 +1375,8 @@ function windowMenu(win: NavWindow): WindowMenu {
       windowId: win.windowId,
       post,
       title: () => win.title,
-      items: () => windowMenuItems(win),
-      size: { width: win.viewportWidth, height: win.viewportHeight },
+      items: () => windowMenuItems(),
+      size: win.viewport,
       paintBase: () => paintContent(win),
       isFocused: () => win.focused,
     });
@@ -1187,7 +1386,7 @@ function windowMenu(win: NavWindow): WindowMenu {
 
 function handleInput(win: NavWindow, event: InputEvent, frameId: number): void {
   if (win.menu?.isOpen()) {
-    win.menu
+    void win.menu
       .handleInput(event)
       .catch((error) => console.error(`navigate menu input failed: ${error}`))
       .then(() => renderAndSubmit(win, frameId));
@@ -1220,10 +1419,10 @@ function handleInput(win: NavWindow, event: InputEvent, frameId: number): void {
       mapMode = mapMode === "follow" ? "overview" : "follow";
       resetMapState();
       maybeRefreshMap();
-    } else if (phase === "arrived") {
+    } else if (phase === "arrived" || phase === "map") {
       stopNavigation("");
     } else if (phase === "idle") {
-      const entry = idleEntries()[idleSelection];
+      const entry = syncIdleList().selectedItem;
       if (!entry) {
         frameTimings.finishFrame(frameId, "discarded: navigate ignored click");
         return;
@@ -1237,13 +1436,12 @@ function handleInput(win: NavWindow, event: InputEvent, frameId: number): void {
     return;
   }
   if (event.type === "scroll-up" || event.type === "scroll-down") {
-    if (phase === "navigating" && mapMode === "follow") {
+    if ((phase === "navigating" || phase === "map") && mapMode === "follow") {
       zoomOffset = Math.max(-3, Math.min(2, zoomOffset + (event.type === "scroll-up" ? 0.5 : -0.5)));
       maybeRefreshMap();
       renderAndSubmit(win, frameId);
     } else if (phase === "idle" && idleEntries().length > 1) {
-      const count = idleEntries().length;
-      idleSelection = Math.max(0, Math.min(count - 1, idleSelection + (event.type === "scroll-down" ? 1 : -1)));
+      syncIdleList().moveSelection(event.type === "scroll-down" ? 1 : -1);
       renderAndSubmit(win, frameId);
     } else {
       frameTimings.finishFrame(frameId, "discarded: navigate ignored scroll");
@@ -1260,10 +1458,28 @@ function paint(win: NavWindow): Plane[] {
   return windowMenu(win).paint();
 }
 
+/**
+ * Page text (a title, hints, status messages) starts this far inside the
+ * padding suggested for the window's sides, which is where the idle list's
+ * selection boxes and the footer hints start.
+ */
+const TEXT_INSET = 4;
+/** How far below a page's title (at the top padding) its text starts: the idle page's hint, the edit screen's message. */
+const IDLE_HINT_DROP = 36;
+const EDIT_MESSAGE_DROP = 48;
+
+/** Where a page's text starts and how wide it may run. */
+function pageText(viewport: Viewport): { x: number; width: number } {
+  const { width, padding } = viewport;
+  return { x: padding.left + TEXT_INSET, width: width - padding.left - padding.right - 2 * TEXT_INSET };
+}
+
 function paintContent(win: NavWindow): GrayImage {
   const image = new GrayImage(win.viewportWidth, win.viewportHeight, 0);
   if (editing) {
-    paintEdit(image, editing);
+    paintEdit(image, win, editing);
+  } else if (phase === "map") {
+    paintMap(image, win);
   } else if (phase === "idle" || phase === "acquiring" || phase === "routing") {
     paintIdle(image, win);
   } else {
@@ -1273,45 +1489,50 @@ function paintContent(win: NavWindow): GrayImage {
 }
 
 /** The "type on the phone" screen for a destination name/address edit. */
-function paintEdit(image: GrayImage, edit: DestinationEdit): void {
+function paintEdit(image: GrayImage, win: NavWindow, edit: DestinationEdit): void {
+  const { padding } = win.viewport;
+  const text = pageText(win.viewport);
   const step = smallFont.lineHeight + 2;
-  image.drawText(mediumFont, 24, 16, edit.title, 245);
-  const messageY = 64;
-  const lines = wrapText(smallFont, "Type the value in the phone app, or use voice input.", image.width - 48);
+  image.drawText(mediumFont, text.x, padding.top, edit.title, 245);
+  const messageY = padding.top + EDIT_MESSAGE_DROP;
+  const lines = wrapText(smallFont, "Type the value in the phone app, or use voice input.", text.width);
   for (let index = 0; index < lines.length; index++) {
-    image.drawText(smallFont, 24, messageY + index * step, lines[index]!, 190);
+    image.drawText(smallFont, text.x, messageY + index * step, lines[index]!, 190);
   }
   const value = edit.setting.get();
   image.drawText(
     smallFont,
-    24,
+    text.x,
     messageY + (lines.length + 1) * step,
-    truncateText(smallFont, value || "(empty)", image.width - 48),
+    truncateText(smallFont, value || "(empty)", text.width),
     value ? 225 : 130,
   );
-  drawFooter(image, `${GESTURE_CLICK} done   ${GESTURE_DOUBLE_CLICK} cancel`);
+  drawFooter(image, win.viewport, `${GESTURE_CLICK} done   ${GESTURE_DOUBLE_CLICK} cancel`);
 }
 
 function paintIdle(image: GrayImage, win: NavWindow): void {
-  image.drawText(mediumFont, 24, 16, "Navigate", 245);
+  const { padding } = win.viewport;
+  const text = pageText(win.viewport);
+  image.drawText(mediumFont, text.x, padding.top, "Navigate", 245);
   const busy = phase !== "idle";
   const entries = busy ? [] : idleEntries();
   const configured = isMapboxConfigured();
   const hint = !configured
     ? "Navigation needs a Mapbox public token (free at mapbox.com). Get one, then enter it here or in Settings > API Keys."
     : entries.length
-      ? "Pick a destination below, or say one via Voice input (system menu, long-press)."
-      : "Ask the voice assistant to navigate somewhere, or pick Voice input from the system menu (long-press) to say a destination. Save Home, Work and other places from the app menu.";
-  const hintLines = wrapText(smallFont, hint, image.width - 48);
+      ? "View the map or pick a destination below. Use Voice input (in the menu: tap, then hold) to say a destination."
+      : "Ask the voice assistant to navigate somewhere, or pick Voice input from the menu (tap, then hold) to say a destination. Save Home, Work and other places from the same menu.";
+  const hintLines = wrapText(smallFont, hint, text.width);
   const hintStep = smallFont.lineHeight + 2;
+  const hintY = padding.top + IDLE_HINT_DROP;
   for (let index = 0; index < hintLines.length; index++) {
-    image.drawText(smallFont, 24, 52 + index * hintStep, hintLines[index]!, 170);
+    image.drawText(smallFont, text.x, hintY + index * hintStep, hintLines[index]!, 170);
   }
-  let y = 52 + hintLines.length * hintStep + 6;
+  let y = hintY + hintLines.length * hintStep + 6;
   if (statusMessage) {
-    const statusLines = wrapText(smallFont, statusMessage, image.width - 48);
+    const statusLines = wrapText(smallFont, statusMessage, text.width);
     for (let index = 0; index < statusLines.length; index++) {
-      image.drawText(smallFont, 24, y + index * hintStep, statusLines[index]!, busy ? 220 : 190);
+      image.drawText(smallFont, text.x, y + index * hintStep, statusLines[index]!, busy ? 220 : 190);
     }
     y += statusLines.length * hintStep + 6;
   }
@@ -1319,140 +1540,171 @@ function paintIdle(image: GrayImage, win: NavWindow): void {
     paintIdleList(image, win, entries, y);
     drawFooter(
       image,
-      `${GESTURE_SCROLL} select   ${GESTURE_CLICK} ${configured ? "go" : "choose"}   ${GESTURE_SHORT_THEN_LONG_PRESS} app menu   ${GESTURE_DOUBLE_CLICK} back`,
+      win.viewport,
+      `${GESTURE_SCROLL} select   ${GESTURE_CLICK} ${configured ? "go" : "choose"}   ${GESTURE_SHORT_THEN_LONG_PRESS} menu   ${GESTURE_DOUBLE_CLICK} back`,
     );
   } else {
-    drawFooter(image, `${GESTURE_SHORT_THEN_LONG_PRESS} app menu   ${GESTURE_DOUBLE_CLICK} back`);
+    drawFooter(image, win.viewport, `${GESTURE_SHORT_THEN_LONG_PRESS} menu   ${GESTURE_DOUBLE_CLICK} back`);
   }
 }
 
-/** Saved destinations (name + address) then recent places, one selectable row each. */
+/**
+ * Map action, saved destinations, then recent places, one selectable row
+ * each. The list scrolls between the page's text above it and the footer
+ * hint, both of which stay put, so it needs no padding of its own at its
+ * top and bottom; its selection boxes span the window between the padding
+ * suggested for the sides.
+ */
 function paintIdleList(image: GrayImage, win: NavWindow, entries: IdleEntry[], top: number): void {
+  const { width, padding } = win.viewport;
   const rowHeight = listRowHeight(smallFont);
-  const listBottom = image.height - 30;
+  const listBottom = footerY(win.viewport) - FOOTER_GAP;
   const visibleRows = Math.max(1, Math.floor((listBottom - top) / rowHeight));
-  idleSelection = Math.max(0, Math.min(idleSelection, entries.length - 1));
-  idleScrollRow = scrollToKeepSelectionVisible(idleScrollRow, idleSelection, visibleRows, entries.length);
-  const rowX = 20;
-  const rowWidth = image.width - 40 - (entries.length > visibleRows ? 10 : 0);
-  const labelWidth = Math.floor(rowWidth * 0.4);
-  for (let row = 0; row < visibleRows; row++) {
-    const index = idleScrollRow + row;
-    const entry = entries[index];
-    if (!entry) break;
-    const y = top + row * rowHeight;
-    const selected = index === idleSelection;
-    if (selected) drawSelectionHighlight(image, rowX, y, rowWidth, rowHeight - 2, win.focused);
-    const textX = rowX + 6;
-    const textY = y + LIST_ROW_TEXT_INSET;
-    if (entry.kind === "action") {
-      const label = truncateText(smallFont, entry.label, labelWidth);
-      image.drawText(smallFont, textX, textY, label, selected ? 245 : 210);
-      const detailX = textX + labelWidth + 8;
-      image.drawText(
-        smallFont,
-        detailX,
-        textY,
-        truncateText(smallFont, entry.detail, rowX + rowWidth - 6 - detailX),
-        selected ? 170 : 130,
-      );
-    } else if (entry.kind === "saved") {
-      const label = truncateText(smallFont, entry.destination.name, labelWidth);
-      image.drawText(smallFont, textX, textY, label, selected ? 245 : 210);
-      const detailX = textX + labelWidth + 8;
-      image.drawText(
-        smallFont,
-        detailX,
-        textY,
-        truncateText(smallFont, entry.destination.address, rowX + rowWidth - 6 - detailX),
-        selected ? 170 : 130,
-      );
-    } else {
-      const label = truncateText(smallFont, entry.destination.name, labelWidth);
-      image.drawText(smallFont, textX, textY, label, selected ? 245 : 210);
-      const detailX = textX + labelWidth + 8;
-      const detail = entry.destination.place ? `${entry.destination.place}  (recent)` : "(recent)";
-      image.drawText(
-        smallFont,
-        detailX,
-        textY,
-        truncateText(smallFont, detail, rowX + rowWidth - 6 - detailX),
-        selected ? 170 : 130,
-      );
-    }
-  }
-  if (entries.length > visibleRows) {
-    drawListScrollbar(image, rowX + rowWidth + 4, top, visibleRows * rowHeight - 2, idleScrollRow, visibleRows, entries.length);
-  }
+  const listHeight = visibleRows * rowHeight - IDLE_ROW_GAP;
+  // The scrollbar hugs the right padding; the rows give way to it only when there is one.
+  const right = width - padding.right;
+  const scrollbar = entries.length > visibleRows ? IDLE_SCROLLBAR_GAP + IDLE_SCROLLBAR_WIDTH : 0;
+  const list = idleList();
+  list.setItems(entries);
+  list.paint(image, { x: padding.left, y: top, width: right - scrollbar - padding.left, height: listHeight }, win.focused);
+  list.drawScrollbar(image, right - IDLE_SCROLLBAR_WIDTH, top, listHeight);
 }
+
+/** Two columns: the entry's name, then its detail (action hint, address or place). */
+function drawIdleRow({ image, item: entry, x, y, width, selected }: MenuDrawArgs<IdleEntry>): void {
+  const labelWidth = Math.floor(width * 0.4);
+  const textX = x + 6;
+  const textY = y + LIST_ROW_TEXT_INSET;
+  let label: string;
+  let detail: string;
+  if (entry.kind === "action") {
+    label = entry.label;
+    detail = entry.detail;
+  } else if (entry.kind === "saved") {
+    label = entry.destination.name;
+    detail = entry.destination.address;
+  } else {
+    label = entry.destination.name;
+    detail = entry.destination.place ? `${entry.destination.place}  (recent)` : "(recent)";
+  }
+  image.drawText(smallFont, textX, textY, truncateText(smallFont, label, labelWidth), selected ? 245 : 210);
+  const detailX = textX + labelWidth + 8;
+  image.drawText(smallFont, detailX, textY, truncateText(smallFont, detail, x + width - 6 - detailX), selected ? 170 : 130);
+}
+
+// The guidance panel's head, measured from the maneuver glyph's top-left
+// corner (the panel's content x, at the window's top padding).
+const GLYPH_SIZE = 56;
+/** Text beside the glyph: the distance to the maneuver, or "Arrived". */
+const GLYPH_CAPTION_X = 68;
+const DISTANCE_Y = 10;
+const ARRIVED_Y = 12;
+/** A roundabout's exit number, inside its glyph. */
+const EXIT_NUMBER_X = 22;
+const EXIT_NUMBER_Y = 32;
+/** The instruction (or the destination's name) under the glyph. */
+const INSTRUCTION_Y = 70;
+/** Clear space under the panel's status line (above the footer hint) and under its ETA line (above the status). */
+const PANEL_STATUS_GAP = 10;
+const PANEL_ETA_GAP = 6;
 
 function paintNavigating(image: GrayImage, win: NavWindow): void {
   // Map pane (left).
+  const mapSize = mapPaneSize();
   if (mapImage) {
     image.bitBlt(mapImage, 0, 0);
     if (mapMode === "follow") {
       // Head heading relative to the map's up (its render bearing); no
       // compass reading yet means "up", i.e. the direction of travel.
       const angle = headHeadingDeg === null ? 0 : headHeadingDeg - mapFetchedBearingDeg;
-      drawChevron(image, MAP_SIZE / 2, MAP_SIZE / 2, angle);
+      drawChevron(image, mapSize / 2, mapSize / 2, angle);
     }
   } else {
-    image.drawRect(0, 0, MAP_SIZE, MAP_SIZE, 60);
+    image.drawRect(0, 0, mapSize, mapSize, 60);
     const text = mapLastError ? "Map unavailable" : "Loading map...";
-    image.drawText(smallFont, 24, MAP_SIZE / 2 - 8, text, 120);
+    image.drawText(smallFont, 24, mapSize / 2 - 8, text, 120);
   }
 
-  // Guidance panel (right) — its own region so text deltas never overlap the map's.
-  const panelWidth = win.viewportWidth - PANEL_X;
+  // Guidance panel (right) — its own region so text deltas never overlap the
+  // map's. Its left side is placed from the map pane; its top, right and
+  // bottom keep the padding suggested for the window's edges.
+  const { padding } = win.viewport;
+  const x = mapSize + PANEL_GAP + PANEL_INSET;
+  const top = padding.top;
+  const textWidth = win.viewportWidth - padding.right - x;
   if (phase === "arrived") {
-    drawManeuverGlyph(image, PANEL_X + 8, 14, 56, "arrive", "", 245);
-    image.drawText(mediumFont, PANEL_X + 76, 26, "Arrived", 245);
+    drawManeuverGlyph(image, x, top, GLYPH_SIZE, "arrive", "", 245);
+    image.drawText(mediumFont, x + GLYPH_CAPTION_X, top + ARRIVED_Y, "Arrived", 245);
     image.drawTextWrapped({
       font: smallFont,
-      x: PANEL_X + 8,
-      y: 84,
-      width: panelWidth - 16,
+      x,
+      y: top + INSTRUCTION_Y,
+      width: textWidth,
       text: destinationName,
       value: 200,
     });
-    drawFooter(image, `${GESTURE_CLICK} done   ${GESTURE_DOUBLE_CLICK} back`);
+    drawFooter(image, win.viewport, `${GESTURE_CLICK} done   ${GESTURE_DOUBLE_CLICK} back`);
     return;
   }
 
+  // The status and ETA lines stack above the footer hint.
+  const statusY = footerY(win.viewport) - smallFont.lineHeight - PANEL_STATUS_GAP;
   const step = follower && progress ? follower.route.steps[progress.nextStepIndex] : null;
   if (step && progress) {
-    drawManeuverGlyph(image, PANEL_X + 8, 14, 56, step.maneuverType, step.maneuverModifier, 245);
+    drawManeuverGlyph(image, x, top, GLYPH_SIZE, step.maneuverType, step.maneuverModifier, 245);
     if (step.exit !== null && (step.maneuverType === "roundabout" || step.maneuverType === "rotary")) {
-      image.drawText(smallFont, PANEL_X + 30, 46, String(step.exit), 245);
+      image.drawText(smallFont, x + EXIT_NUMBER_X, top + EXIT_NUMBER_Y, String(step.exit), 245);
     }
-    image.drawText(largeFont, PANEL_X + 76, 24, formatDistanceShort(progress.metersToNextManeuver), 250);
-    image.drawTextWrapped({
-      font: mediumFont,
-      x: PANEL_X + 8,
-      y: 84,
-      width: panelWidth - 16,
-      text: step.instruction || step.name || step.maneuverType,
-      value: 220,
+    image.drawText(largeFont, x + GLYPH_CAPTION_X, top + DISTANCE_Y, formatDistanceShort(progress.metersToNextManeuver), 250);
+    // The instruction's lines that fit above the ETA line: a short window has room for a couple.
+    const etaY = statusY - smallFont.lineHeight - PANEL_ETA_GAP;
+    const instructionY = top + INSTRUCTION_Y;
+    const instructionLines = Math.max(1, Math.floor((etaY - instructionY) / mediumFont.lineHeight));
+    wrapText(mediumFont, step.instruction || step.name || step.maneuverType, textWidth).slice(0, instructionLines).forEach((line, index) => {
+      image.drawText(mediumFont, x, instructionY + index * mediumFont.lineHeight, line, 220);
     });
     const eta = `${formatDistance(progress.remainingMeters)} · ${formatDurationShort(progress.remainingSec)} · ${formatClock(
       Date.now() + progress.remainingSec * 1000,
     )}`;
-    image.drawText(smallFont, PANEL_X + 8, win.viewportHeight - 62, eta, 170);
+    image.drawText(smallFont, x, etaY, eta, 170);
   } else {
     image.drawTextWrapped({
       font: mediumFont,
-      x: PANEL_X + 8,
-      y: 24,
-      width: panelWidth - 16,
+      x,
+      y: top,
+      width: textWidth,
       text: `Waiting for GPS...`,
       value: 200,
     });
   }
   if (statusMessage) {
-    image.drawText(smallFont, PANEL_X + 8, win.viewportHeight - 44, statusMessage, 200);
+    image.drawText(smallFont, x, statusY, truncateText(smallFont, statusMessage, textWidth), 200);
   }
   const modeHint = mapMode === "follow" ? "overview" : "follow";
-  drawFooter(image, `${GESTURE_SCROLL} zoom   ${GESTURE_CLICK} ${modeHint}   ${GESTURE_DOUBLE_CLICK} back`, PANEL_X + 8);
+  drawFooter(image, win.viewport, `${GESTURE_SCROLL} zoom   ${GESTURE_CLICK} ${modeHint}   ${GESTURE_DOUBLE_CLICK} back`, x);
+}
+
+/** Clear space under the text of the map-mode status banner. */
+const STATUS_BANNER_GAP = 4;
+
+function paintMap(image: GrayImage, win: NavWindow): void {
+  const { padding } = win.viewport;
+  const { width, height } = mapDimensions();
+  if (mapImage) {
+    image.bitBlt(mapImage, 0, 0);
+    drawChevron(image, width / 2, height / 2, headHeadingDeg ?? 0);
+  } else {
+    const text = mapLastError ? "Map unavailable; retrying..." : "Loading map...";
+    image.drawText(smallFont, pageText(win.viewport).x, height / 2 - 8, text, 170);
+  }
+  if (statusMessage) {
+    // A banner across the map's top: the strip runs edge to edge, and its
+    // text keeps the padding suggested for the edges it lies along.
+    image.fillRect(0, 0, width, padding.top + smallFont.lineHeight + STATUS_BANNER_GAP, 0);
+    image.drawText(smallFont, padding.left, padding.top,
+      truncateText(smallFont, statusMessage, width - padding.left - padding.right), 200);
+  }
+  drawFooter(image, win.viewport, `${GESTURE_SCROLL} zoom   ${GESTURE_CLICK} destinations   ${GESTURE_DOUBLE_CLICK} back`);
 }
 
 /**
@@ -1502,20 +1754,45 @@ function fillTriangle(image: GrayImage, x0: number, y0: number, x1: number, y1: 
   }
 }
 
-function drawFooter(image: GrayImage, text: string, x = 16): void {
-  image.drawText(smallFont, x, image.height - 22, text, 115);
+/** Top of the footer hint line, which rests on the padding suggested for the window's bottom edge. */
+function footerY(viewport: Viewport): number {
+  return viewport.height - viewport.padding.bottom - smallFont.lineHeight;
+}
+
+/** Draw the footer hint line from `x` (default: the left padding), cut short at the right padding. */
+function drawFooter(image: GrayImage, viewport: Viewport, text: string, x = viewport.padding.left): void {
+  const maxWidth = viewport.width - viewport.padding.right - x;
+  image.drawText(smallFont, x, footerY(viewport), truncateText(smallFont, text, maxWidth), 115);
 }
 
 // ---------------------------------------------------------------------------
-// Formatting (imperial; matches the rest of the UI)
+// Formatting (distances and clock times follow Settings > Customization)
+
+function metricDistances(): boolean {
+  return distanceUnitSetting.get() === "kilometers";
+}
+
+/** Under a kilometer: 10 m steps up to 100 m, then 50 m steps. */
+function formatMeters(meters: number): string {
+  const step = meters < 100 ? 10 : 50;
+  return `${Math.max(0, Math.round(meters / step) * step)} m`;
+}
 
 function formatDistanceShort(meters: number): string {
+  if (metricDistances()) {
+    return meters < 950 ? formatMeters(meters) : `${(meters / 1000).toFixed(1)} km`;
+  }
   const feet = meters * 3.28084;
   if (feet < 900) return `${Math.max(0, Math.round(feet / 50) * 50)} ft`;
   return `${(feet / 5280).toFixed(1)} mi`;
 }
 
 function formatDistance(meters: number): string {
+  if (metricDistances()) {
+    if (meters < 950) return formatMeters(meters);
+    const km = meters / 1000;
+    return km >= 10 ? `${Math.round(km)} km` : `${km.toFixed(1)} km`;
+  }
   const feet = meters * 3.28084;
   if (feet < 1000) return `${Math.max(0, Math.round(feet / 50) * 50)} ft`;
   const miles = feet / 5280;
@@ -1535,14 +1812,9 @@ function formatDurationLong(seconds: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
+/** "14:05" / "2:05 PM", as the top-bar clock shows it. */
 function formatClock(timestampMs: number): string {
-  const date = new Date(timestampMs);
-  let hours = date.getHours();
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const meridiem = hours >= 12 ? "PM" : "AM";
-  hours = hours % 12;
-  if (hours === 0) hours = 12;
-  return `${hours}:${minutes} ${meridiem}`;
+  return formatClockTime(new Date(timestampMs));
 }
 
 // ---------------------------------------------------------------------------

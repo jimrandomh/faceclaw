@@ -13,9 +13,8 @@
  *   (empty)         -- stock firmware; it never sends the field.
  *   anything else   -- custom firmware from a different source.
  *
- * Because an exact revision is required, nothing else in the app gates on the
- * extension string: once the firmware is compatible, every feature it provides
- * is assumed present.
+ * The shared minimum covers the display protocol. Optional G2 features such
+ * as keyboard bond management (revision 46) advertise support separately.
  */
 
 export type FirmwareInfo = {
@@ -26,7 +25,7 @@ export type FirmwareInfo = {
 };
 
 /** The Faceclaw firmware revision this build of the app needs. */
-export const REQUIRED_FACECLAW_FIRMWARE_VERSION = 3;
+export const REQUIRED_FACECLAW_FIRMWARE_VERSION = 45;
 
 const FACECLAW_PREFIX = "Faceclaw/";
 const LEGACY_PREFIX = "EVENCFW";
@@ -34,9 +33,9 @@ const LEGACY_PREFIX = "EVENCFW";
 // The stock firmware release Faceclaw's custom image is built from. Stock at or
 // below this can be flashed with our patched image; a newer stock version is
 // unrecognized (its layout may differ from what our patch set targets).
-export const BASE_STOCK_VERSION = [2, 2, 9, 22];
+export const BASE_STOCK_VERSION = [2, 3, 0, 24];
 export const BASE_STOCK_VERSION_TEXT = BASE_STOCK_VERSION.join(".");
-export const VALIDATED_STOCK_VERSION = [2, 2, 10, 10];
+export const VALIDATED_STOCK_VERSION = [2, 4, 1, 4];
 export const VALIDATED_STOCK_VERSION_TEXT = VALIDATED_STOCK_VERSION.join(".");
 
 export type FirmwareExtension =
@@ -117,6 +116,11 @@ export function firmwareIncompatibilityMessage(info: FirmwareInfo): string | nul
   const versionsText = `L=${info.leftVersion || "unknown"} R=${info.rightVersion || "unknown"}`;
   const required = `Faceclaw firmware revision ${REQUIRED_FACECLAW_FIRMWARE_VERSION}`;
 
+  // A G1's session names what the arms run instead of a revision (GlassesSessionG1.kt).
+  if (extension.kind === "none" && reportedVersions.some((version) => /^(g1v0|Even's firmware)/.test(version))) {
+    return `These G1 glasses run ${versionsText}. This version of Faceclaw needs the firmware it comes with: install it to continue.`;
+  }
+
   switch (extension.kind) {
     case "faceclaw":
       if (extension.version >= REQUIRED_FACECLAW_FIRMWARE_VERSION) return null;
@@ -139,7 +143,7 @@ export function firmwareIncompatibilityMessage(info: FirmwareInfo): string | nul
     default:
       return (
         `The glasses report stock firmware ${versionsText}. Faceclaw requires ${required}. ` +
-        "Displaying images will not work until the custom firmware is installed."
+        "Faceclaw will not work until the custom firmware is installed."
       );
   }
 }

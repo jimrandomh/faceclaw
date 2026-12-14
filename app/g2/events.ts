@@ -77,7 +77,24 @@ export const OsEventTypeList = {
    * this eventType; the glance host treats it as a press.
    */
   HEAD_UP_EVENT: 12,
+  /** Faceclaw/18: R1 touch-down, before click/hold/slide recognition. */
+  RING_PRESS_EVENT: 14,
+  /**
+   * Faceclaw/38: the IMU head-down (the head back below the head-up
+   * threshold minus 20 degrees), forwarded while a page is up. Ends a
+   * head-tilt Glanceboard; nothing else uses it.
+   */
+  HEAD_DOWN_EVENT: 15,
 } as const;
+
+/**
+ * Synthetic eventType of a display-wake that no gesture is behind (a key on
+ * a keyboard paired with the glasses): a plain wake of the regular UI, where
+ * DOUBLE_CLICK_EVENT is a physical double tap (the Double-tap wake gesture,
+ * Settings > Gestures) and HEAD_UP_EVENT a head tilt. Not a firmware
+ * value.
+ */
+export const DISPLAY_WAKE_PLAIN_EVENT = -1;
 
 export const OsEventTypeName: Record<number, string> = {
   0: "CLICK_EVENT",
@@ -93,4 +110,6 @@ export const OsEventTypeName: Record<number, string> = {
   10: "RING_LONG_PRESS_RELEASE_EVENT",
   11: "SHORT_THEN_LONG_PRESS_EVENT",
   12: "HEAD_UP_EVENT",
+  14: "RING_PRESS_EVENT",
+  15: "HEAD_DOWN_EVENT",
 };

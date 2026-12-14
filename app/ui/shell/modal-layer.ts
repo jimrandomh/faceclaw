@@ -3,6 +3,7 @@ import { flattenPlanes } from "../../graphics/plane";
 import { InputEvent } from "../gestures";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../layers";
 import { appViewportRect, appViewportSize, SHELL_OPAQUE_BLACK } from "./geometry";
+import { uniformEdges, type Viewport, viewportWith } from "../viewport";
 
 // The modal covers most of the min-height app viewport, leaving a little of
 // the foreground app visible around the edges. Both its size and position are
@@ -11,13 +12,16 @@ import { appViewportRect, appViewportSize, SHELL_OPAQUE_BLACK } from "./geometry
 const MODAL_MARGIN = 14;
 const MODAL_PADDING = 4;
 
-/** Content (inner layer stack) size of the modal box. */
-function modalInterior(): { width: number; height: number } {
+/**
+ * The modal box's content (inner layer stack) viewport: every edge is just
+ * inside the box's border.
+ */
+function modalInterior(): Viewport {
   const viewport = appViewportSize("min");
-  return {
+  return viewportWith({
     width: viewport.width - 2 * MODAL_MARGIN - 2 * MODAL_PADDING,
-    height: viewport.height - 2 * MODAL_MARGIN - 2 * MODAL_PADDING,
-  };
+    height: Math.min(viewport.height - 2 * MODAL_MARGIN, Math.floor(65530 / Math.ceil((viewport.width - 2 * MODAL_MARGIN) / 2))) - 2 * MODAL_PADDING,
+  }, uniformEdges("border"));
 }
 
 /** Screen rect of the modal box, aligned to the min-height window band. */
@@ -27,7 +31,7 @@ export function modalRect(): { x: number; y: number; width: number; height: numb
     x: viewport.x + MODAL_MARGIN,
     y: viewport.y + MODAL_MARGIN,
     width: viewport.width - 2 * MODAL_MARGIN,
-    height: viewport.height - 2 * MODAL_MARGIN,
+    height: Math.min(viewport.height - 2 * MODAL_MARGIN, Math.floor(65530 / Math.ceil((viewport.width - 2 * MODAL_MARGIN) / 2))),
   };
 }
 
@@ -40,8 +44,21 @@ export function modalRect(): { x: number; y: number; width: number; height: numb
 export class ShellModalLayer implements Layer {
   private readonly stack: LayerStack;
 
-  constructor(baseLayer: Layer, actions: LayerActions) {
+  constructor(
+    baseLayer: Layer,
+    actions: LayerActions,
+    private readonly hooks: {
+      /** The modal left the shell stack, however it went. */
+      removed?: () => void;
+      /** Input reached the modal (before its inner stack handles it). */
+      input?: (event: InputEvent) => void;
+    } = {},
+  ) {
     this.stack = new LayerStack(baseLayer, actions, modalInterior());
+  }
+
+  onRemoved(): void {
+    this.hooks.removed?.();
   }
 
   paint(_ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
@@ -52,15 +69,24 @@ export class ShellModalLayer implements Layer {
     this.stack.setBaseSize(interior);
     // Flattening bakes the inner stack's planes (glyphs included) so the blit
     // below transplants the finished modal content into this layer's plane.
-    const inner = flattenPlanes(this.stack.paint(), interior);
+    // The top plane's retained presentations (a menu's selection highlight
+    // and scroll strip) stay unbaked: they are display lists the glasses
+    // animate, and baking one freezes it on its first frame. Lower planes'
+    // are baked so the top plane's raster still covers them.
+    const planes = this.stack.paint();
+    const top = planes[planes.length - 1]!;
+    const inner = flattenPlanes(planes.map((plane) => plane === top ? { ...plane, image: plane.image.withDrawsBaked(false) } : plane), interior);
     const rect = modalRect();
-    image.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, SHELL_OPAQUE_BLACK, 8);
-    image.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 110, 8);
-    image.bitBlt(inner, rect.x + MODAL_PADDING, rect.y + MODAL_PADDING, { transparentZero: true });
+    const innerX = rect.x + MODAL_PADDING, innerY = rect.y + MODAL_PADDING;
+    image.fillRect(rect.x, rect.y, rect.width, rect.height, SHELL_OPAQUE_BLACK);
+    image.drawRect(rect.x, rect.y, rect.width, rect.height, 110);
+    image.bitBlt(inner, innerX, innerY, { transparentZero: true });
+    top.image.copyPresentationsInto(image, innerX + top.x, innerY + top.y);
     return image;
   }
 
   async handleInput(event: InputEvent, _ctx: LayerContext): Promise<void> {
+    this.hooks.input?.(event);
     await this.stack.handleInput(event);
   }
 }

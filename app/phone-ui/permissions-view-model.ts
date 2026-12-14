@@ -1,10 +1,9 @@
+import { iosBluetooth } from "../native/ios-bluetooth";
 import { Application, Dialogs, EventData, Frame, Observable, View } from "@nativescript/core";
 
 import {
-  ensureCalendarPermission,
   ensureFineLocationPermission,
   hasBlePermissions,
-  hasCalendarPermission,
   hasFineLocationPermission,
   hasMicrophonePermission,
   hasPostNotificationsPermission,
@@ -12,8 +11,13 @@ import {
   requestMicrophonePermission,
   requestPostNotificationsPermission,
 } from "../g2/android-permissions";
+import { ensureCalendarPermission, hasCalendarPermission } from "../native/calendar-permissions";
 import { isIgnoringBatteryOptimizations, requestIgnoreBatteryOptimizations } from "../native/battery-optimization";
+import { hasAllFilesAccess, requestAllFilesAccess } from "../native/file-access";
 import { isNotificationListenerEnabled, requestNotificationListenerAccess } from "../native/notification-access";
+import { mediaControllerBridge } from "../native/media-controller";
+import { finishOnboardingNavigation } from "./onboarding-navigation";
+import { isPreviewOnlyMode, setOnboardingCompleted } from "./onboarding-state";
 
 type PermissionDefinition = {
   id: string;
@@ -26,11 +30,12 @@ type PermissionDefinition = {
 };
 
 /**
- * Battery Optimization and Read Notifications are not runtime permissions:
- * their request() opens a system screen, so the granted state can only be
- * re-checked when the app resumes (the page refreshes on Application.resume).
+ * Battery Optimization, Read Notifications and All Files Access are not
+ * runtime permissions: their request() opens a system screen, so the granted
+ * state can only be re-checked when the app resumes (the page refreshes on
+ * Application.resume).
  */
-const PERMISSIONS: PermissionDefinition[] = [
+const ANDROID_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "nearby-devices",
     title: "Nearby Devices",
@@ -89,7 +94,34 @@ const PERMISSIONS: PermissionDefinition[] = [
     isGranted: hasCalendarPermission,
     request: ensureCalendarPermission,
   },
+  {
+    id: "all-files-access",
+    title: "All Files Access",
+    description: "Needed to browse and view files in the Files app on the glasses.",
+    optional: true,
+    isGranted: hasAllFilesAccess,
+    request: requestAllFilesAccess,
+  },
 ];
+
+const PERMISSIONS: PermissionDefinition[] = global.isIOS ? [{
+  id: "nearby-devices", title: "Nearby Devices",
+  description: "Needed to communicate with your smart glasses over Bluetooth.", optional: false,
+  isGranted: () => iosBluetooth().isAuthorized(),
+  request: () => iosBluetooth().ensureReady(),
+}, {
+  id: "calendar", title: "Calendar",
+  description: "Optional: display upcoming events in Calendar and Glanceboard on your glasses. Choose Full Access when asked.",
+  optional: true,
+  isGranted: hasCalendarPermission,
+  request: ensureCalendarPermission,
+}, {
+  id: "apple-music", title: "Apple Music",
+  description: "Optional: show and control what's playing in Apple Music, and play your music library, from the glasses.",
+  optional: true,
+  isGranted: () => mediaControllerBridge.hasAccess(),
+  request: () => mediaControllerBridge.requestAccess(),
+}] : ANDROID_PERMISSIONS;
 
 /** One Repeater card: the permission's copy plus the display-only fields the XML binds. */
 export type PermissionCardItem = {
@@ -102,7 +134,7 @@ export type PermissionCardItem = {
 };
 
 /**
- * The Permissions screen: one card per Android permission Faceclaw uses, with
+ * The Permissions screen: one card per permission Faceclaw uses, with
  * a checkmark when it is already granted and tap-to-grant otherwise. Reached
  * both from onboarding (between the disclaimer and the firmware step) and from
  * the main-screen menu.
@@ -111,6 +143,7 @@ export class PermissionsViewModel extends Observable {
   private readonly onboarding: boolean;
   private _cards: PermissionCardItem[] = [];
   private requesting = false;
+  private stopWatchingBluetooth: (() => void) | null = null;
 
   constructor(options?: { onboarding?: boolean }) {
     super();
@@ -119,18 +152,28 @@ export class PermissionsViewModel extends Observable {
   }
 
   /**
-   * Battery Optimization and Read Notifications grant flows leave the app for
-   * a system screen; re-check everything whenever the app comes back.
+   * Battery Optimization, Read Notifications and All Files Access grant flows
+   * leave the app for a system screen; re-check everything whenever the app
+   * comes back.
    */
   private readonly onAppResume = (): void => this.refresh();
 
   onPageLoaded(): void {
     Application.on(Application.resumeEvent, this.onAppResume);
+    // The answer to the Bluetooth prompt can arrive after request() has stopped
+    // waiting for it, and with no resume to re-check on.
+    if (global.isIOS) {
+      this.stopWatchingBluetooth = iosBluetooth().onEvent((event) => {
+        if (event.kind === "state") this.refresh();
+      });
+    }
     this.refresh();
   }
 
   onPageUnloaded(): void {
     Application.off(Application.resumeEvent, this.onAppResume);
+    this.stopWatchingBluetooth?.();
+    this.stopWatchingBluetooth = null;
   }
 
   // --- observable properties -------------------------------------------------
@@ -144,8 +187,9 @@ export class PermissionsViewModel extends Observable {
   }
 
   get instructions(): string {
+    if (global.isIOS) return "Faceclaw uses Bluetooth to communicate with your smart glasses. Calendar and Apple Music access are optional. Tap a card to allow access; a checkmark means access is allowed.";
     return this.onboarding
-      ? "Faceclaw uses these Android permissions. Tap a card to grant one; a checkmark means it is already granted. " +
+      ? `Faceclaw uses these ${global.isIOS ? "iOS" : "Android"} permissions. Tap a card to grant one; a checkmark means it is already granted. ` +
           "Optional permissions can also be granted later, from the Permissions item in the main-screen menu."
       : "Tap a card to grant a permission; a checkmark means it is already granted.";
   }
@@ -196,6 +240,13 @@ export class PermissionsViewModel extends Observable {
         });
         if (!proceed) return;
       }
+      if (isPreviewOnlyMode()) {
+        // Preview Only was chosen on Your Devices: with no glasses to set up,
+        // this is the last page.
+        setOnboardingCompleted(true);
+        finishOnboardingNavigation();
+        return;
+      }
       // Continue the onboarding chain at the Custom Firmware Required step.
       Frame.topmost()?.navigate({
         moduleName: "phone-ui/onboarding-page",
@@ -216,7 +267,8 @@ export class PermissionsViewModel extends Observable {
     this.requesting = true;
     try {
       await definition.request();
-    } catch {
+    } catch (error) {
+      if (global.isIOS) await Dialogs.alert({ title: `${definition.title} Unavailable`, message: String((error as Error).message ?? error), okButtonText: "OK" });
       // A denial simply leaves the card unchecked; the user can tap again.
     } finally {
       this.requesting = false;

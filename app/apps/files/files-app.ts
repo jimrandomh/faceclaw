@@ -2,6 +2,8 @@ import { readTextFile, type DirectoryEntry } from "../../native/file-access";
 import { isFontFile } from "../../native/font-files";
 import { installFontFile, isFontInstalled } from "../../graphics/installed-fonts";
 import { isDecodableImageFile } from "../../native/image-files";
+import { isMicRecordingFile } from "../../native/mic-recording";
+import { isPlayableVideoFile } from "../../native/video-player";
 import { readEvenHubPackageManifest } from "../evenhub/installed-apps";
 import { EvenHubPermissionDialogLayer } from "../evenhub/permission-dialog";
 import { FileBrowserLayer } from "./file-browser";
@@ -35,17 +37,23 @@ export type FilesAppOptions = InProcessAppOptions & {
   installEhpkApp: (path: string) => Promise<void> | void;
   /** Open a font file's previewer as its own shell window. */
   openFontWindow: (title: string, path: string) => void;
+  /** Open a video file's player (settings panel first) as its own shell window. */
+  openVideoWindow: (title: string, path: string) => void;
+  /** Replay a recording (.mka) through Transcribe, in a window of its own. */
+  openRecordingInTranscribe: (title: string, path: string) => void;
 };
 
 /**
  * The Files app's launcher-opened window: a file browser over Places
  * (bookmarks and storage roots). Picking any file opens an info dialog with
- * metadata plus, for viewable types (text, images), the open actions.
+ * metadata plus, for viewable types (text, images, video), the open actions.
  */
 export function createFilesAppWindow(options: FilesAppOptions): InProcessWindow {
   let created: InProcessWindow | null = null;
   const browser = new FileBrowserLayer({
-    isSupportedFile: (name) => TEXT_FILE.test(name) || isDecodableImageFile(name) || EHPK_FILE.test(name) || isFontFile(name),
+    isSupportedFile: (name) =>
+      TEXT_FILE.test(name) || isFontFile(name) || EHPK_FILE.test(name) ||
+      (!global.isIOS && (isDecodableImageFile(name) || isPlayableVideoFile(name) || isMicRecordingFile(name))),
     // The browser handles double-click itself (up a level), so it is not
     // wrapped in YieldAtRootLayer; it yields explicitly from the top level.
     onLeave: () => shell.yieldFocusToSidebar(),
@@ -170,6 +178,7 @@ function confirmEhpkPermissions(ctx: LayerContext, entry: DirectoryEntry, procee
  * window for viewable types, empty for everything else (metadata only).
  */
 function fileOpenActions(entry: DirectoryEntry, options: FilesAppOptions): FileInfoAction[] {
+  if (global.isIOS && !TEXT_FILE.test(entry.name) && !isFontFile(entry.name) && !EHPK_FILE.test(entry.name)) return [];
   if (TEXT_FILE.test(entry.name)) {
     return [
       {
@@ -191,7 +200,7 @@ function fileOpenActions(entry: DirectoryEntry, options: FilesAppOptions): FileI
     ];
   }
   if (EHPK_FILE.test(entry.name)) {
-    return [
+    const actions: FileInfoAction[] = [
       {
         label: "Run app",
         onSelect: (ctx) => {
@@ -209,6 +218,7 @@ function fileOpenActions(entry: DirectoryEntry, options: FilesAppOptions): FileI
         },
       },
     ];
+    return actions;
   }
   if (isDecodableImageFile(entry.name)) {
     return [
@@ -224,6 +234,28 @@ function fileOpenActions(entry: DirectoryEntry, options: FilesAppOptions): FileI
         onSelect: (ctx) => {
           ctx.stack.pop();
           options.openImageWindow(entry.name, entry.path);
+        },
+      },
+    ];
+  }
+  if (isMicRecordingFile(entry.name)) {
+    return [
+      {
+        label: "Open in Transcribe",
+        onSelect: (ctx) => {
+          ctx.stack.pop();
+          options.openRecordingInTranscribe(entry.name, entry.path);
+        },
+      },
+    ];
+  }
+  if (isPlayableVideoFile(entry.name)) {
+    return [
+      {
+        label: "Play video",
+        onSelect: (ctx) => {
+          ctx.stack.pop();
+          options.openVideoWindow(entry.name, entry.path);
         },
       },
     ];

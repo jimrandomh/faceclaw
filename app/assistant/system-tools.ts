@@ -1,17 +1,18 @@
-import { readUpcomingEvents, type CalendarEvent } from "../native/calendar";
+import { readUpcomingEventsAsync } from "../native/calendar";
+import { hasCalendarPermission } from "../native/calendar-permissions";
 import { mediaControllerBridge } from "../native/media-controller";
+import { spotifyService } from "../native/spotify";
 import { dismissNotification, readActiveNotifications } from "../native/notification-icons";
+import { timeFormatSetting } from "../ui/dashboard-settings";
 import { shell } from "../ui/shell/shell";
 import { toolRegistry, type ToolRegistry, type ToolResult } from "./tool-registry";
+import { formatDateTime, formatEvent } from "./date-format";
 
 /**
  * Registers the always-available system tools into the registry. Called once at
  * startup. These wrap shell state and the existing native bridges (calendar,
  * media, notifications); nothing here needs an app window to be open.
  */
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 let registered = false;
 
@@ -58,7 +59,7 @@ export function registerSystemTools(registry: ToolRegistry = toolRegistry): void
     {
       name: "calendar.list_events",
       description:
-        "List the user's upcoming calendar events. Returns events from now forward, ordered by start time.",
+        "List the user's upcoming calendar events. Returns events that haven't ended yet (including ones in progress), ordered by start time.",
       inputSchema: {
         type: "object",
         properties: {
@@ -71,12 +72,18 @@ export function registerSystemTools(registry: ToolRegistry = toolRegistry): void
         additionalProperties: false,
       },
     },
-    (args) => {
+    async (args) => {
+      if (!hasCalendarPermission()) return err("Calendar access is not granted. Open Calendar or Permissions on your phone to allow access.");
       const withinHours = clampNumber(args?.within_hours, 1, 24 * 60, 168);
       const maxEvents = clampNumber(args?.max_events, 1, 50, 10);
-      const events = readUpcomingEvents(maxEvents, withinHours * 60 * 60 * 1000);
-      if (!events.length) return ok("No upcoming events in that window.");
-      return ok(events.map(formatEvent).join("\n"));
+      try {
+        const events = await readUpcomingEventsAsync(maxEvents, withinHours * 60 * 60 * 1000);
+        if (!events.length) return ok("No upcoming events in that window.");
+        const twelveHour = twelveHourClock();
+        return ok(events.map((event) => formatEvent(event, twelveHour)).join("\n"));
+      } catch {
+        return err("Calendar events could not be read. Check calendar access on your phone and try again.");
+      }
     },
   );
 
@@ -87,7 +94,11 @@ export function registerSystemTools(registry: ToolRegistry = toolRegistry): void
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       proactive: true,
     },
-    () => ok(describeNowPlaying()),
+    async () => {
+      // Spotify's state is polled only while something shows it.
+      await mediaControllerBridge.refresh?.();
+      return ok(describeNowPlaying());
+    },
   );
 
   registry.registerSystemTool(
@@ -97,6 +108,7 @@ export function registerSystemTools(registry: ToolRegistry = toolRegistry): void
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     async () => {
+      await mediaControllerBridge.refresh?.();
       const state = mediaControllerBridge.snapshot();
       if (!state.canPlayPause) return err("No media session can be controlled right now.");
       await mediaControllerBridge.playPause();
@@ -111,12 +123,55 @@ export function registerSystemTools(registry: ToolRegistry = toolRegistry): void
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     async () => {
+      await mediaControllerBridge.refresh?.();
       const state = mediaControllerBridge.snapshot();
       if (!state.canSkipNext) return err("The current media session can't skip to the next track.");
       await mediaControllerBridge.skipNext();
       return ok("Skipped to the next track.");
     },
   );
+
+  const spotify = spotifyService();
+  if (spotify) {
+    registry.register({
+      spec: {
+        name: "media.spotify_play",
+        description:
+          "Search Spotify and start playing the best match on the user's Spotify (this phone or another of their Spotify devices). Use for requests like \"play Daft Punk\" (artist), \"play the album Discovery\" (album) or \"play Harder Better Faster Stronger\" (track).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "What to search for, e.g. an artist, album, song or playlist name." },
+            kind: {
+              type: "string",
+              enum: ["track", "album", "artist", "playlist"],
+              description: "What kind of thing to play (default track).",
+            },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        availability: "always",
+        // Search, then play (with a device lookup when none is active).
+        timeoutMs: 20_000,
+      },
+      handler: async (args) => {
+        const query = String(args?.query ?? "").trim();
+        if (!query) return err("media.spotify_play requires a query");
+        const kind = ["track", "album", "artist", "playlist"].includes(args?.kind) ? args.kind : "track";
+        try {
+          return ok(`Playing ${await spotify.playSearch(query, kind)} on Spotify.`);
+        } catch (error) {
+          return err(String((error as Error)?.message ?? error));
+        }
+      },
+      // Offered once signed in from the Music app menu.
+      isAvailable: () => spotify.account() !== null,
+    });
+  }
+
+  // Android notification tools are still platform-specific.
+  if (global.isIOS) return;
 
   registry.registerSystemTool(
     {
@@ -166,13 +221,19 @@ function describeState(): string {
     const charging = battery.headsetCharging ? ", charging" : "";
     parts.push(`Headset battery: ${battery.headset}%${charging}.`);
   }
-  parts.push(`Local time: ${formatDateTime(new Date())}.`);
+  if (battery.case !== null) {
+    // caseCharging is null while the glasses are out of the case: the level is the last one seen.
+    const detail = battery.caseCharging === null ? " (last reading, glasses not in the case)"
+      : battery.caseCharging ? ", charging" : "";
+    parts.push(`Charging case battery: ${battery.case}%${detail}.`);
+  }
+  parts.push(`Local time: ${formatDateTime(new Date(), twelveHourClock())}.`);
   return parts.join(" ");
 }
 
 function describeNowPlaying(): string {
   const state = mediaControllerBridge.snapshot();
-  if (!state.accessEnabled) return "Notification access isn't granted, so media state is unavailable.";
+  if (!state.accessEnabled) return `Media state is unavailable (${mediaControllerBridge.accessLabel.toLowerCase()}).`;
   if (state.playbackState === "playing" || state.playbackState === "paused") {
     const verb = state.playbackState === "playing" ? "Playing" : "Paused";
     const title = state.title || "(unknown title)";
@@ -183,33 +244,14 @@ function describeNowPlaying(): string {
   return "Nothing is currently playing.";
 }
 
-function formatEvent(event: CalendarEvent): string {
-  const when = event.allDay ? `${formatDate(new Date(event.startMs))} (all day)` : formatDateTime(new Date(event.startMs));
-  const location = event.location ? ` @ ${event.location}` : "";
-  return `- ${event.title || "(untitled)"} — ${when}${location}`;
+function twelveHourClock(): boolean {
+  return timeFormatSetting.get() === "12h";
 }
 
-function formatNotification(notification: { key: string; appName: string; title: string; text: string }): string {
-  const title = notification.title || "(no title)";
+function formatNotification(notification: { key: string; appName: string; title: string; text: string; customText?: string[] }): string {
+  const title = notification.title || notification.customText?.join(" ") || "(no title)";
   const body = notification.text ? `: ${notification.text}` : "";
   return `- [${notification.appName}] ${title}${body} (key: ${notification.key})`;
-}
-
-function formatDateTime(date: Date): string {
-  return `${formatDate(date)}, ${formatTime(date)}`;
-}
-
-function formatDate(date: Date): string {
-  return `${WEEKDAYS[date.getDay()]} ${MONTHS[date.getMonth()]} ${date.getDate()}`;
-}
-
-function formatTime(date: Date): string {
-  let hours = date.getHours();
-  const minutes = date.getMinutes().toString().padStart(2, "0");
-  const meridiem = hours >= 12 ? "PM" : "AM";
-  hours = hours % 12;
-  if (hours === 0) hours = 12;
-  return `${hours}:${minutes} ${meridiem}`;
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {

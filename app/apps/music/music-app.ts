@@ -1,34 +1,57 @@
 import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { GrayImage } from "../../graphics/image";
+import { GrayImage, type UiFont } from "../../graphics/image";
 import { wrapText, truncateText } from "../../graphics/textwrap";
 import { clamp } from "../../util/numeric-util";
 import { directionalFallback, GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_SCROLL_DOWN, GESTURE_SCROLL_UP, type InputEvent, isDirectionalInput } from "../../ui/gestures";
-import { MenuLayer, drawSelectionHighlight, drawSubmenuIndicator } from "../../ui/menu";
-import { lineStep, tightRowHeight } from "../../ui/metrics";
+import { MenuLayer, drawSubmenuIndicator } from "../../ui/menu";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
+import { centeredTextY, lineStep, tightRowHeight } from "../../ui/metrics";
 import { mediaControllerBridge, type MediaControllerState, type MediaQueueItem } from "../../native/media-controller";
 import { mediaBrowserBridge, type MediaBrowserApp } from "../../native/media-browser";
+import { spotifyService } from "../../native/spotify";
 import { MediaBrowseLayer } from "./media-browse";
 import { MusicSettingsLayer } from "./music-settings";
+import { metadataLineBudget, metadataLines, nowPlayingHeader, TITLE_GAP } from "./now-playing-layout";
+import { spotifyMenuItem } from "./spotify-menu";
 import { Layer, type LayerContext, type PaintBelow } from "../../ui/layers";
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
+import type { Viewport } from "../../ui/viewport";
 
 export const MUSIC_WINDOW_ID = "music";
 export const MUSIC_SURFACE_ID = "window:music";
 
-const ART_SIZE = 112;
-const ART_X = 8; // left margin matches the top margin
-const ART_Y = 8;
-const META_X = ART_X + ART_SIZE + 14;
-const PROGRESS_TIME_Y = ART_Y + 100;
-const PROGRESS_BAR_Y = ART_Y + 116;
-const LIST_TOP = 136;
-/** Gap between the menus' last row band and the viewport bottom. */
-const LIST_BOTTOM_MARGIN = 4;
-const ACTION_X = 22;
+/**
+ * The outline hugging the album art. It is the outermost thing the
+ * now-playing page draws toward the window's top and left edges, so it sits
+ * at the padding suggested for them and the art just inside it. The art's
+ * size, and where the progress bar and the lists sit under it, depend on the
+ * window's height (now-playing-layout.ts).
+ */
+const ART_FRAME = 1;
+/** Gap between the art and the metadata column. */
+const META_GAP = 14;
+/** The metadata's first line, down from the art's top. */
+const META_OFFSET_Y = 2;
+/** Clear rows between the time labels' baseline (digits have no descenders) and the bar. */
+const PROGRESS_TIME_GAP = 3;
 const ACTION_WIDTH = 154;
-const COLUMN_DIVIDER_X = 190;
-const QUEUE_X = 204;
+/** Horizontal inset of row text from its selection box. */
+const LIST_TEXT_INSET = 6;
+/** The actions column's selection boxes, which start at the window's left padding. */
+const ACTION_BOX_WIDTH = ACTION_WIDTH + 2 * LIST_TEXT_INSET - 4;
+/** The column divider and the queue's selection boxes, right of the actions column's left edge. */
+const COLUMN_DIVIDER_OFFSET_X = 174;
+const QUEUE_OFFSET_X = 182;
+/** Width of the bar Menu.drawScrollbar draws, and the room kept for it right of a list's rows. */
+const SCROLLBAR_WIDTH = 3;
+const SCROLLBAR_GUTTER = 6;
+/** How far the setup prompt's text is indented from its hint line. */
+const PROMPT_INDENT = 4;
+/** Gap between the no-session page's status line, its prompt and its list. */
+const SECTION_GAP = 6;
 const PLAYLIST_ACTION_INDEX = 1;
+/** Minimum room for the dim artist after a queue row's title; less and it is left off. */
+const QUEUE_SUBTITLE_MIN_WIDTH = 40;
 
 type MusicAction =
   | { kind: "play-pause"; label: string; enabled: boolean }
@@ -36,24 +59,59 @@ type MusicAction =
   | { kind: "next"; label: string; enabled: boolean }
   | { kind: "volume"; label: string; enabled: boolean }
   | { kind: "playlist"; label: string; enabled: boolean }
-  | { kind: "browse"; label: string; enabled: boolean };
+  | { kind: "browse"; label: string; enabled: boolean }
+  /** A player-specific action from the state's customActions (Spotify's shuffle / repeat / like). */
+  | { kind: "custom"; label: string; enabled: boolean; action: string };
 
 type FocusColumn = "actions" | "playlist";
 
 /**
  * Music controller app: metadata + album art + transport controls for the
- * active Android media session (any player that publishes one), plus the
- * player's queue when it exposes one (scroll to a track, click to jump).
+ * active Android media session (any player that publishes one) or, on iOS,
+ * the Apple Music system player; on both, Spotify through its Web API once
+ * signed in from the window menu (optional on Android, where it adds
+ * library browsing, shuffle / repeat / like and Spotify on other devices),
+ * plus the player's queue when it exposes one
+ * (scroll to a track, click to jump). With no session, the front page lists
+ * the apps whose library can be browsed (click one to open its
+ * MediaBrowseLayer).
  */
 class MusicAppLayer implements Layer {
   // Watch swipes skip tracks: right = next, left = previous.
   readonly acceptsDirectional = true;
   private focusColumn: FocusColumn = "actions";
-  private selectedActionIndex = 0;
-  private selectedQueueIndex = 0;
-  private queueScrollRow = 0;
+  private readonly actionsMenu = new Menu<MusicAction>({
+    wrap: true,
+    rowGap: 1,
+    highlight: { radius: 4 },
+    getHeight: () => tightRowHeight(getDefaultSmallFont()),
+    draw: (args) => this.drawAction(args),
+  });
+  private readonly queueMenu = new Menu<MediaQueueItem>({
+    wrap: false,
+    rowGap: 1,
+    highlight: { radius: 4 },
+    getHeight: () => tightRowHeight(getDefaultSmallFont()),
+    draw: (args) => this.drawQueueItem(args),
+  });
+  /** The no-session front page's picker of apps whose library can be browsed. */
+  private readonly libraryMenu = new Menu<MediaBrowserApp>({
+    wrap: false,
+    rowGap: 1,
+    highlight: { radius: 4 },
+    getHeight: () => tightRowHeight(getDefaultSmallFont()),
+    draw: (args) => this.drawLibraryApp(args),
+  });
+  /**
+   * Whether the browsable-app list has been re-queried since the no-session
+   * page last appeared (apps installed since the cached query then show up).
+   */
+  private libraryAppsFresh = false;
   private art: GrayImage | null = null;
-  private artKey = "";
+  /** The size `art` was fetched at; -1 = not fetched yet. */
+  private artSize = -1;
+  /** The artVersion `art` was fetched for; -1 = not fetched yet. */
+  private artVersion = -1;
 
   isPlaylistFocused(): boolean {
     return this.focusColumn === "playlist";
@@ -61,146 +119,152 @@ class MusicAppLayer implements Layer {
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const viewport = ctx.stack.getBaseSize();
+    const { width, height, padding } = viewport;
     const image = new GrayImage(width, height, 0);
     const media = mediaControllerBridge.snapshot();
 
     if (!media.accessEnabled) {
-      const lines = wrapText(
-        font,
-        "Notification access is required to control Android media sessions. Tap to open settings.",
-        width - 48,
-      );
+      // The hint line sits at the window's left and bottom padding; the
+      // prompt is indented from it, as far from the right padding as the left.
+      const lines = wrapText(font, mediaControllerBridge.accessPrompt, width - padding.left - padding.right - 2 * PROMPT_INDENT);
       for (let index = 0; index < lines.length; index++) {
-        image.drawText(font, 24, 16 + index * lineStep(font), lines[index]!, 180);
+        image.drawText(font, padding.left + PROMPT_INDENT, padding.top + index * lineStep(font), lines[index]!, 180);
       }
-      image.drawText(font, 20, height - 16, `${GESTURE_CLICK} open settings`, 110);
+      image.drawText(font, padding.left, height - padding.bottom - font.lineHeight, `${GESTURE_CLICK} ${mediaControllerBridge.accessAction}`, 110);
       return image;
     }
+
+    // Lists' selection boxes start at the window's left padding and stop
+    // short of the scrollbar, which hugs the right padding.
+    const listX = padding.left;
+    const rowsRight = width - padding.right - SCROLLBAR_GUTTER;
+    const focused = ctx.stack.isFocused();
 
     if (!media.available) {
-      image.drawText(font, 24, 16, "No active media session.", 180);
-      if (mediaBrowserBridge.listBrowsableApps().length) {
-        image.drawText(font, 24, 22 + lineStep(font), "Click to browse a music app's library,", 150);
-        image.drawText(font, 24, 22 + 2 * lineStep(font), "or start playback on the phone.", 150);
-        image.drawText(font, 20, height - 16, `${GESTURE_CLICK} browse`, 110);
-      } else {
-        image.drawText(font, 24, 22 + lineStep(font), "Start playback in another app on the phone.", 150);
+      const apps = mediaBrowserBridge.listBrowsableApps(!this.libraryAppsFresh);
+      this.libraryAppsFresh = true;
+      this.libraryMenu.setItems(apps);
+      // The text lines up with the picker's row text.
+      const textX = listX + LIST_TEXT_INSET;
+      const textWidth = rowsRight - listX - 2 * LIST_TEXT_INSET;
+      image.drawText(font, textX, padding.top, global.isIOS ? media.status || "Nothing is playing." : "No active media session.", 180);
+      const prompt = global.isIOS
+        ? "Browse your library, or start playback on the phone."
+        : apps.length
+          ? "Browse a music app's library, or start playback on the phone."
+          : "Start playback in another app on the phone.";
+      let y = padding.top + lineStep(font) + SECTION_GAP;
+      for (const line of wrapText(font, prompt, textWidth)) {
+        image.drawText(font, textX, y, line, 150);
+        y += lineStep(font);
+      }
+      // Why the last command failed (e.g. playing from the Spotify library with no device open).
+      for (const line of media.notice ? wrapText(font, media.notice, textWidth) : []) {
+        image.drawText(font, textX, y, line, 200);
+        y += lineStep(font);
+      }
+      if (apps.length) {
+        paintListToBottomEdge(image, this.libraryMenu, { x: listX, top: y + SECTION_GAP, width: rowsRight - listX }, viewport, focused, true);
       }
       return image;
     }
+    this.libraryAppsFresh = false;
 
-    this.drawArt(image, media);
+    const header = nowPlayingHeader(height);
+    const artX = padding.left + ART_FRAME;
+    const artY = padding.top + ART_FRAME;
+    this.drawArt(image, media, artX, artY, header.artSize);
 
-    const metaWidth = width - META_X - 24;
+    // The metadata column and the progress bar end at the window's right padding.
+    const metaX = artX + header.artSize + META_GAP;
+    const metaWidth = width - padding.right - metaX;
     const metaStep = lineStep(font) + 1;
-    const metaTop = ART_Y + 2;
-    // Line budget above the progress-bar time line: the layout is five slots
-    // (title, second title line, artist, album, player app); when the font is
-    // too large for all five, the title gets one truncated line instead of
-    // wrapping to two, and the rest shift up a slot.
-    const maxLines = Math.floor((PROGRESS_TIME_Y - metaTop - 4 - font.lineHeight) / metaStep) + 1;
-    const titleSlots = maxLines >= 5 ? 2 : 1;
+    const metaTop = artY + META_OFFSET_Y;
+    const progressBarY = artY + header.progressBarOffsetY;
+    // The lines that fit above the progress bar's time labels: all five
+    // (title, second title line, artist, album, player app) where the font
+    // and the header leave room, else fewer (see metadataLines).
+    const lines = metadataLines(metadataLineBudget(font.lineHeight, metaStep, metaTop, progressTimeY(font, progressBarY)));
     const title = media.title || "Unknown title";
     const titleLines =
-      titleSlots === 2 ? wrapText(font, title, metaWidth).slice(0, 2) : [truncateText(font, title, metaWidth)];
+      lines.titleLines === 2 ? wrapText(font, title, metaWidth).slice(0, 2) : [truncateText(font, title, metaWidth)];
     for (let index = 0; index < titleLines.length; index++) {
-      image.drawText(font, META_X, metaTop + index * metaStep, titleLines[index]!, 230);
+      image.drawText(font, metaX, metaTop + index * metaStep, titleLines[index]!, 230);
     }
-    image.drawText(font, META_X, metaTop + 4 + titleSlots * metaStep, media.artist || "Unknown artist", 180);
-    if (media.album) {
-      image.drawText(font, META_X, metaTop + 4 + (titleSlots + 1) * metaStep, truncateText(font, media.album, metaWidth), 150);
+    // Under the title's lines, a slot each: artist, album, then the player
+    // app or, for a few seconds, why a command failed. That notice takes the
+    // last slot there is, in place of what was on it, when the player's is gone.
+    const slotY = (slot: number) => metaTop + TITLE_GAP + (lines.titleLines + slot) * metaStep;
+    const noticeSlot = media.notice ? (lines.player ? 2 : lines.album ? 1 : 0) : -1;
+    if (noticeSlot !== 0) image.drawText(font, metaX, slotY(0), media.artist || "Unknown artist", 180);
+    if (lines.album && noticeSlot !== 1 && media.album) {
+      image.drawText(font, metaX, slotY(1), truncateText(font, media.album, metaWidth), 150);
     }
-    image.drawText(
-      font,
-      META_X,
-      metaTop + 4 + (titleSlots + 2) * metaStep,
-      truncateText(font, media.appName || media.packageName, metaWidth),
-      110,
-    );
-    this.drawProgress(image, media, metaWidth);
+    if (noticeSlot >= 0) {
+      image.drawText(font, metaX, slotY(noticeSlot), truncateText(font, media.notice, metaWidth), 200);
+    } else if (lines.player) {
+      image.drawText(font, metaX, slotY(2), truncateText(font, media.appName || media.packageName, metaWidth), 110);
+    }
+    this.drawProgress(image, media, metaX, progressBarY, metaWidth);
 
     const queue = mediaControllerBridge.getQueue();
     const actions = this.buildActions(media, queue);
     this.reconcileSelection(actions, queue);
-    const listHeight = height - LIST_TOP - LIST_BOTTOM_MARGIN;
-    const rowH = tightRowHeight(font);
-    const visibleRows = Math.max(1, (listHeight / rowH) | 0);
-    if (this.selectedQueueIndex < this.queueScrollRow) {
-      this.queueScrollRow = this.selectedQueueIndex;
-    } else if (this.selectedQueueIndex >= this.queueScrollRow + visibleRows) {
-      this.queueScrollRow = this.selectedQueueIndex - visibleRows + 1;
-    }
-    this.queueScrollRow = clamp(this.queueScrollRow, 0, Math.max(0, queue.length - visibleRows));
+    const listTop = artY + header.listOffsetY;
+    paintListToBottomEdge(image, this.actionsMenu, { x: listX, top: listTop, width: ACTION_BOX_WIDTH }, viewport,
+      focused && this.focusColumn === "actions");
 
-    for (let index = 0; index < actions.length; index++) {
-      const action = actions[index]!;
-      const y = LIST_TOP + index * rowH;
-      const selected = index === this.selectedActionIndex;
-      const highlightX = ACTION_X - 6;
-      const highlightY = y - 1;
-      const highlightWidth = ACTION_WIDTH + 8;
-      const highlightHeight = rowH - 1;
-      if (selected) {
-        drawSelectionHighlight(
-          image,
-          highlightX,
-          highlightY,
-          highlightWidth,
-          highlightHeight,
-          ctx.stack.isFocused() && this.focusColumn === "actions",
-          4,
-        );
-      }
-      const value = !action.enabled ? (selected ? 130 : 90) : selected ? 255 : 200;
-      image.drawText(font, ACTION_X, y + 1, truncateText(font, action.label, ACTION_WIDTH - 16), value);
-      if ((action.kind === "playlist" || action.kind === "browse") && action.enabled) {
-        drawSubmenuIndicator(image, font, highlightX, highlightY, highlightWidth, highlightHeight, value);
-      }
-    }
-
-    image.drawLine(COLUMN_DIVIDER_X, LIST_TOP - 3, COLUMN_DIVIDER_X, height - LIST_BOTTOM_MARGIN - 3, 45);
+    // The divider is fixed, so it stops at the window's bottom padding.
+    const dividerX = listX + COLUMN_DIVIDER_OFFSET_X;
+    const dividerBottom = height - padding.bottom - 1;
+    if (dividerBottom > listTop) image.drawLine(dividerX, listTop - 3, dividerX, dividerBottom, 45);
+    const queueX = listX + QUEUE_OFFSET_X;
     if (!queue.length) {
-      image.drawText(font, QUEUE_X, LIST_TOP + 1, "Playlist unavailable", 90);
+      image.drawText(font, queueX + LIST_TEXT_INSET, listTop + 1, "Playlist unavailable", 90);
     } else {
-      const queueWidth = width - QUEUE_X - 20;
-      const lastVisible = Math.min(queue.length, this.queueScrollRow + visibleRows);
-      for (let index = this.queueScrollRow; index < lastVisible; index++) {
-        const item = queue[index]!;
-        const y = LIST_TOP + (index - this.queueScrollRow) * rowH;
-        const selected = index === this.selectedQueueIndex;
-        if (selected) {
-          drawSelectionHighlight(
-            image,
-            QUEUE_X - 6,
-            y - 1,
-            queueWidth + 8,
-            rowH - 1,
-            ctx.stack.isFocused() && this.focusColumn === "playlist",
-            4,
-          );
-        }
-        const label = `${item.active ? "> " : "  "}${item.title || "(untitled)"}`;
-        image.drawText(font, QUEUE_X, y + 1, truncateText(font, label, queueWidth - 4), selected ? 255 : 200);
-      }
-      if (queue.length > visibleRows) {
-        const trackHeight = visibleRows * rowH - 4;
-        const trackX = width - 12;
-        image.fillRect(trackX, LIST_TOP, 3, trackHeight, 30);
-        const thumbHeight = Math.max(8, (trackHeight * visibleRows / queue.length) | 0);
-        const maxScrollRow = queue.length - visibleRows;
-        const thumbY = LIST_TOP + (((trackHeight - thumbHeight) * this.queueScrollRow / maxScrollRow) | 0);
-        image.fillRect(trackX, thumbY, 3, thumbHeight, 120);
-      }
+      paintListToBottomEdge(image, this.queueMenu, { x: queueX, top: listTop, width: rowsRight - queueX }, viewport,
+        focused && this.focusColumn === "playlist", true);
     }
 
     return image;
   }
 
+  private drawAction({ image, item: action, x, y, width, height, selected }: MenuDrawArgs<MusicAction>): void {
+    const font = getDefaultSmallFont();
+    const value = !action.enabled ? (selected ? 130 : 90) : selected ? 255 : 200;
+    image.drawText(font, x + LIST_TEXT_INSET, centeredTextY(font, y, height), truncateText(font, action.label, ACTION_WIDTH - 16), value);
+    if ((action.kind === "playlist" || action.kind === "browse") && action.enabled) {
+      drawSubmenuIndicator(image, font, x, y, width, height, value);
+    }
+  }
+
+  private drawLibraryApp({ image, item: app, x, y, width, height, selected }: MenuDrawArgs<MediaBrowserApp>): void {
+    const font = getDefaultSmallFont();
+    const value = selected ? 255 : 200;
+    image.drawText(font, x + LIST_TEXT_INSET, centeredTextY(font, y, height), truncateText(font, app.appName, width - 2 * LIST_TEXT_INSET - 16), value);
+    drawSubmenuIndicator(image, font, x, y, width, height, value);
+  }
+
+  private drawQueueItem({ image, item, x, y, width, height, selected }: MenuDrawArgs<MediaQueueItem>): void {
+    const font = getDefaultSmallFont();
+    const label = `${item.active ? "> " : "  "}${item.title || "(untitled)"}`;
+    const textWidth = width - 2 * LIST_TEXT_INSET;
+    const textY = centeredTextY(font, y, height);
+    const title = truncateText(font, label, textWidth);
+    image.drawText(font, x + LIST_TEXT_INSET, textY, title, selected ? 255 : 200);
+    // The artist, dimmer, in whatever room the title leaves.
+    const subtitleX = font.measureText(`${label}  `);
+    if (item.subtitle && title === label && textWidth - subtitleX >= QUEUE_SUBTITLE_MIN_WIDTH) {
+      image.drawText(font, x + LIST_TEXT_INSET + subtitleX, textY,
+        truncateText(font, item.subtitle, textWidth - subtitleX), selected ? 150 : 110);
+    }
+  }
+
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
     if (event.type === "double-click" && this.focusColumn === "playlist") {
       this.focusColumn = "actions";
-      this.selectedActionIndex = PLAYLIST_ACTION_INDEX;
+      this.actionsMenu.select(PLAYLIST_ACTION_INDEX);
       return;
     }
     const media = mediaControllerBridge.snapshot();
@@ -210,15 +274,19 @@ class MusicAppLayer implements Layer {
     }
     if (!media.accessEnabled) {
       if (event.type === "click") {
-        mediaControllerBridge.openNotificationAccessSettings();
+        void mediaControllerBridge.requestAccess();
       } else if (event.type === "double-click") {
         ctx.stack.pop();
       }
       return;
     }
     if (!media.available) {
-      if (event.type === "click") {
-        this.openBrowse(ctx);
+      this.libraryMenu.setItems(mediaBrowserBridge.listBrowsableApps());
+      if (event.type === "scroll-up" || event.type === "scroll-down") {
+        await this.libraryMenu.handleInput(event);
+      } else if (event.type === "click") {
+        const app = this.libraryMenu.selectedItem;
+        if (app) this.pushLibraryBrowser(ctx, app);
       }
       return;
     }
@@ -237,41 +305,31 @@ class MusicAppLayer implements Layer {
       case "swipe-down":
         return this.handleInput({ type: "scroll-down", timestampMs: event.timestampMs }, ctx);
       case "scroll-up":
-        if (this.focusColumn === "playlist") {
-          this.selectedQueueIndex = Math.max(0, this.selectedQueueIndex - 1);
-        } else {
-          this.selectedActionIndex = (this.selectedActionIndex + actions.length - 1) % actions.length;
-        }
-        return;
       case "scroll-down":
-        if (this.focusColumn === "playlist") {
-          this.selectedQueueIndex = Math.min(Math.max(0, queue.length - 1), this.selectedQueueIndex + 1);
-        } else {
-          this.selectedActionIndex = (this.selectedActionIndex + 1) % actions.length;
-        }
+        await (this.focusColumn === "playlist" ? this.queueMenu : this.actionsMenu).handleInput(event);
         return;
       case "click": {
         if (this.focusColumn === "playlist") {
-          const item = queue[this.selectedQueueIndex];
+          const item = this.queueMenu.selectedItem;
           if (item) {
             await mediaControllerBridge.skipToQueueItem(item.id);
-            // The player rebuilds the queue with the chosen track at index 0.
-            this.selectedQueueIndex = 0;
-            this.queueScrollRow = 0;
+            // Android players rebuild the queue with the chosen track at index 0.
+            if (mediaControllerBridge.skipRebuildsQueue) this.queueMenu.select(0);
           }
           return;
         }
-        const action = actions[this.selectedActionIndex];
+        const action = this.actionsMenu.selectedItem;
         if (!action || !action.enabled) return;
         if (action.kind === "play-pause") await mediaControllerBridge.playPause();
         else if (action.kind === "previous") await mediaControllerBridge.skipPrevious();
         else if (action.kind === "next") await mediaControllerBridge.skipNext();
         else if (action.kind === "browse") this.openBrowse(ctx);
+        else if (action.kind === "custom") await mediaControllerBridge.sendCustomAction?.(action.action);
         else if (action.kind === "volume") {
           ctx.stack.push(new VolumeModalLayer(mediaControllerBridge.getMediaVolumePercent()));
         } else if (action.kind === "playlist") {
           const activeIndex = queue.findIndex((item) => item.active);
-          if (activeIndex >= 0) this.selectedQueueIndex = activeIndex;
+          if (activeIndex >= 0) this.queueMenu.select(activeIndex);
           this.focusColumn = "playlist";
         }
         return;
@@ -283,23 +341,15 @@ class MusicAppLayer implements Layer {
 
   /**
    * Open the media-library browser (the Android Auto MediaBrowserService
-   * path): with one browsable player installed go straight to its library,
-   * otherwise offer a picker first.
+   * path) from the now-playing page: with one browsable player installed go
+   * straight to its library, otherwise offer a picker first. (With no session
+   * the picker is the front page itself.)
    */
   private openBrowse(ctx: LayerContext): void {
     const apps = mediaBrowserBridge.listBrowsableApps(true);
     if (!apps.length) return;
-    const pushBrowser = (target: LayerContext, app: MediaBrowserApp) => {
-      target.stack.push(
-        new MediaBrowseLayer({
-          app,
-          onPlayed: (browseCtx) => browseCtx.stack.pop(),
-          onLeave: (browseCtx) => browseCtx.stack.pop(),
-        }),
-      );
-    };
     if (apps.length === 1) {
-      pushBrowser(ctx, apps[0]!);
+      this.pushLibraryBrowser(ctx, apps[0]!);
       return;
     }
     ctx.stack.push(
@@ -309,10 +359,20 @@ class MusicAppLayer implements Layer {
           label: app.appName,
           onSelect: (menuCtx: LayerContext) => {
             menuCtx.stack.pop();
-            pushBrowser(menuCtx, app);
+            this.pushLibraryBrowser(menuCtx, app);
           },
         })),
       ),
+    );
+  }
+
+  private pushLibraryBrowser(ctx: LayerContext, app: MediaBrowserApp): void {
+    ctx.stack.push(
+      new MediaBrowseLayer({
+        app,
+        onPlayed: (browseCtx) => browseCtx.stack.pop(),
+        onLeave: (browseCtx) => browseCtx.stack.pop(),
+      }),
     );
   }
 
@@ -329,54 +389,65 @@ class MusicAppLayer implements Layer {
       { kind: "volume", label: volume >= 0 ? `Volume (${volume})` : "Volume", enabled: volume >= 0 },
       { kind: "next", label: "Next track", enabled: media.canSkipNext },
       { kind: "previous", label: "Previous track", enabled: media.canSkipPrevious },
+      ...(mediaControllerBridge.sendCustomAction ? media.customActions ?? [] : []).map((custom): MusicAction => ({
+        kind: "custom",
+        label: custom.name,
+        enabled: true,
+        action: custom.action,
+      })),
     ];
   }
 
+  /** Hand the menus the freshly built rows; each keeps its selection index, clamped. */
   private reconcileSelection(actions: MusicAction[], queue: MediaQueueItem[]): void {
-    this.selectedActionIndex = clamp(this.selectedActionIndex, 0, actions.length - 1);
-    this.selectedQueueIndex = clamp(this.selectedQueueIndex, 0, Math.max(0, queue.length - 1));
+    this.actionsMenu.setItems(actions);
+    this.queueMenu.setItems(queue);
     if (!queue.length && this.focusColumn === "playlist") {
       this.focusColumn = "actions";
-      this.selectedActionIndex = PLAYLIST_ACTION_INDEX;
+      this.actionsMenu.select(PLAYLIST_ACTION_INDEX);
     }
   }
 
-  private drawProgress(image: GrayImage, media: MediaControllerState, width: number): void {
+  /** The elapsed/duration labels and, under them, the bar at (x, barY), `width` wide. */
+  private drawProgress(image: GrayImage, media: MediaControllerState, x: number, barY: number, width: number): void {
     if (media.durationMs <= 0 || media.positionMs < 0) return;
     const font = getDefaultSmallFont();
     const elapsed = formatMediaTime(media.positionMs);
     const duration = formatMediaTime(media.durationMs);
-    image.drawText(font, META_X, PROGRESS_TIME_Y, elapsed, 140);
-    image.drawText(font, META_X + width - font.measureText(duration), PROGRESS_TIME_Y, duration, 140);
+    const timeY = progressTimeY(font, barY);
+    image.drawText(font, x, timeY, elapsed, 140);
+    image.drawText(font, x + width - font.measureText(duration), timeY, duration, 140);
 
-    const barY = PROGRESS_BAR_Y;
-    image.drawRect(META_X, barY, width, 5, 55);
+    image.drawRect(x, barY, width, 5, 55);
     const progress = clamp(media.positionMs / media.durationMs, 0, 1);
-    image.fillRect(META_X + 1, barY + 1, Math.round((width - 2) * progress), 3, 170);
+    image.fillRect(x + 1, barY + 1, Math.round((width - 2) * progress), 3, 170);
   }
 
-  private drawArt(image: GrayImage, media: MediaControllerState): void {
-    const key = `${media.packageName}|${media.title}|${media.album}`;
-    // Retry while null: players (e.g. Spotify) often publish metadata before
-    // the art bitmap is downloaded, then re-emit the same strings with the
-    // bitmap attached. The no-art fetch path is a cheap near-no-op.
-    if (key !== this.artKey || this.art === null) {
-      this.artKey = key;
-      this.art = mediaControllerBridge.getAlbumArt(ART_SIZE);
+  /** The album art, or a placeholder, in the `artSize` box at (artX, artY), with its outline around it. */
+  private drawArt(image: GrayImage, media: MediaControllerState, artX: number, artY: number, artSize: number): void {
+    // Keyed on artVersion, not the strings: players (e.g. Spotify) publish
+    // metadata before the art bitmap is downloaded, or with the previous
+    // track's bitmap after a quick double skip, then re-emit the same
+    // strings with the right bitmap attached.
+    if (media.artVersion !== this.artVersion || artSize !== this.artSize) {
+      this.artVersion = media.artVersion;
+      this.artSize = artSize;
+      this.art = mediaControllerBridge.getAlbumArt(artSize);
     }
     if (this.art) {
       // Center within the art box.
-      const dx = ART_X + Math.max(0, ((ART_SIZE - this.art.width) / 2) | 0);
-      const dy = ART_Y + Math.max(0, ((ART_SIZE - this.art.height) / 2) | 0);
+      const dx = artX + Math.max(0, ((artSize - this.art.width) / 2) | 0);
+      const dy = artY + Math.max(0, ((artSize - this.art.height) / 2) | 0);
       image.bitBlt(this.art, dx, dy);
-      image.drawRect(dx - 1, dy - 1, this.art.width + 2, this.art.height + 2, 60);
+      image.drawRect(dx - ART_FRAME, dy - ART_FRAME, this.art.width + 2 * ART_FRAME, this.art.height + 2 * ART_FRAME, 60);
     } else {
-      image.drawRect(ART_X, ART_Y, ART_SIZE, ART_SIZE, 60);
+      // The placeholder's outline is where a full-size cover's would be.
+      image.drawRect(artX - ART_FRAME, artY - ART_FRAME, artSize + 2 * ART_FRAME, artSize + 2 * ART_FRAME, 60);
       const font = getDefaultSmallFont();
       image.drawText(
         font,
-        ART_X + Math.round((ART_SIZE - font.measureText("no art")) / 2),
-        ART_Y + Math.round((ART_SIZE - font.lineHeight) / 2),
+        artX + Math.round((artSize - font.measureText("no art")) / 2),
+        artY + Math.round((artSize - font.lineHeight) / 2),
         "no art",
         90,
       );
@@ -481,13 +552,22 @@ export function createMusicAppWindow(options: InProcessAppOptions): InProcessWin
     iconLetter: "M",
     icon: "music",
     closeable: true,
-    menuItems: () => [{
-      label: "Music settings",
-      onSelect: (ctx) => {
-        ctx.stack.pop();
-        ctx.stack.push(new MusicSettingsLayer());
-      },
-    }],
+    // Music settings choose among Android media apps (iOS has Apple Music
+    // alone); Spotify's sign-in is optional on Android, where its media
+    // session works without it.
+    menuItems: () => {
+      const spotify = spotifyService();
+      return [
+        ...(global.isIOS ? [] : [{
+          label: "Music settings",
+          onSelect: (ctx: LayerContext) => {
+            ctx.stack.pop();
+            ctx.stack.push(new MusicSettingsLayer());
+          },
+        }]),
+        ...(spotify ? [spotifyMenuItem(spotify)] : []),
+      ];
+    },
     actions: options.actions,
     baseLayer: new MusicRootLayer(musicLayer),
     submitFrame: options.submitFrame,
@@ -509,6 +589,40 @@ export function createMusicAppWindow(options: InProcessAppOptions): InProcessWin
     app.requestRender();
   });
   return app;
+}
+
+/**
+ * Paint a list that scrolls under fixed content: from `top` down to the
+ * window's bottom edge, where a row cut off for scrolling meets the edge,
+ * with that edge's padding inside the list after its last row. Selection
+ * boxes start one pixel above `top`. The scrollbar, when asked for, stays
+ * inside the window's right and bottom padding.
+ */
+function paintListToBottomEdge<T>(
+  image: GrayImage,
+  menu: Menu<T>,
+  rows: { x: number; top: number; width: number },
+  viewport: Viewport,
+  focused: boolean,
+  scrollbar = false,
+): void {
+  const { width, height, padding } = viewport;
+  const boxTop = rows.top - 1;
+  if (boxTop >= height || rows.width <= 0) return;
+  menu.paint(image, { x: rows.x, y: boxTop, width: rows.width, height: height - boxTop, padBottom: padding.bottom }, focused);
+  const trackHeight = height - padding.bottom - rows.top;
+  if (scrollbar && trackHeight > 0) {
+    menu.drawScrollbar(image, width - padding.right - SCROLLBAR_WIDTH, rows.top, trackHeight);
+  }
+}
+
+/**
+ * Line top of the elapsed/duration labels: their baseline sits a fixed gap
+ * above the progress bar (at barY), so the labels hug the bar whatever the
+ * font's height (a taller face grows upward into the metadata's line budget).
+ */
+function progressTimeY(font: UiFont, barY: number): number {
+  return barY - PROGRESS_TIME_GAP - font.ascent;
 }
 
 function formatMediaTime(milliseconds: number): string {

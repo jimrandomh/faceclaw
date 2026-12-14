@@ -1,14 +1,12 @@
 import { imageFromAsciiArt } from "../../graphics/image";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { appViewportSize } from "../../ui/shell/geometry";
-import { LIST_ROW_TEXT_INSET } from "../../ui/metrics";
 import {
   MenuLayer,
   TextPageLayer,
   drawRightValueMenuItem,
-  drawSubmenuIndicator,
   drawToggleMenuItem,
   openModalMenu,
+  submenuItem,
   type MenuItem,
 } from "../../ui/menu";
 import { enumSettingMenuItem, toggleSettingMenuItem } from "../../ui/dashboard-settings";
@@ -23,7 +21,7 @@ import { isAsrModelReady, startAsrModelDownload, asrModelState } from "../../nat
 import { CaptionsLayer } from "./captions-layer";
 import { LevelsLayer } from "./levels-layer";
 import { RadarLayer } from "./radar-layer";
-import { loadMicConfig, micArrayController, micControlSupported, saveMicConfig } from "./mic-control";
+import { loadMicConfig, micArrayController, micControlSupported } from "./mic-control";
 import { isMicModelReady, micModelState, startMicModelDownload } from "./mic-models";
 import { micChannelLabel, type MicChannelKey, type MicConfig } from "./mic-protocol";
 import { micSession } from "./mic-session";
@@ -60,39 +58,14 @@ const TRAY_ICON = imageFromAsciiArt(
     "  #       #   ",
     "  ###     ### ",
   ],
-  220,
+  { "#": 220 },
 );
 
-const MENU_LAYOUT = {
-  x: 8,
-  y: 8,
-  width: 292,
-  showBorder: false,
-  minHeight: 0,
-  maxHeight: appViewportSize("min").height - 16,
-  opaque: true,
-};
+const MENU_LAYOUT = { page: true, width: 268 } as const;
 
-function submenuItem(label: string, onSelect: MenuItem["onSelect"]): MenuItem {
-  return {
-    label,
-    onSelect,
-    render: ({ image, x, y, width, height, selected, disabled, text }) => {
-      const font = getDefaultSmallFont();
-      const value = disabled ? 70 : selected ? 255 : 200;
-      image.drawText(font, x, y + LIST_ROW_TEXT_INSET, text, value);
-      drawSubmenuIndicator(image, font, x, y, width, height, value);
-    },
-  };
-}
-
-/** Persist a config change and re-apply it live when the array is streaming. */
+/** Persist a config change; the running session applies it live. */
 function updateMicConfig(mutate: (config: MicConfig) => MicConfig): void {
-  const updated = mutate(loadMicConfig());
-  saveMicConfig(updated);
-  if (micSession.getState().mode === "extended") {
-    micArrayController.apply(updated);
-  }
+  micSession.updateConfig(mutate);
 }
 
 function micChannelToggleItem(
@@ -122,7 +95,7 @@ function configToggleItem(
     disabled,
     onSelect: () => toggle(),
     render: ({ image, x, y, width, selected }) => {
-      drawToggleMenuItem(image, getDefaultSmallFont(), x, y, width, label, isOn(), selected);
+      drawToggleMenuItem(image, getDefaultSmallFont(), x, y, width, label, isOn(), selected, `microphones:${label}`);
     },
   };
 }
@@ -277,6 +250,7 @@ function micSetupMenu(): MenuLayer {
             "4-mic capture (advanced)",
             loadMicConfig().armHardware,
             selected,
+            "microphones:arm-hardware",
           );
         },
       },
@@ -328,17 +302,20 @@ function voiceSpeakersMenu(): MenuLayer {
         () => startMicModelDownload("speaker-embedding"),
       ),
       modelItem(
+        // Live captions always use Moonshine (see the matching note in
+        // mic-session.ts); the second on-device model (Whisper) is a
+        // push-to-talk dictation option only, managed in Settings > Voice.
         "Caption ASR model",
-        isAsrModelReady,
+        () => isAsrModelReady("moonshine"),
         () => {
-          const state = asrModelState();
+          const state = asrModelState("moonshine");
           if (state.status === "ready") return "ready";
           if (state.status === "downloading") {
             return `${Math.round((state.bytesDownloaded / state.totalBytes) * 100)}%`;
           }
           return "download (141 MB)";
         },
-        startAsrModelDownload,
+        () => startAsrModelDownload("moonshine"),
       ),
       modelItem(
         "Re-diarization model",
@@ -468,8 +445,9 @@ export function createMicrophonesAppWindow(options: InProcessAppOptions): InProc
       }),
       configToggleItem(
         "Captions",
-        () => captionsEnabledSetting.get(),
-        () => micSession.setCaptionsEnabled(!captionsEnabledSetting.get()),
+        // Shows off after repeated engine failures, so turning it on retries.
+        () => micSession.captionsEnabled(),
+        () => micSession.setCaptionsEnabled(!micSession.captionsEnabled()),
         undefined,
         captionsEnabledSetting.description,
       ),

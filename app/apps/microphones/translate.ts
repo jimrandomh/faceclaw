@@ -8,7 +8,7 @@ declare const java: any;
  * translation to the phone's default language beneath it.
  */
 
-let languageIdentifier: any | null = null;
+let languageIdentifier: any = null;
 // Translators are expensive to build (model download on first use); cache by
 // "src>dst" and keep the proxies referenced so they aren't GC'd mid-flight.
 const translators = new Map<string, any>();
@@ -18,7 +18,10 @@ const downloadedPairs = new Set<string>();
 export function deviceLanguage(): string {
   if (!global.isAndroid) return "en";
   try {
-    return String(java.util.Locale.getDefault().getLanguage() || "en");
+    // toLanguageTag() gives the modern code ("he", "id", "yi") that ML Kit
+    // uses; getLanguage() returns the legacy "iw", "in", "ji".
+    const tag = String(java.util.Locale.getDefault().toLanguageTag() || "");
+    return tag.split("-")[0] || "en";
   } catch {
     return "en";
   }
@@ -59,7 +62,7 @@ export function identifyLanguage(text: string): Promise<string> {
   });
 }
 
-function translatorFor(sourceLang: string, targetLang: string): any | null {
+function translatorFor(sourceLang: string, targetLang: string): any {
   const key = `${sourceLang}>${targetLang}`;
   const cached = translators.get(key);
   if (cached) return cached;
@@ -95,11 +98,18 @@ export function translateText(text: string, sourceLang: string, targetLang: stri
   if (!translator) return Promise.resolve("");
   const key = `${sourceLang}>${targetLang}`;
   return new Promise((resolve) => {
+    // Also runs from the download listener, where a throw would escape into
+    // the Play Services callback and leave this promise unsettled.
     const runTranslate = () => {
-      translator
-        .translate(text)
-        .addOnSuccessListener(successListener((result: any) => resolve(String(result))))
-        .addOnFailureListener(failureListener(() => resolve("")));
+      try {
+        translator
+          .translate(text)
+          .addOnSuccessListener(successListener((result: any) => resolve(String(result))))
+          .addOnFailureListener(failureListener(() => resolve("")));
+      } catch (error) {
+        console.warn(`translation failed (${key}): ${error}`);
+        resolve("");
+      }
     };
     if (downloadedPairs.has(key)) {
       runTranslate();

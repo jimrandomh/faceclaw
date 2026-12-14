@@ -7,23 +7,31 @@
  * the board's render loop; the controller feeds it sleep-time input and the
  * wake barrier, and takes the compositor back to blank when the board hides.
  */
-import { GrayImage, G2_LENS_HEIGHT, G2_LENS_WIDTH } from "../graphics/image";
+import { GrayImage } from "../graphics/image";
 import { prepareFrameDraws } from "../graphics/glyph-wire";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../graphics/plane";
 import * as frameTimings from "../native/frame-timings";
 import { type DisplayTarget } from "../native/preview-display";
-import { minWindowTop } from "../ui/shell/geometry";
+import { minWindowTop, screenHeight, screenWidth, type ScreenRect } from "../ui/shell/geometry";
 import { beginRenderPass, endRenderPass } from "../util/render-freshness";
 import { type GlanceBoardInstance, type GlanceboardProvider } from "../apps/app-definition";
 import { GLANCE_HIDDEN, glanceEventForGesture, reduceGlance, type GlanceEvent, type GlanceState } from "./glance-state";
+import { wakeGestureForInput, type WakeGesture } from "./wake-gestures";
 
+/** Keep in sync with GLANCE_SURFACE_ID in GlassesSessionBrightness.kt. */
 export const GLANCE_SURFACE_ID = "glance";
 /** Above the shell (1) and every window (0); below the lock screen (1000). */
 export const GLANCE_SURFACE_Z_ORDER = 900;
 
+/** Surface operations needed by the board, shared by Android and iOS. */
+export type GlanceDisplay = Pick<DisplayTarget,
+  "configureSurface" | "setSurfaceVisible" | "setSurfaceDepth" | "setScreenBlanked" | "submitSurfaceFrame">;
+
 export type GlanceHostOptions = {
-  getDisplay: () => DisplayTarget | null;
+  getDisplay: () => GlanceDisplay | null;
   getProvider: () => GlanceboardProvider | null;
+  /** Whether the wake gesture is set to show the board (Settings > Gestures). */
+  showsOnWakeGesture: (gesture: WakeGesture) => boolean;
   /** Whether a board may show right now (connected or preview, not locked). */
   canShow: () => boolean;
   /**
@@ -47,17 +55,28 @@ export class GlanceHost {
   /** Whether the surface is currently visible on the compositor. */
   private shown = false;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
-  private configuredFor: DisplayTarget | null = null;
+  private configuredFor: GlanceDisplay | null = null;
+  /** The screen the surface was sized to; another pair of glasses' may differ. */
+  private configuredSize: { width: number; height: number } | null = null;
+  /** Last depth given to the surface; null forces the next render to set it. */
+  private configuredDepth: number | null = null;
   /** Serializes show/hide against each other and against in-flight renders. */
   private queue: Promise<void> = Promise.resolve();
   private rendering = false;
   private renderPending = false;
   private nextRenderWantsFreshData = false;
+  /** Where the last render put the board on screen. */
+  private boardRect: ScreenRect | null = null;
 
   constructor(private readonly options: GlanceHostOptions) {}
 
   isVisible(): boolean {
     return this.state.visible;
+  }
+
+  /** The board's area of the screen while it shows (for the phone mirror's Scaled preview), else null. */
+  screenRect(): ScreenRect | null {
+    return this.state.visible ? this.boardRect : null;
   }
 
   /** Whether sleep-time gestures should reach the board at all. */
@@ -69,17 +88,21 @@ export class GlanceHost {
    * The glance event a sleep-time gesture means under the board's settings,
    * or null when the shell should see the input as usual: nothing while the
    * board is disabled, no press from a tap when "Show on tap" is disabled,
-   * no hold when "Show on long press" is off, no press from a head-tilt when
-   * "Show on head tilt" is off (it then wakes the regular UI). A release
-   * always passes so a hold in progress can end.
+   * no tilt from a head-tilt when "Show on head tilt" is off (it then wakes
+   * the regular UI), and from a wake gesture (double-tap, hold,
+   * short-then-long) only what its setting gives the board: showing it when
+   * set to it, dismissing it on the way elsewhere when not. A release always
+   * passes so a hold in progress can end.
    */
-  eventForGesture(gesture: "head-tilt" | string): GlanceEvent | null {
+  eventForGesture(gesture: "head-tilt" | (string & {})): GlanceEvent | null {
     const provider = this.options.getProvider();
     if (!provider?.isEnabled()) return null;
     if (gesture === "click" && !provider.showOnTap()) return null;
-    if (gesture === "long-press" && !provider.showOnLongPress()) return null;
     if (gesture === "head-tilt" && !provider.showOnHeadTilt()) return null;
-    return glanceEventForGesture(gesture, this.isVisible());
+    const wakeGesture = wakeGestureForInput(gesture);
+    const showsBoard = wakeGesture !== null && this.options.showsOnWakeGesture(wakeGesture);
+    const event = glanceEventForGesture(gesture, this.isVisible(), showsBoard);
+    return event?.type === "tilt" ? { type: "tilt", maxMs: provider.tiltTimeoutMs() } : event;
   }
 
   /**
@@ -104,7 +127,7 @@ export class GlanceHost {
   }
 
   /**
-   * Hide because the regular UI is waking (double-tap, a notification, ...):
+   * Hide because the regular UI is waking (a wake gesture, a notification, ...):
    * the shell's own wake path handles the compositor from here, so no re-blank.
    */
   dismiss(): void {
@@ -144,17 +167,25 @@ export class GlanceHost {
     }, Math.max(0, hideAtMs - Date.now()));
   }
 
-  private async configureSurface(display: DisplayTarget): Promise<void> {
+  private async configureSurface(display: GlanceDisplay): Promise<void> {
+    const size = { width: screenWidth(), height: screenHeight() };
     await display.configureSurface(GLANCE_SURFACE_ID, {
       x: 0,
       y: 0,
-      width: G2_LENS_WIDTH,
-      height: G2_LENS_HEIGHT,
+      ...size,
       zOrder: GLANCE_SURFACE_Z_ORDER,
       transparency: "opaque",
     });
     await display.setSurfaceVisible(GLANCE_SURFACE_ID, false);
+    this.configuredDepth = null;
     this.configuredFor = display;
+    this.configuredSize = size;
+  }
+
+  /** Whether the surface is set up on `display` at the current screen's size. */
+  private surfaceConfigured(display: GlanceDisplay): boolean {
+    return this.configuredFor === display
+      && this.configuredSize?.width === screenWidth() && this.configuredSize.height === screenHeight();
   }
 
   private async show(frameId: number): Promise<void> {
@@ -171,7 +202,7 @@ export class GlanceHost {
       frameTimings.finishFrame(frameId, "glanceboard unavailable");
       return;
     }
-    if (this.configuredFor !== display) await this.configureSurface(display);
+    if (!this.surfaceConfigured(display)) await this.configureSurface(display);
     if (!this.board) {
       this.board = provider.createBoard(() => this.requestRender());
       this.board.start();
@@ -236,12 +267,14 @@ export class GlanceHost {
       const frame = frameTimings.span(frameId, "paint", () =>
         frameTimings.runWithFrame(frameId, () => {
           const boardImage = board.paint();
-          const full = new GrayImage(G2_LENS_WIDTH, G2_LENS_HEIGHT, 0);
+          const full = new GrayImage(screenWidth(), screenHeight(), 0);
           // Centred horizontally in the panel, in the standard window band
-          // vertically (Display > Vertical position).
-          const x = Math.max(0, ((G2_LENS_WIDTH - boardImage.width) / 2) | 0);
-          const y = Math.max(0, Math.min(G2_LENS_HEIGHT - boardImage.height, minWindowTop()));
+          // vertically (Display > Vertical position), as far as the board
+          // fits under it.
+          const x = Math.max(0, ((full.width - boardImage.width) / 2) | 0);
+          const y = Math.max(0, Math.min(full.height - boardImage.height, minWindowTop()));
           boardImage.composeInto(full, x, y);
+          this.boardRect = { x, y, width: boardImage.width, height: boardImage.height };
           return full;
         }),
       );
@@ -252,6 +285,12 @@ export class GlanceHost {
       const { image, draws } = frameTimings.span(frameId, "flatten", () => flattenPlanesWithDraws(planes));
       const buffer = frameTimings.span(frameId, "to8bpp", () => image.to8bppBuffer());
       const preparedDraws = frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws));
+      // The glasses copy the screen shifted per lens while the board covers it.
+      const depth = this.options.getProvider()?.depth() ?? 0;
+      if (depth !== this.configuredDepth) {
+        await display.setSurfaceDepth(GLANCE_SURFACE_ID, depth);
+        this.configuredDepth = depth;
+      }
       await frameTimings.spanAsync(frameId, "submit", () =>
         display.submitSurfaceFrame(
           GLANCE_SURFACE_ID,

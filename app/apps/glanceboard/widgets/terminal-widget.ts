@@ -1,6 +1,5 @@
 import { type GrayImage } from "../../../graphics/image";
 import { truncateText } from "../../../graphics/textwrap";
-import { getDefaultSmallFont } from "../../../graphics/ui-fonts";
 import { lineStep } from "../../../ui/metrics";
 import { onWorkerStateChanged, readWorkerState } from "../../../ui/shell/worker-state";
 import {
@@ -10,10 +9,9 @@ import {
   TERMINAL_SESSIONS_STATE_KEY,
   type TerminalSessionsSnapshot,
 } from "../../terminal/session-list";
-import { type GlanceWidget } from "../widget";
+import { glanceFont } from "../glance-font";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
-const GUTTER_X = PAD;
 /** A row fits while its glyph line clears this margin above the bottom edge. */
 const BOTTOM_MARGIN = 2;
 
@@ -24,19 +22,28 @@ const BOTTOM_MARGIN = 2;
  * The indicator animates on the hub's cadence while any session is active;
  * each row carries its own activity deadline, so nothing needs the worker
  * once the snapshot is in.
+ *
+ * The worker sorts sessions most-recently-updated first; the widget keeps the
+ * order it first sees after the board opens so rows don't jump around while
+ * it is showing. Sessions that appear later go to the end of their host.
  */
 export class TerminalWidget implements GlanceWidget {
-  private snapshot: TerminalSessionsSnapshot | undefined = readWorkerState(TERMINAL_SESSIONS_STATE_KEY);
+  private snapshot = readWorkerState(TERMINAL_SESSIONS_STATE_KEY) as TerminalSessionsSnapshot | undefined;
   private unsubscribe: (() => void) | null = null;
   private requestRender: (() => void) | null = null;
   private phase = 0;
   private animationTimer: ReturnType<typeof setInterval> | null = null;
+  /** Row key -> display rank, fixed from the first snapshot seen since start. */
+  private readonly rowOrder = new Map<string, number>();
 
   start(requestRender: () => void): void {
     this.requestRender = requestRender;
-    this.snapshot = readWorkerState(TERMINAL_SESSIONS_STATE_KEY);
-    this.unsubscribe = onWorkerStateChanged<TerminalSessionsSnapshot>(TERMINAL_SESSIONS_STATE_KEY, (snapshot) => {
-      this.snapshot = snapshot;
+    this.rowOrder.clear();
+    this.snapshot = readWorkerState(TERMINAL_SESSIONS_STATE_KEY) as TerminalSessionsSnapshot | undefined;
+    this.rankNewRows();
+    this.unsubscribe = onWorkerStateChanged(TERMINAL_SESSIONS_STATE_KEY, (snapshot) => {
+      this.snapshot = snapshot as TerminalSessionsSnapshot;
+      this.rankNewRows();
       this.syncAnimation();
       requestRender();
     });
@@ -49,6 +56,15 @@ export class TerminalWidget implements GlanceWidget {
     this.unsubscribe = null;
     if (this.animationTimer !== null) clearInterval(this.animationTimer);
     this.animationTimer = null;
+  }
+
+  /** Give rows not seen yet the next ranks, in the snapshot's (recency) order. */
+  private rankNewRows(): void {
+    for (const host of this.snapshot?.hosts ?? []) {
+      for (const row of host.sessions) {
+        if (!this.rowOrder.has(row.key)) this.rowOrder.set(row.key, this.rowOrder.size);
+      }
+    }
   }
 
   private anyActive(nowMs = Date.now()): boolean {
@@ -71,18 +87,19 @@ export class TerminalWidget implements GlanceWidget {
     }
   }
 
-  paint(image: GrayImage): void {
-    const font = getDefaultSmallFont();
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
+    const font = glanceFont.small();
     const step = lineStep(font);
-    const textWidth = image.width - 2 * PAD;
+    const textWidth = image.width - 2 * pad;
     const snapshot = this.snapshot;
     const nowMs = Date.now();
-    let y = PAD;
-    image.drawText(font, PAD, y, "Terminal", 150);
+    let y = pad;
+    image.drawText(font, pad, y, "Terminal", 150);
     y += step;
 
     if (!snapshot) {
-      image.drawText(font, PAD, y, "Open the Terminal app to connect", 120);
+      image.drawText(font, pad, y, "Open the Terminal app to connect", 120);
       return;
     }
     const hosts = snapshot.hosts;
@@ -93,7 +110,7 @@ export class TerminalWidget implements GlanceWidget {
         : !hosts.length
           ? snapshot.status
           : "No live sessions";
-      image.drawText(font, PAD, y, truncateText(font, text, textWidth), 120);
+      image.drawText(font, pad, y, truncateText(font, text, textWidth), 120);
       return;
     }
 
@@ -104,15 +121,18 @@ export class TerminalWidget implements GlanceWidget {
     for (const host of hosts) {
       if (multiHost) {
         if (!fits(y)) return;
-        image.drawText(font, PAD, y, truncateText(font, host.name, textWidth), 110);
+        image.drawText(font, pad, y, truncateText(font, host.name, textWidth), 110);
         y += step;
       }
-      for (const row of host.sessions) {
+      const rows = host.sessions
+        .slice()
+        .sort((a, b) => (this.rowOrder.get(a.key) ?? 0) - (this.rowOrder.get(b.key) ?? 0));
+      for (const row of rows) {
         if (!fits(y)) return;
         drawSessionRow(image, font, {
-          x: GUTTER_X,
+          x: pad,
           y,
-          width: image.width - GUTTER_X - PAD,
+          width: textWidth,
           label: row.label,
           openGlyph: row.openGlyph,
           active: isSessionRowActive(row, nowMs),

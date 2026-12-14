@@ -1,5 +1,7 @@
-import { Application, ImageSource } from "@nativescript/core";
-import { EvenAIStatus, EvenAIStatusName, EventSourceType, EventSourceTypeName, OsEventTypeList, OsEventTypeName, WatchGestureType, WatchGestureTypeName } from "./events";
+import { startRemoteInput } from "../remote/service";
+import { acceptInput, resetRingInputFilter } from "../ui/input-monitor";
+import { Application, Dialogs, ImageSource } from "@nativescript/core";
+import { DISPLAY_WAKE_PLAIN_EVENT, EvenAIStatus, EvenAIStatusName, EventSourceType, EventSourceTypeName, OsEventTypeList, OsEventTypeName, WatchGestureType, WatchGestureTypeName } from "./events";
 import { isValidMacAddress, loadDeviceAddresses } from "./device-addresses";
 import {
   ensureBlePermissions,
@@ -12,13 +14,21 @@ import * as frameTimings from "../native/frame-timings";
 import { startForegroundNotification, stopForegroundNotification, updateForegroundNotification } from "../native/foreground-service";
 import { mediaControllerBridge } from "../native/media-controller";
 import { nightscoutBridge } from "../native/nightscout-bridge";
-import { ALL_NOTIFICATIONS, onAndroidNotificationPosted, readActiveNotifications } from "../native/notification-icons";
-import { shouldShowNotificationOnGlasses } from "../native/notification-sources";
+import { weatherBridge } from "../native/weather";
+import { ALL_NOTIFICATIONS, onAndroidNotificationPosted, onAndroidNotificationRemoved, readActiveNotifications } from "../native/notification-icons";
+import { watchNotificationListenerBinding } from "../native/notification-access";
 import { openEvenAppSettings, readEvenAppNotificationState } from "../native/even-app-conflict";
+import { setGlassesRingLink } from "../native/ring-status";
+import { directRingRole, handRingBackToGlassesIfNeeded, noteRingSessionMode } from "./ring-connection";
+import { applyGlanceAngle, glassesHeadUpTrigger, syncGlanceAngleOriginal } from "./head-angle";
+import { glanceAngleTriggerDegrees, glanceTapTimeoutMs } from "../apps/glanceboard/glanceboard-settings";
+import { GLANCE_TILT_MAX_MS, glanceTiltMaxMs } from "./glance-state";
 import { grayImageToPreviewSource } from "../native/gray-image-preview";
 import { firmwareIncompatibilityMessage, hasCompatibleFirmware } from "./firmware-compat";
+import { keyboardService } from "./keyboard/service";
+import type { KeyEvent } from "./keyboard/keys";
 import { hasExtractedEvenHubFonts } from "./firmware-builder";
-import { resumeAutoReconnect, suppressAutoReconnect } from "./reconnect-policy";
+import { isHaltedSessionPhase, resumeAutoReconnect, suppressAutoReconnect } from "./reconnect-policy";
 import { WearRemote, type WearRemoteInputKind } from "./wear-remote";
 
 /** Who a synthetic (non-firmware) input stands for. */
@@ -34,57 +44,82 @@ export type MirrorTouchKind =
   | "swipe-left"
   | "swipe-right";
 
+/**
+ * What a touch on the mirror other than a tap means while the display is
+ * on. A hold opens the context menu, so it is the context-menu gesture
+ * (tap-then-hold) rather than the long press, which Settings > Gestures may
+ * give to voice input.
+ */
 const MIRROR_TOUCH_GESTURES: Record<Exclude<MirrorTouchKind, "tap">, WearRemoteInputKind> = {
   "double-tap": "double-click",
-  "long-press": "long-press",
+  "long-press": "short-then-long-press",
   "swipe-up": "swipe-up",
   "swipe-down": "swipe-down",
   "swipe-left": "swipe-left",
   "swipe-right": "swipe-right",
 };
-import { findSoundEffect, playSoundEffect } from "../ui/sound-effects";
 import { GlanceHost } from "./glance-host";
+import { wakeGestureDestination } from "../ui/wake-gesture-settings";
+import { mirrorToPanelFraction, phonePreviewCrop } from "./phone-preview-crop";
 import { type GlanceEvent } from "./glance-state";
-import { isWelcomeSoundPending, setWelcomeSoundPending } from "../phone-ui/onboarding-state";
+import { isPreviewOnlyMode } from "../phone-ui/onboarding-state";
+import { claimGlassesOnboardingAutoLaunch, ONBOARDING_APP_ID } from "../apps/onboarding/onboarding-progress";
 import { beginRenderPass, endRenderPass } from "../util/render-freshness";
-import { voiceControlBridge } from "../native/voice-control";
-import { G2_LENS_HEIGHT, G2_LENS_WIDTH, GrayImage } from "../graphics/image";
+import { VoiceReplay, voiceControlBridge } from "../native/voice-control";
+import { voiceActivity } from "../ui/shell/voice-activity";
+import { GrayImage } from "../graphics/image";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../graphics/plane";
 import { prepareFrameDraws } from "../graphics/glyph-wire";
-import { getDefaultMediumFont } from "../graphics/ui-fonts";
-import { wrapText } from "../graphics/textwrap";
+import { createLockScreenImage, LOCK_SCREEN_SURFACE_ID } from "./lock-screen";
 import { rawInputEventToInputEvent, shell, type ShellInputOutcome } from "../ui/shell/shell";
+import { NotificationPopupDelay, notificationPopupDelayMs } from "../ui/shell/notification-popup-delay";
 import { type InputEvent } from "../ui/gestures";
 import { registerSystemTools } from "../assistant/system-tools";
 import { updateGlassesPresence } from "./glasses-presence";
 import { timerEngine } from "../apps/timer/timer-engine";
 import { registerNavigateTools } from "../assistant/navigate-tools";
 import { registerRoamTools } from "../assistant/roam-tools";
-import { assistantBridge } from "../assistant/bridge-client";
+import { syncAssistantBridge } from "../assistant/bridge-sync";
 import { registerWindowTools } from "../assistant/window-tools";
 import { WorkerAppHost } from "../ui/shell/worker-window";
 import { ALL_APPS } from "../apps/all-apps";
 import { type AppContext, type AppDefinition, type AppLaunchParams, type TextEditorHost } from "../apps/app-definition";
 import { type InProcessAppOptions, type InProcessWindow } from "../ui/shell/in-process-window";
 import { loadPersistedOpenApps, savePersistedOpenApps } from "../ui/shell/open-apps-persistence";
-import { appViewportRect, SIDEBAR_WIDTH, sidebarStripVisible, type WindowHeightMode } from "../ui/shell/geometry";
-import { type LayerActions, type TextSettingsEditToggle } from "../ui/layers";
+import { appViewportRect, isOnSwitcherEdge, screenHeight, screenWidth, sidebarStripVisible, windowEdges, type ScreenRect, type WindowHeightMode } from "../ui/shell/geometry";
+import { sameEdges } from "../ui/viewport";
+import { type ContinuousCaptureOptions, type LayerActions, type MicCount, type TextSettingsEditToggle, type TranscriptionChoice } from "../ui/layers";
 import { type KeyboardInputSession } from "../ui/shell/keyboard-input";
-import { assistantAllowProactiveSetting, assistantBackendSetting, assistantBridgeHostSetting, assistantBridgePortSetting, assistantBridgeTokenSetting, brightnessSetting, brightnessSettingToLevel, displayModeSetting, navigateDisplayModeSetting, navigateVerticalPositionSetting, terminalDisplayModeSetting, terminalVerticalPositionSetting, elevenLabsApiKeySetting, getStringSettingById, openAiApiKeySetting, nightscoutApiTokenSetting, firmwareDebugFlagsSetting, lockScreenEnabledSetting, nightscoutSiteUrlSetting, onAnySettingChanged, previewColorSetting, ringConnectionModeSetting, saveVoiceRecordingsSetting, selfHostedApiKeySetting, selfHostedHostSetting, selfHostedModelSetting, selfHostedPortSetting, sonioxApiKeySetting, screenTimeoutSetting, screenTimeoutSettingToMs, suspendEvenHubWhenScreenOffSetting, verticalPositionSetting, voiceProviderSetting, wakeWordActionSetting, type ConfigSettingString } from "../ui/dashboard-settings";
+import { appSwitcherPositionSetting, glassesModelName, glassesTypeSetting, statusBarPositionSetting, statusBarVisibilitySetting, windowBorderSetting, getBrightnessPreferences, displayLayoutSetting, navigateDisplayLayoutSetting, terminalDisplayLayoutSetting, elevenLabsApiKeySetting, getStringSettingById, openAiApiKeySetting, nightscoutApiTokenSetting, firmwareDebugFlagsSetting, readSelfHostedSttSettings, whisperServerApiKeySetting, whisperServerLanguageSetting, whisperServerModelSetting, whisperServerUrlSetting, lockScreenEnabledSetting, nightscoutSiteUrlSetting, onAnySettingChanged, previewColorSetting, effectiveRingConnectionMode, type RingConnectionMode, saveRecordingSetting, sonioxApiKeySetting, screenTimeoutSetting, screenTimeoutSettingToMs, shouldPopUpNewNotification, suspendEvenHubWhenScreenOffSetting, voiceProviderSetting, wakeWordActionSetting, type ConfigSettingString } from "../ui/dashboard-settings";
 import { isIgnoringBatteryOptimizations, requestIgnoreBatteryOptimizations } from "../native/battery-optimization";
 import {
   getInstalledEvenHubAppById,
   installedEvenHubPackageId,
   uninstallEvenHubPackage,
 } from "../apps/evenhub/installed-apps";
-import { closeRunningPackage, launchInstalledPackage } from "../apps/evenhub/manager";
-import { openEvenHubStoreForPackage } from "../apps/evenhub";
+import {
+  closeRunningPackage,
+  launchInstalledPackage,
+  onPhoneShownChanged,
+  phoneUiButton,
+  showOnPhone as showEvenHubPhoneUi,
+  type PhoneUiButton,
+} from "../apps/evenhub/manager";
+import { launchEvenHubCard, openEvenHubStoreForPackage } from "../apps/evenhub";
+import { installedEvenCardApp } from "../apps/evenhub/widget/cards";
+import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from "../apps/notifications/notifications-app";
 import { isInstalledPackagePresent } from "../apps/evenhub/updates";
 import { wearerVerificationOptions } from "../apps/microphones/speakers";
 import { micSession } from "../apps/microphones/mic-session";
-import { glassesDisplayLabel } from "./glasses-display-state";
+import { micArrayCaptureConfig, micControlSupported } from "../apps/microphones/mic-control";
+import { encodeMicControl } from "../apps/microphones/mic-protocol";
+import {
+  chargingPreviewMessage,
+  glassesPadStatus,
+  type GlassesDisplayState,
+  type GlassesPadStatus,
+} from "./glasses-display-state";
 import { PreviewDisplayTarget, type DisplayTarget } from "../native/preview-display";
-import { isPreviewOnlyMode } from "../phone-ui/onboarding-state";
 
 type ConnectionPhase = "disconnected" | "connecting" | "connected" | "charging" | "disconnecting";
 
@@ -111,12 +146,10 @@ export type DashboardSnapshot = {
   activeTextEditorToggleValue: boolean;
   activeTextEditorToggleVisible: boolean;
   /**
-   * The keyboard dialog is up on the glasses (opened by the phone's keyboard
-   * button): the phone shows its typing panel, with a send button per
-   * destination in the glasses menu's row order.
+   * The keyboard dialog is open (opened by the phone's keyboard button): the
+   * phone shows its typing panel, driven by keyboardInputSession.
    */
   keyboardInputActive: boolean;
-  keyboardInputTargets: ReadonlyArray<{ id: string; label: string }>;
   evenAppConflictMessage: string;
   evenAppConflictWarningVisible: boolean;
   firmwareWarningMessage: string;
@@ -132,6 +165,11 @@ export type DashboardSnapshot = {
    * nothing is paired, so "Disconnected" would be the wrong label.
    */
   previewMode: boolean;
+  /**
+   * The foreground glasses window's EvenHub phone UI, when it can be opened
+   * (the app-icon button under the mirror); null otherwise.
+   */
+  evenHubPhoneUi: PhoneUiButton | null;
 };
 
 type DashboardListener = (snapshot: DashboardSnapshot) => void;
@@ -141,8 +179,6 @@ type DashboardListener = (snapshot: DashboardSnapshot) => void;
 const SHELL_SURFACE_ID = "shell";
 /** The shell chrome composites above every window surface (zOrder 0). */
 const SHELL_SURFACE_Z_ORDER = 1;
-const LOCK_SCREEN_SURFACE_ID = "lock-screen";
-const LOCK_SCREEN_MESSAGE = "Glasses locked; unlock the phone to unlock the glasses.";
 // Top-bar clock refresh; the phone-side preview polls the Java composite so
 // it reflects every app (including worker apps the TS side never renders).
 const SHELL_REFRESH_INTERVAL_MS = 60_000;
@@ -150,6 +186,12 @@ const SHELL_REFRESH_INTERVAL_MS = 60_000;
 // schedules a refresh), so this just covers anything that slips through.
 const PREVIEW_INTERVAL_MS = 1_000;
 const SCREEN_TIMEOUT_CHECK_MS = 1_000;
+// voiceActivity holder for continuous capture (Transcribe, Calculator's
+// continuous mode, the Teleprompter reader).
+const CONTINUOUS_CAPTURE_HOLDER = "continuous-capture";
+// The lock screen is a short notice, not something to read at leisure; it
+// ignores the screen-timeout setting (including "never").
+const LOCK_SCREEN_TIMEOUT_MS = 15_000;
 const EVENHUB_SCREEN_OFF_SUSPEND_DELAY_MS = 5_000;
 const EVENHUB_WAKE_READY_TIMEOUT_MS = 4_500;
 const FOREGROUND_NOTIFICATION_MIN_UPDATE_MS = 30_000;
@@ -158,37 +200,49 @@ const FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS = 6_000;
 // trailing update, so the mirror tracks the glasses within this bound instead
 // of the old 1s poll (which lagged up to two polls behind).
 const CONNECTED_PREVIEW_MIN_UPDATE_MS = 150;
-// The GIF recorder keeps its old cadence; per-frame captures would balloon it.
+// How often a screen recording is offered a composite. Only recordings without
+// replayable Bluetooth messages (preview-only mode) keep them; per-frame
+// captures would balloon those.
 const RECORDING_MIN_CAPTURE_MS = 1_000;
 // Below this, a disconnect is more likely a flat battery than a BLE problem.
 const LOW_BATTERY_PERCENT = 5;
 const EVEN_APP_DETECTED_MESSAGE =
   "The Even Realities app appears to be running. If Faceclaw has trouble connecting, open its app settings and force stop it.";
 
-// The launcher grid's app list; also fixes the app ids apps.launch accepts.
-const LAUNCHABLE_APPS = ALL_APPS.filter((app) => app.showInLauncher !== false);
+// The launcher grid's app list for the paired glasses; also fixes the app ids apps.launch accepts.
+const launchableApps = () => ALL_APPS.filter((app) => app.showInLauncher !== false && app.isSupported?.() !== false);
+
+/**
+ * The global settings window viewport sizes depend on: the paired glasses'
+ * screen, the display mode's size (a band's position only moves windows), whether the app switcher
+ * takes width beside windows, height below them or neither (a popup), and
+ * the chrome rows each window loses to it: below them, whether the status
+ * bar joins the row (dropping the top bar, for the window frame's top row
+ * if it has a frame); with a popup, whether the status bar keeps rows of its
+ * own and the window frame (where the status bar goes only moves windows).
+ */
+function viewportSizesKey(): string {
+  const position = appSwitcherPositionSetting.get();
+  const statusBar = statusBarPositionSetting.get();
+  const framed = windowBorderSetting.get() === "all";
+  const switcher = position === "bottom" ? `row|${statusBar}|${statusBar === "bottom" && framed}`
+    : position === "popup" ? `popup|${statusBarVisibilitySetting.get()}|${framed}`
+    : "strip";
+  const layout = displayLayoutSetting.get();
+  return `${screenWidth()}x${screenHeight()}|${layout.startsWith("band-") ? "band" : layout}|${switcher}`;
+}
+
+/** The global settings that move window surfaces without resizing them. */
+function windowPlacementKey(): string {
+  return `${displayLayoutSetting.get()}|${appSwitcherPositionSetting.get()}|${statusBarPositionSetting.get()}`;
+}
 
 function createInitialDisplayPreview(): ImageSource | null {
-  return grayImageToPreviewSource(new GrayImage(G2_LENS_WIDTH, G2_LENS_HEIGHT, 0));
+  return grayImageToPreviewSource(new GrayImage(screenWidth(), screenHeight(), 0));
 }
 
-function createLockScreenImage(): GrayImage {
-  const image = new GrayImage(G2_LENS_WIDTH, G2_LENS_HEIGHT, 0);
-  const font = getDefaultMediumFont();
-  const boxWidth = 480;
-  const boxHeight = 150;
-  const boxX = Math.round((G2_LENS_WIDTH - boxWidth) / 2);
-  const boxY = Math.round((G2_LENS_HEIGHT - boxHeight) / 2);
-  image.drawRoundedRect(boxX, boxY, boxWidth, boxHeight, 150, 12);
-  const lines = wrapText(font, LOCK_SCREEN_MESSAGE, boxWidth - 64);
-  const textHeight = lines.length * font.lineHeight;
-  const firstY = boxY + Math.round((boxHeight - textHeight) / 2);
-  lines.forEach((line, index) => {
-    const x = Math.round((G2_LENS_WIDTH - font.measureText(line)) / 2);
-    image.drawText(font, x, firstY + index * font.lineHeight, line, 230);
-  });
-  return image;
-}
+/** Echo the controller's appendLog() trace to the console. */
+const VERBOSE_CONTROLLER_LOG = false;
 
 function formatTimestamp(date: Date): string {
   return date.toISOString().slice(11, 23);
@@ -223,7 +277,22 @@ class DashboardController {
   private activeTextSettings: ConfigSettingString[] = [];
   private activeTextEditorTitle = "";
   private activeTextEditorOnFinish: (() => void) | null = null;
+  /**
+   * The caller's cancel callback. LayerActions has always declared this fifth
+   * parameter, but neither the wiring below nor startTextSettingsEdit accepted
+   * it, so it was dropped silently -- a 4-parameter function is assignable to a
+   * 5-parameter type, so nothing failed to compile. A caller that tracks its own
+   * "editor is open" state therefore had no way to learn the editor closed.
+   */
+  private activeTextEditorOnCancel: (() => void) | null = null;
   private activeTextEditorToggle: TextSettingsEditToggle | null = null;
+  /**
+   * The active settings' values (and the toggle's) when the edit began. The
+   * phone fields write through on every keystroke, so this is what the
+   * editor's Cancel button puts back.
+   */
+  private activeTextSettingOriginalValues: string[] = [];
+  private activeTextEditorToggleOriginalValue = false;
   private evenNotificationActive = false;
   private evenAppConflictMessage = "";
   private firmwareWarningMessage = "";
@@ -235,6 +304,8 @@ class DashboardController {
   private extractedFontsConfirmed = false;
   private screenRecordingActive = false;
   private displayPreview: ImageSource | null = createInitialDisplayPreview();
+  /** The screen area displayPreview shows (Preview scaling), or null for the whole panel. */
+  private displayPreviewCrop: ScreenRect | null = null;
   private silentMode = false;
   // Brightness value last pushed to the glasses; see pushBrightness.
   private lastPushedBrightness: string | null = null;
@@ -242,9 +313,6 @@ class DashboardController {
   // drop-off right after a low reading can be explained as a flat battery.
   private lastHeadsetBattery: number | null = null;
   private readonly listeners = new Set<DashboardListener>();
-  // Set at connect time from the persisted flag; the one-time post-onboarding
-  // welcome sound plays on the first rendered frame (proof the session is warm).
-  private welcomeSoundArmed = false;
 
   private communicator: FaceclawCommunicatorBridge | null = null;
   // Headless stand-in for the compositor when no glasses are paired
@@ -264,6 +332,7 @@ class DashboardController {
   private readonly glance = new GlanceHost({
     getDisplay: () => this.display,
     getProvider: () => ALL_APPS.find((app) => app.glanceboard)?.glanceboard ?? null,
+    showsOnWakeGesture: (gesture) => wakeGestureDestination(gesture) === "glanceboard",
     canShow: () => (this.phase === "connected" || this.isPreviewDisplayActive()) && !this.glassesLocked,
     ensureSessionActive: (frameId) => this.ensureEvenHubSessionActive(frameId),
     onHiddenWhileAsleep: () => {
@@ -278,8 +347,13 @@ class DashboardController {
   private evenHubResumePromise: Promise<boolean> | null = null;
   /** Faceclaw's firmware at the required revision reported in; its extensions can be used. */
   private customFirmwareConfirmed = false;
+  private lastGlanceAngleDegrees = glanceAngleTriggerDegrees();
   private faceclawWakeLeaseState: boolean | null = null;
+  /** Ring connection mode the current session was started with (it applies per connection). */
+  private ringModeAtConnect: RingConnectionMode = "glasses";
   private glassesWorn: boolean | null = null;
+  /** Put on while charging: Java reconnects on that, and the wake waits for the new session. */
+  private wakeAfterChargingReconnect = false;
   private phoneLocked = false;
   private glassesLocked = false;
   // Wear OS watch remote; constructed last so it sees a fully wired shell.
@@ -287,17 +361,21 @@ class DashboardController {
   private lockSurfaceConfigured = false;
   private lastLockScreenEnabled = lockScreenEnabledSetting.get();
   private offState: (() => void) | null = null;
-  private offLog: (() => void) | null = null;
   private offRing: (() => void) | null = null;
   private offBattery: (() => void) | null = null;
+  private offCaseBattery: (() => void) | null = null;
   private offSilentMode: (() => void) | null = null;
   private offWearState: (() => void) | null = null;
   private offPhoneLockState: (() => void) | null = null;
   private offEvenAppConflict: (() => void) | null = null;
   private offFrameMetrics: (() => void) | null = null;
+  private offPreviewAnimation: (() => void) | null = null;
   private offFirmwareInfo: (() => void) | null = null;
   private offVoiceStatus: (() => void) | null = null;
   private offAndroidNotification: (() => void) | null = null;
+  private offAndroidNotificationRemoved: (() => void) | null = null;
+  /** New notifications wait here briefly before popping up (see NotificationPopupDelay). */
+  private readonly notificationPopups = new NotificationPopupDelay((notificationKey) => this.popUpAndroidNotification(notificationKey));
   private lastInput = "waiting...";
   private lastSys = "none yet";
   private shellRenderInProgress = false;
@@ -325,11 +403,10 @@ class DashboardController {
   private openAppsRestored = false;
   private suppressOpenAppsPersist = false;
   // connect() is a long sequence of awaits against this.communicator; the
-  // incompatible-firmware disconnect must not tear that communicator down
+  // halted-session disconnect must not tear that communicator down
   // underneath it, so it waits for this to clear.
   private connectRunning = false;
-  private incompatibleDisconnectPending = false;
-  private unpairedDisconnectPending = false;
+  private haltedDisconnectPending = false;
 
   constructor() {
     const sharedActions = {
@@ -340,15 +417,23 @@ class DashboardController {
         title: string,
         onFinish?: () => void,
         toggle?: TextSettingsEditToggle,
-      ) => this.startTextSettingsEdit(settings, title, onFinish, toggle),
+        onCancel?: () => void,
+      ) => this.startTextSettingsEdit(settings, title, onFinish, toggle, onCancel),
       endTextSettingEdit: () => this.endTextSettingEdit(),
       startVoiceCapture: (endpointing = false) => this.startVoiceCapture(endpointing),
       stopVoiceCapture: () => this.stopVoiceCapture(),
-      startContinuousVoiceCapture: () => this.startContinuousVoiceCapture(),
-      stopContinuousVoiceCapture: () => this.stopContinuousVoiceCapture(),
+      startContinuousVoiceCapture: (client: string, options?: ContinuousCaptureOptions) =>
+        this.startContinuousVoiceCapture(client, options),
+      stopContinuousVoiceCapture: (client: string) => this.stopContinuousVoiceCapture(client),
+      openVoiceReplay: (path: string) => this.openVoiceReplay(path),
       playBuzzerSequence: (payload: Uint8Array) => this.playBuzzerSequence(payload),
     };
     this.sharedActions = sharedActions;
+    // A held capture that ended by itself starts again with what a new
+    // capture would get now (see FaceclawVoiceControlBridge.handleCaptureDied).
+    voiceControlBridge.setRestartOptions(() =>
+      this.canCaptureVoice() ? this.voiceCaptureOptions(this.communicator) : null,
+    );
     // The always-available assistant tools (calendar, media, notifications,
     // glasses state) register once at startup, independent of any connection.
     registerSystemTools();
@@ -358,18 +443,21 @@ class DashboardController {
     registerRoamTools((appId) => this.launchApp(appId));
     // apps.* tools mirror the launcher grid and sidebar (launch, focus, close).
     registerWindowTools({
-      apps: LAUNCHABLE_APPS,
+      apps: launchableApps,
       launchApp: (appId) => this.launchApp(appId),
       requestShellRender: () => this.requestShellRender(),
     });
+    // The main page's EvenHub phone-UI button hides while that UI is showing.
+    onPhoneShownChanged(() => this.emit());
     shell.configure({
       actions: {
         ...sharedActions,
-        // Shell overlays (voice dialog, long-press menu) live on the shell
+        // Shell overlays (voice dialog, notification modals) live on the shell
         // surface, so their repaints go through the shell render path.
         requestRender: () => this.requestShellRender(),
       },
-      getScreenTimeoutMs: () => screenTimeoutSettingToMs(screenTimeoutSetting.get()),
+      getScreenTimeoutMs: () =>
+        this.glassesLocked ? LOCK_SCREEN_TIMEOUT_MS : screenTimeoutSettingToMs(screenTimeoutSetting.get()),
       requestShellRender: () => this.requestShellRender(),
       prepareVoiceCapture: () => this.prepareVoiceCapture(),
       onKeyboardInputChanged: (session) => {
@@ -381,11 +469,16 @@ class DashboardController {
         // The foreground title is mirrored on both remote-control faces.
         this.emit();
       },
+      openNotificationsWindow: () =>
+        this.openInProcessAppInBackground(NOTIFICATIONS_WINDOW_ID, NOTIFICATIONS_SURFACE_ID,
+          (options) => createNotificationsAppWindow(options, (section) => this.openSettings(section))),
+      onSwitcherBarHeightChanged: () => this.applySwitcherBarHeight(),
       onScreenStateChanged: (on) => {
         // Any wake of the regular UI replaces a showing Glanceboard.
         if (on) this.glance.dismiss();
         this.handleScreenStateChanged(on);
         if (on) this.requestShellRender();
+        if (on) keyboardService.retryNow();
         this.emit();
       },
     });
@@ -395,11 +488,9 @@ class DashboardController {
       app.boot?.(this.buildAppContext(app));
     }
     timerEngine.onChange(() => this.refreshAlarmReliabilityWarning());
-    this.offAndroidNotification = onAndroidNotificationPosted((notificationKey) => {
-      void this.handleAndroidNotificationPosted(notificationKey).catch((error) => {
-        this.appendLog(`notification wake failed: ${this.formatError(error)}`);
-      });
-    });
+    this.offAndroidNotification = onAndroidNotificationPosted((notificationKey) => this.handleAndroidNotificationPosted(notificationKey));
+    this.offAndroidNotificationRemoved = onAndroidNotificationRemoved((notificationKey) => this.handleAndroidNotificationRemoved(notificationKey));
+    watchNotificationListenerBinding();
     readActiveNotifications(ALL_NOTIFICATIONS);
     // Settings toggled from the glasses can change what the phone UI shows
     // (e.g. the text-setting editor), so re-emit the snapshot on any change.
@@ -409,23 +500,64 @@ class DashboardController {
       this.pushFirmwareDebugFlags();
       this.pushBrightness();
       this.syncEvenHubScreenOffSetting();
+      this.syncVoiceWake();
+      // Display mode size first: a reflow repositions every surface too, so
+      // the band-position check after it then has nothing left to do.
+      const resized = this.applyDisplayModeIfChanged();
       this.applyVerticalPositionIfChanged();
-      this.applyDisplayModeIfChanged();
-      this.applyAppLayoutsIfChanged();
-      this.syncAssistantBridgeIfChanged();
+      const appsResized = this.applyAppLayoutsIfChanged();
+      // Either reflow hands windows their new edges along with their size.
+      if (!resized && !appsResized) this.applyWindowEdgesIfChanged();
+      syncAssistantBridge();
       this.syncLockScreenSettingIfChanged();
-      // A Preview color change should show on the mirror at once, not at the
-      // next composited frame (cheap: floor-limited, dedup'd on the Java side).
+      this.applyGlanceAngleIfChanged();
+      this.syncContinuousRecording();
+      // A Preview color or scaling change should show on the mirror at once,
+      // not at the next composited frame (cheap: floor-limited, dedup'd on
+      // the Java side).
       this.schedulePreviewUpdate();
     });
     // Connect to the external agent bridge at boot if configured; the
     // connection stays up (with re-dial) so proactive tool calls work
     // outside voice turns.
-    this.syncAssistantBridge();
+    syncAssistantBridge();
     // The watch drives the same synthetic-input path as the phone UI's test
     // buttons, plus app/window/lock commands; it mirrors the state below.
+    startRemoteInput({
+      ready: () => this.phase === "connected" || this.phase === "charging",
+      locked: () => this.glassesLocked,
+      input: (gesture, source) => this.injectSyntheticRingInput(gesture, source),
+      acceptsText: () => !!shell.foregroundWindow()?.receiveTextInput,
+      text: (text, submit) => { if (!shell.isScreenOn()) shell.wake("window"); shell.sendTextToForegroundWindow(text, { submit }); this.requestShellRender(); },
+      assistantAvailable: () => shell.isAssistantAvailable(),
+      assistant: text => shell.sendToAssistant(text),
+    });
+    // A keyboard paired through the glasses (CFW keyboard bridge). The
+    // service decides what each key means (app/g2/keyboard/key-router.ts);
+    // this is how it reaches the display and the input pipeline.
+    keyboardService.setHost({
+      ready: () => this.phase === "connected",
+      locked: () => this.glassesLocked,
+      wake: () => {
+        void this.handleInputEvent({
+          kind: "display-wake",
+          containerName: "",
+          // A key is no wake gesture: it wakes the regular UI whatever a double tap is set to.
+          eventType: DISPLAY_WAKE_PLAIN_EVENT,
+          eventSource: EventSourceType.TOUCH_EVENT_FORM_DUMMY_NULL,
+          systemExitReasonCode: 0,
+          frameId: 0,
+        }).catch((error) => this.appendLog(`keyboard wake failed: ${this.formatError(error)}`));
+      },
+      gesture: (gesture, origin) => this.injectSyntheticRingInput(gesture, origin),
+      log: (line) => this.appendLog(line),
+      // A keyboard that is switched off would otherwise keep the glasses'
+      // radio looking for it around the clock. One still connected when the
+      // display sleeps stays connected, and its next key wakes the display.
+      shouldReconnect: () => this.phase === "connected" && shell.isScreenOn(),
+    });
     this.wearRemote = new WearRemote({
-      apps: LAUNCHABLE_APPS,
+      apps: launchableApps,
       injectInput: (kind) => this.injectSyntheticRingInput(kind, "watch"),
       launchApp: (appId) => this.launchApp(appId),
       connect: () => this.connect(),
@@ -444,59 +576,29 @@ class DashboardController {
     });
   }
 
-  // Bridge settings changes re-dial the connection; unrelated setting changes
-  // must not, so the config it was last started with is tracked.
-  private lastBridgeConfigKey = "";
+  // Band position changes (and moving the app switcher between the left
+  // and right edges, or a popup switcher's status bar between the top and
+  // bottom) move every window surface and the chrome that aligns with them;
+  // the values are tracked so unrelated setting changes don't trigger a full
+  // reposition.
+  private lastWindowPlacement = windowPlacementKey();
 
-  private bridgeConfigKey(): string {
-    return JSON.stringify([
-      assistantBackendSetting.get(),
-      assistantBridgeHostSetting.get().trim(),
-      assistantBridgePortSetting.get().trim(),
-      assistantBridgeTokenSetting.get(),
-    ]);
-  }
-
-  private syncAssistantBridgeIfChanged(): void {
-    if (this.bridgeConfigKey() === this.lastBridgeConfigKey) return;
-    this.syncAssistantBridge();
-  }
-
-  private syncAssistantBridge(): void {
-    this.lastBridgeConfigKey = this.bridgeConfigKey();
-    const host = assistantBridgeHostSetting.get().trim();
-    const token = assistantBridgeTokenSetting.get();
-    if (assistantBackendSetting.get() !== "external" || !host || !token) {
-      assistantBridge.stop();
-      return;
-    }
-    assistantBridge.configure({
-      host,
-      port: parseInt(assistantBridgePortSetting.get(), 10) || 8790,
-      token,
-      deviceName: "faceclaw",
-      allowProactive: () => assistantAllowProactiveSetting.get(),
-    });
-  }
-
-  // Vertical-position changes move every window surface (and the chrome that
-  // aligns with them); the value is tracked so unrelated setting changes
-  // don't trigger a full reposition.
-  private lastVerticalPosition = verticalPositionSetting.get();
-
-  private lastDisplayMode = displayModeSetting.get();
+  private lastViewportSizes = viewportSizesKey();
 
   /**
-   * Display mode changed (Settings > Display, or the phone page's picker):
-   * every window's viewport size changes. In-process windows re-measure in
-   * place; workers that support resizing receive the new viewport. Other
-   * worker windows are closed and launched again at the new size.
+   * Display mode size changed (Settings > Display, or the phone page's picker),
+   * or the app switcher or its chrome changed what windows lose to them
+   * (see viewportSizesKey): every window's viewport size changes. In-process windows re-measure in place; workers
+   * that support resizing receive the new viewport. Other worker windows are
+   * closed and launched again at the new size.
    */
-  private applyDisplayModeIfChanged(): void {
-    const mode = displayModeSetting.get();
-    if (mode === this.lastDisplayMode) return;
-    this.lastDisplayMode = mode;
-    this.appendLog(`display mode: ${mode}`);
+  private applyDisplayModeIfChanged(): boolean {
+    const sizes = viewportSizesKey();
+    if (sizes === this.lastViewportSizes) return false;
+    this.lastViewportSizes = sizes;
+    // The reflow below reconfigures every surface, covering any move too.
+    this.lastWindowPlacement = windowPlacementKey();
+    this.appendLog(`display layout: ${sizes}`);
     const foregroundWindowId = shell.foregroundWindow()?.windowId;
     void (async () => {
       const relaunch: string[] = [];
@@ -505,7 +607,7 @@ class DashboardController {
           window.relayout();
           await this.configureWindowSurface(
             window.surfaceId,
-            window.windowId === foregroundWindowId,
+            this.isForegroundWindow(window.windowId),
             window.heightMode,
           );
         } else if (window.closeable) {
@@ -524,43 +626,96 @@ class DashboardController {
     })().catch((error) => {
       this.appendLog(`display mode change failed: ${this.formatError(error)}`);
     });
+    return true;
+  }
+
+  /**
+   * A setting changed what some windows' edges touch (geometry.ts
+   * windowEdges: a border line, or blank space) without resizing them, as
+   * the Border setting does under a top status bar: those windows lay out
+   * again with the padding their new edges suggest. Their surfaces stay as
+   * they are.
+   */
+  private applyWindowEdgesIfChanged(): void {
+    for (const window of Array.from(shell.getWindows())) {
+      const laidOut = window.layoutSize?.();
+      if (!laidOut || !window.relayout || sameEdges(laidOut.edges, windowEdges(window.appId))) continue;
+      window.relayout();
+    }
+  }
+
+  /**
+   * The bottom switcher's layout changed its height (shell.ts
+   * onSwitcherBarHeightChanged): window bands move where the slack under
+   * them runs out, and full-height windows resize; the rest stay as they
+   * are. Windows that can't resize keep the surface they have, the switcher
+   * covering any of it that it now overlaps, rather than being relaunched
+   * for it.
+   *
+   * A window is judged by its own size as well as its surface's rect: other
+   * paths (connect, a launch) configure surfaces from the geometry without
+   * resizing windows, so a window laid out before the row's height was known
+   * (restored at startup, at the default height) can sit behind a surface
+   * that already matches, and its frames would not fit it.
+   */
+  private applySwitcherBarHeight(): void {
+    void (async () => {
+      for (const window of Array.from(shell.getWindows())) {
+        if (!window.relayout) continue;
+        const rect = appViewportRect(window.heightMode, window.appId);
+        const size = window.layoutSize?.();
+        const resized = !!size && (size.width !== rect.width || size.height !== rect.height);
+        if (!resized && this.windowSurfaceRects.get(window.surfaceId) === JSON.stringify(rect)) continue;
+        try {
+          window.relayout();
+          await this.configureWindowSurface(window.surfaceId, this.isForegroundWindow(window.windowId), window.heightMode);
+        } catch (error) {
+          // The rest still need to follow the row.
+          this.appendLog(`switcher height change failed for ${window.windowId}: ${this.formatError(error)}`);
+        }
+      }
+      shell.foregroundWindow()?.requestRender();
+      this.requestShellRender();
+    })().catch((error) => {
+      this.appendLog(`switcher height change failed: ${this.formatError(error)}`);
+    });
   }
 
   private lastAppLayouts = this.appLayouts();
 
   private appLayouts(): Record<string, string> {
     return {
-      navigate: `${navigateDisplayModeSetting.get()}:${navigateVerticalPositionSetting.get()}`,
-      terminal: `${terminalDisplayModeSetting.get()}:${terminalVerticalPositionSetting.get()}`,
+      navigate: navigateDisplayLayoutSetting.get(),
+      terminal: terminalDisplayLayoutSetting.get(),
     };
   }
 
-  private applyAppLayoutsIfChanged(): void {
+  private applyAppLayoutsIfChanged(): boolean {
     const layouts = this.appLayouts();
     const changed = Object.keys(layouts).filter((appId) => layouts[appId] !== this.lastAppLayouts[appId]);
-    if (!changed.length) return;
+    if (!changed.length) return false;
     this.lastAppLayouts = layouts;
     void (async () => {
       for (const window of Array.from(shell.getWindows())) {
         if (!changed.includes(window.appId)) continue;
-        await this.configureWindowSurface(window.surfaceId, window.windowId === shell.foregroundWindow()?.windowId, window.heightMode);
+        await this.configureWindowSurface(window.surfaceId, this.isForegroundWindow(window.windowId), window.heightMode);
         window.relayout?.();
       }
       shell.foregroundWindow()?.requestRender();
       this.requestShellRender();
     })().catch((error) => this.appendLog(`app layout change failed: ${this.formatError(error)}`));
+    return true;
   }
 
   private applyVerticalPositionIfChanged(): void {
-    const position = verticalPositionSetting.get();
-    if (position === this.lastVerticalPosition) return;
-    this.lastVerticalPosition = position;
-    const foregroundWindowId = shell.foregroundWindow()?.windowId;
+    const placement = windowPlacementKey();
+    if (placement === this.lastWindowPlacement) return;
+    this.lastWindowPlacement = placement;
     void (async () => {
       for (const window of shell.getWindows()) {
         await this.configureWindowSurface(
           window.surfaceId,
-          window.windowId === foregroundWindowId,
+          this.isForegroundWindow(window.windowId),
           window.heightMode,
         );
       }
@@ -622,6 +777,9 @@ class DashboardController {
   }
 
   private handleWearState(wearing: boolean): void {
+    // Only an observed OFF_HEAD -> ON_HEAD transition counts as putting the
+    // glasses on; the first snapshot of a session (null) is just the status.
+    const putOn = wearing && this.glassesWorn === false;
     this.glassesWorn = wearing;
     updateGlassesPresence({ worn: wearing });
     this.appendLog(wearing ? "glasses wear state: ON_HEAD" : "glasses wear state: OFF_HEAD");
@@ -629,6 +787,38 @@ class DashboardController {
     if (!wearing && this.phoneLocked && lockScreenEnabledSetting.get()) {
       this.setGlassesLocked(true, "glasses removed while phone locked");
     }
+    if (!wearing) this.wakeAfterChargingReconnect = false;
+    if (putOn && this.phase === "charging") {
+      // They can't be worn in the case, so charging is over even though no
+      // battery poll has said so yet. Java reconnects on this same report
+      // (the wake barrier needs the rebuilt session), so wake after that.
+      this.wakeAfterChargingReconnect = true;
+      this.appendLog("glasses put on while charging; waking after reconnect");
+    } else if (putOn) {
+      this.wakeForGlassesPutOn();
+    }
+  }
+
+  /**
+   * Putting the glasses on wakes the screen, like a double-tap would. While
+   * locked that shows the lock-screen notice (which then times out on its
+   * own short timer); otherwise it lands on the sidebar as a normal wake.
+   */
+  private wakeForGlassesPutOn(): void {
+    if (this.phase !== "connected" || !this.communicator || shell.isScreenOn()) return;
+    // wake() -> onScreenStateChanged(true) dismisses a showing Glanceboard,
+    // runs the EvenHub wake barrier and repaints the shell.
+    if (shell.wake("sidebar")) this.appendLog("screen woken: glasses put on");
+  }
+
+  /**
+   * Finish a put-on that arrived while charging. Each arm reports "connected"
+   * as it links, before the prelude; the ready session reports it again.
+   */
+  private maybeWakeAfterChargingReconnect(): void {
+    if (!this.wakeAfterChargingReconnect || !this.communicator?.isSessionReady()) return;
+    this.wakeAfterChargingReconnect = false;
+    this.wakeForGlassesPutOn();
   }
 
   private handlePhoneLockState(locked: boolean): void {
@@ -654,10 +844,13 @@ class DashboardController {
 
   private ensureWearStateTracking(): void {
     const communicator = this.communicator;
+    // Charging counts: a session that starts in the case (firmware confirmed
+    // only after charging mode began) needs the OFF_HEAD snapshot so that
+    // putting the glasses on registers as a put-on.
     if (
       !lockScreenEnabledSetting.get() ||
       !this.customFirmwareConfirmed ||
-      this.phase !== "connected" ||
+      (this.phase !== "connected" && this.phase !== "charging") ||
       !communicator
     ) {
       return;
@@ -671,8 +864,8 @@ class DashboardController {
     await communicator.configureSurface(LOCK_SCREEN_SURFACE_ID, {
       x: 0,
       y: 0,
-      width: G2_LENS_WIDTH,
-      height: G2_LENS_HEIGHT,
+      width: screenWidth(),
+      height: screenHeight(),
       zOrder: 1000,
       transparency: "opaque",
     });
@@ -778,6 +971,24 @@ class DashboardController {
       this.faceclawWakeLeaseState = applied || !enabled ? enabled : null;
     }
     return applied;
+  }
+
+  /** What the communicator was last told about the glasses' own wake word (null: not yet). */
+  private voiceWakeSent: boolean | null = null;
+
+  /**
+   * The glasses' own wake word follows the wake action: on a RayNeo iO, its
+   * "Hey RayNeo" switch (G2 glasses use the wake lease, syncFaceclawWakeLease).
+   */
+  private syncVoiceWake(communicator = this.communicator): void {
+    if (!communicator) return;
+    const enabled = wakeWordActionSetting.get() !== "off";
+    if (this.voiceWakeSent === enabled) return;
+    this.voiceWakeSent = enabled;
+    void communicator.setVoiceWakeEnabled(enabled).catch((error) => {
+      this.voiceWakeSent = null;
+      this.appendLog(`wake word sync failed: ${this.formatError(error)}`);
+    });
   }
 
   private syncEvenHubScreenOffSetting(): void {
@@ -895,6 +1106,21 @@ class DashboardController {
     this.evenHubSuspendTimer = null;
   }
 
+  /**
+   * A Direct-mode session may have unpaired the R1 from the glasses (see
+   * GlassesSessionRing.releaseRingFromGlassesLocked), and a RayNeo iO
+   * session (always Direct) may have cleared the ring's glasses targets.
+   * The first G2 session in another mode asks the glasses to connect to it
+   * again; the ring's own glasses targets were cleared, so it accepts them.
+   * Called on connect.
+   */
+  private handRingBackToGlassesIfNeeded(): void {
+    const ring = loadDeviceAddresses().ring;
+    if (handRingBackToGlassesIfNeeded(this.ringModeAtConnect, ring, (address, name) => setGlassesRingLink("connect", address, name))) {
+      this.appendLog(`Handing the R1 ring ${ring} back to the glasses`);
+    }
+  }
+
   private pushFirmwareDebugFlags(): void {
     if (!this.communicator) return;
     void this.communicator
@@ -910,11 +1136,14 @@ class DashboardController {
    */
   private pushBrightness(force = false): void {
     if (!this.communicator) return;
-    const value = brightnessSetting.get();
+    const preferences = getBrightnessPreferences();
+    const value = JSON.stringify(preferences);
     if (!force && value === this.lastPushedBrightness) return;
     this.lastPushedBrightness = value;
-    const level = brightnessSettingToLevel(value);
-    void this.communicator.setBrightness(level === null, level ?? 0).catch(() => {});
+    void this.communicator.configureBrightness(preferences).catch((error) => {
+      this.lastPushedBrightness = null;
+      this.appendLog(`brightness configuration failed: ${this.formatError(error)}`);
+    });
   }
 
   /** Save the occupied part of the composited screen as a 4-bit grayscale PNG. */
@@ -925,9 +1154,11 @@ class DashboardController {
   }
 
   /**
-   * Begin collecting composited frames for an animated-GIF screen recording.
-   * Frames are captured at the same points the phone-side preview is
-   * refreshed, so the recording matches what the phone display showed.
+   * Begin a screen recording: the glasses' display state at this moment, then
+   * a log of every Bluetooth message written to them, with frame timings and
+   * the session log. tools/screen-recording-visualizer replays it. Without
+   * glasses (preview-only mode) there are no messages, so composites are
+   * captured at the points the phone-side preview is refreshed instead.
    */
   startScreenRecording(): void {
     if (this.screenRecordingActive) return;
@@ -937,15 +1168,12 @@ class DashboardController {
       return;
     }
     display.startScreenRecording();
-    // Capture the starting frame immediately rather than waiting for the
-    // next preview flush.
-    display.recordScreenFrame();
     this.screenRecordingActive = true;
     this.appendLog("screen recording started");
     this.emit();
   }
 
-  /** Finish the recording and save it as an animated GIF; returns the path or "". */
+  /** Finish the recording and save it; returns the path or "". */
   stopScreenRecording(): string {
     if (!this.screenRecordingActive) return "";
     this.screenRecordingActive = false;
@@ -955,7 +1183,7 @@ class DashboardController {
     } finally {
       this.emit();
     }
-    this.appendLog(path ? `screen recording saved: ${path}` : "screen recording discarded: no frames");
+    this.appendLog(path ? `screen recording saved: ${path}` : "screen recording discarded: none was running");
     return path;
   }
 
@@ -988,7 +1216,6 @@ class DashboardController {
       activeTextEditorToggleValue: this.activeTextEditorToggle?.setting.get() ?? false,
       activeTextEditorToggleVisible: this.activeTextEditorToggle !== null,
       keyboardInputActive: this.keyboardInput !== null,
-      keyboardInputTargets: this.keyboardInput?.targets ?? [],
       evenAppConflictMessage: this.evenAppConflictMessage,
       evenAppConflictWarningVisible: this.evenAppConflictMessage.length > 0,
       firmwareWarningMessage: this.firmwareWarningMessage,
@@ -998,7 +1225,13 @@ class DashboardController {
       fontsMissingWarningVisible: this.fontsMissingWarningVisible,
       alarmReliabilityMessage: this.alarmReliabilityMessage,
       previewMode: this.isPreviewDisplayActive(),
+      evenHubPhoneUi: phoneUiButton(),
     };
+  }
+
+  /** Overlay an EvenHub app's phone UI (the app-icon button under the mirror). */
+  showEvenHubPhoneUi(windowId: string): void {
+    showEvenHubPhoneUi(windowId);
   }
 
   /**
@@ -1010,10 +1243,16 @@ class DashboardController {
    */
   private displayPreviewMessage(): string {
     if (this.phase === "charging") {
-      return this.glassesDisplayLabel();
+      return chargingPreviewMessage(this.glassesDisplayState());
     }
     if (this.silentMode && this.phase === "connected") {
-      return "Connected (Silent mode enabled)";
+      // Say how to leave it. Silent mode is entered and exited only by the
+      // same gesture on the glasses, the firmware ignores all input and blanks
+      // the display while it is on, and nothing here can turn it off -- there
+      // is no setter, only onSilentMode. So a user who triggered it by
+      // accident sees a connected pair of glasses that answers nothing, with
+      // no way to find out why. The instruction belongs where they are looking.
+      return "Connected (Silent mode — long-press both touchpads on the glasses to exit)";
     }
     // The preview compositor keeps the mirror live (including as a black
     // frame while the simulated screen is off), so never cover it.
@@ -1031,16 +1270,28 @@ class DashboardController {
     return "";
   }
 
-  /** What occupies the foreground-title line on the watch-style controls. */
-  glassesDisplayLabel(): string {
-    return glassesDisplayLabel({
+  /**
+   * The watch-style controls' face: what occupies the foreground-title line,
+   * whether it reads "Display off" (the face adds a wake hint under it), and
+   * the smaller line under it (the case level while charging).
+   */
+  glassesPadStatus(): GlassesPadStatus {
+    return glassesPadStatus(this.glassesDisplayState());
+  }
+
+  private glassesDisplayState(): GlassesDisplayState {
+    const batteries = shell.getBatteryLevels();
+    return {
       phase: this.phase,
       silentMode: this.silentMode,
       screenOn: shell.isScreenOn(),
       battery: this.lastHeadsetBattery,
+      glassesModel: glassesModelName(),
+      caseBattery: batteries.case,
+      caseCharging: batteries.caseCharging,
       foregroundTitle: shell.getForegroundApp()?.title ?? null,
       previewMode: this.isPreviewDisplayActive(),
-    });
+    };
   }
 
   /**
@@ -1166,23 +1417,9 @@ class DashboardController {
     shell.startKeyboardInput();
   }
 
-  /** The phone's typing panel changed: mirror the text on the glasses. */
-  setKeyboardInputText(text: string): void {
-    shell.noteUserActivity();
-    this.keyboardInput?.setText(text);
-  }
-
-  /** Send to one destination, or (no id: the IME's send key) the one highlighted on the glasses. */
-  sendKeyboardInput(targetId?: string): void {
-    if (targetId) {
-      this.keyboardInput?.sendTo(targetId);
-    } else {
-      this.keyboardInput?.send();
-    }
-  }
-
-  discardKeyboardInput(): void {
-    this.keyboardInput?.discard();
+  /** The open keyboard dialog, for the phone's typing panel (KeyboardInputViewModel). */
+  get keyboardInputSession(): KeyboardInputSession | null {
+    return this.keyboardInput;
   }
 
   setActiveTextEditorToggleValue(value: boolean): void {
@@ -1222,12 +1459,12 @@ class DashboardController {
     // is in place before any real render can reach the compositor.
     this.previewTarget = target;
     try {
-      await target.configureCompositorScreen(G2_LENS_WIDTH, G2_LENS_HEIGHT);
+      await target.configureCompositorScreen(screenWidth(), screenHeight());
       await target.configureSurface(SHELL_SURFACE_ID, {
         x: 0,
         y: 0,
-        width: G2_LENS_WIDTH,
-        height: G2_LENS_HEIGHT,
+        width: screenWidth(),
+        height: screenHeight(),
         zOrder: SHELL_SURFACE_Z_ORDER,
         transparency: "color-key",
       });
@@ -1235,11 +1472,10 @@ class DashboardController {
       // loop re-applies the current dim from here.
       await target.setUnderlayDim(SHELL_SURFACE_Z_ORDER, 1);
       this.appliedUnderlayDim = 1;
-      const foregroundWindowId = shell.foregroundWindow()?.windowId;
       for (const window of shell.getWindows()) {
         await this.configureWindowSurface(
           window.surfaceId,
-          window.windowId === foregroundWindowId,
+          this.isForegroundWindow(window.windowId),
           window.heightMode,
           target,
         );
@@ -1280,6 +1516,17 @@ class DashboardController {
     if (!target) return;
     this.previewTarget = null;
     this.glance.reset();
+    // A recording lives in the display it was started on: save it, as a
+    // disconnect does, rather than lose it with this one.
+    if (this.screenRecordingActive) {
+      this.screenRecordingActive = false;
+      try {
+        const path = target.stopScreenRecording();
+        this.appendLog(path ? `screen recording saved: ${path}` : "screen recording discarded: none was running");
+      } catch (error) {
+        this.appendLog(`screen recording save failed: ${this.formatError(error)}`);
+      }
+    }
     target.release();
     this.clearDashboardTimer();
     this.appendLog("Preview-only display released.");
@@ -1303,21 +1550,27 @@ class DashboardController {
     this.teardownPreviewDisplay();
     this.lastInput = "waiting...";
     this.lastSys = "none yet";
-    this.welcomeSoundArmed = isWelcomeSoundPending();
     this.firmwareWarningMessage = "";
     this.glassesWorn = null;
+    this.wakeAfterChargingReconnect = false;
     this.glassesLocked = false;
     this.refreshBatteryOptimizationStatus();
     this.refreshEvenAppStatus();
     this.setPhase("connecting");
     this.setStatus("Connecting to the glasses...");
-    // "Only via glasses" (the default) means the phone never opens its own
-    // link to the ring: the glasses relay its gestures to us anyway, and the
-    // direct link is currently unreliable. An empty address disables every
-    // direct-ring code path in the communicator.
-    const ringAddress = ringConnectionModeSetting.get() === "direct" ? addresses.ring : "";
-    this.appendLog(
-      `Using configured arms: R=${addresses.right} L=${addresses.left}${ringAddress ? ` ring=${ringAddress}` : ""}`,
+    // "Only via glasses" (the G2's default) means the phone never opens its
+    // own link to the ring: the glasses relay its gestures to us anyway. An
+    // empty address disables every direct-ring code path in the communicator.
+    // A RayNeo iO (one link, its address in both arm slots) can't relay a
+    // ring, so with one the phone always takes the ring directly.
+    const ringMode = effectiveRingConnectionMode();
+    this.ringModeAtConnect = ringMode;
+    const glassesType = glassesTypeSetting.get();
+    const ringAddress = ringMode !== "glasses" ? addresses.ring : "";
+    noteRingSessionMode(ringMode, ringAddress);
+    this.appendLog((glassesType === "rayneo-io"
+      ? `Using configured RayNeo iO: ${addresses.right}`
+      : `Using configured arms: R=${addresses.right} L=${addresses.left}`) + (ringAddress ? ` ring=${ringAddress}` : ""),
     );
 
     let communicator: FaceclawCommunicatorBridge | null = null;
@@ -1335,18 +1588,28 @@ class DashboardController {
         right: addresses.right,
         left: addresses.left,
         ring: ringAddress,
+        ringRole: directRingRole(ringMode),
+        glassesType,
       });
       this.communicator = communicator;
-      this.offLog = communicator.onLog((line) => {
-        this.appendLog(line);
-      });
+      // Size the compositor before anything else is awaited: windows opened
+      // during the bridge start-ups below (the terminal hub, restored apps)
+      // configure their surfaces through this.communicator, and the Java call
+      // queue is FIFO, so enqueuing the screen size first guarantees it lands
+      // ahead of them. Mirrors ensurePreviewDisplay.
+      // The paired glasses' screen: the G2's 640x480 or the RayNeo iO's 540x220.
+      await communicator.configureCompositorScreen(screenWidth(), screenHeight());
+      await communicator.configureBrightness(getBrightnessPreferences());
+      this.voiceWakeSent = null;
+      this.syncVoiceWake(communicator);
       this.offState = communicator.onStateChange((state) => {
-        if (state.phase === "unpaired") {
-          // Java parked its retry loop: an arm's Android bond is gone, so
-          // every redial would fail the same way until the user re-pairs.
-          // Tear down into the manual-disconnected state and keep the
-          // re-pair instruction as the visible status.
-          this.scheduleUnpairedDisconnect(state.status);
+        if (state.phase !== "connected") resetRingInputFilter();
+        if (isHaltedSessionPhase(state.phase)) {
+          // The shared session parked its retry loop (an arm's Android bond
+          // is gone, or the firmware can't run Faceclaw), so every redial
+          // would fail the same way. Tear down into the manual-disconnected
+          // state and keep the session's explanation as the visible status.
+          this.scheduleHaltedSessionDisconnect(state.status);
           return;
         }
         const mappedPhase =
@@ -1376,14 +1639,18 @@ class DashboardController {
           // mode-7 control message once the dashboard container is warmed up.
           this.pushFirmwareDebugFlags();
           this.pushBrightness(true);
+          this.handRingBackToGlassesIfNeeded();
         }
-        if (mappedPhase !== "connected") {
+        if (mappedPhase !== "connected" && mappedPhase !== "charging") {
           // A wear snapshot is session-scoped. CFW reports a fresh value when
           // the transport comes back, so do not make lock decisions from a
-          // stale pre-disconnect value in the meantime.
+          // stale pre-disconnect value in the meantime. Charging keeps the
+          // link (and the value), so putting the glasses on registers.
           this.glassesWorn = null;
           updateGlassesPresence({ worn: null });
-          // The mic enable was session-scoped too: park any live capture so
+        }
+        if (mappedPhase !== "connected") {
+          // The mic enable was session-scoped: park any live capture so
           // the next session restarts it, instead of leaving a holder that
           // makes every later request think the mic is already running.
           voiceControlBridge.handleSessionEnded();
@@ -1393,6 +1660,9 @@ class DashboardController {
         if (mappedPhase === "connected") {
           this.syncEvenHubScreenOffSetting();
           this.ensureWearStateTracking();
+          // The session reapplies it on reconnects; restate it for a new session.
+          applyGlanceAngle();
+          this.maybeWakeAfterChargingReconnect();
         } else if (mappedPhase !== "charging") {
           this.cancelEvenHubSuspendTimer();
           this.evenHubSessionSuspended = false;
@@ -1438,6 +1708,17 @@ class DashboardController {
         // the watch state, so refresh both consumers on every report.
         this.emit();
       });
+      this.offCaseBattery = communicator.onCaseState((state) => {
+        // The level is kept when a reading has none (the glasses left the case)
+        // and across disconnects: the case only reports while the glasses are
+        // docked and only drains while charging them, so the last level holds.
+        // Whether the case is on USB is only known while they are docked.
+        shell.setBatteryLevels({
+          ...(state.battery !== null ? { case: state.battery } : {}),
+          caseCharging: state.docked ? state.charging : null,
+        });
+        this.emit();
+      });
       this.offEvenAppConflict = communicator.onEvenAppConflict((message) => {
         this.refreshEvenAppStatus();
         if (!this.evenNotificationActive) {
@@ -1460,14 +1741,19 @@ class DashboardController {
           // parked by the previous session (or by an EvenHub suspend) resumes.
           this.resumeVoiceCapture();
           // A rendered frame means the session is warmed up (fixedLayoutCreated),
-          // so the buzzer won't be dropped. Play the one-time welcome sound now.
-          if (this.welcomeSoundArmed) {
-            this.welcomeSoundArmed = false;
-            setWelcomeSoundPending(false);
-            void this.playWelcomeSound();
+          // so the onboarding's welcome jingle won't be dropped. Open the
+          // on-glasses onboarding if this version hasn't been through it.
+          if (claimGlassesOnboardingAutoLaunch()) {
+            this.launchApp(ONBOARDING_APP_ID).catch((error) => {
+              this.appendLog(`onboarding launch failed: ${this.formatError(error)}`);
+            });
           }
         }
       });
+      // A menu slide reaches the glasses as one frame whose display list
+      // animates on-device; the mirror replays it in the compositor and needs
+      // a pull per step, or it keeps whichever mid-motion frame it last got.
+      this.offPreviewAnimation = communicator.onPreviewAnimationFrame(() => this.schedulePreviewUpdate());
       this.offFirmwareInfo = communicator.onFirmwareInfo((info) => {
         this.appendLog(
           `firmware: L=${info.leftVersion || "?"} R=${info.rightVersion || "?"}` +
@@ -1484,16 +1770,16 @@ class DashboardController {
             this.appendLog(`wake takeover lease sync failed: ${this.formatError(error)}`);
           });
           this.ensureWearStateTracking();
+          this.syncKeyboardLink();
         }
+        // The shared session halts on incompatible firmware by itself
+        // ("incompatible-firmware" phase); this only explains why.
         if (warning !== this.firmwareWarningMessage) {
           this.firmwareWarningMessage = warning;
           if (warning) {
             this.appendLog(`firmware compatibility warning: ${warning}`);
           }
           this.emit();
-        }
-        if (warning) {
-          this.scheduleIncompatibleFirmwareDisconnect();
         }
       });
       // The Music and Nightscout apps subscribe to their bridges directly and
@@ -1504,14 +1790,14 @@ class DashboardController {
 
       await mediaControllerBridge.start();
       await nightscoutBridge.start();
+      weatherBridge.setSessionActive(true);
       // Register the compositor surfaces: the shell chrome above all windows,
       // and a surface per live window (only the foreground one is composited).
-      await communicator.configureCompositorScreen(G2_LENS_WIDTH, G2_LENS_HEIGHT);
       await communicator.configureSurface(SHELL_SURFACE_ID, {
         x: 0,
         y: 0,
-        width: G2_LENS_WIDTH,
-        height: G2_LENS_HEIGHT,
+        width: screenWidth(),
+        height: screenHeight(),
         zOrder: SHELL_SURFACE_Z_ORDER,
         transparency: "color-key",
       });
@@ -1520,11 +1806,10 @@ class DashboardController {
       await communicator.setUnderlayDim(SHELL_SURFACE_Z_ORDER, 1);
       this.appliedUnderlayDim = 1;
       await this.configureLockSurface(communicator);
-      const foregroundWindowId = shell.foregroundWindow()?.windowId;
       for (const window of shell.getWindows()) {
         await this.configureWindowSurface(
           window.surfaceId,
-          window.windowId === foregroundWindowId,
+          this.isForegroundWindow(window.windowId),
           window.heightMode,
         );
       }
@@ -1539,6 +1824,7 @@ class DashboardController {
         this.requestShellRender();
         this.updateCompositePreview();
         this.updateConnectedForegroundNotification();
+        syncGlanceAngleOriginal();
       }, SHELL_REFRESH_INTERVAL_MS);
       this.previewTimer = setInterval(() => this.updateCompositePreview(), PREVIEW_INTERVAL_MS);
       this.screenTimeoutTimer = setInterval(() => {
@@ -1551,12 +1837,12 @@ class DashboardController {
       const message = this.formatError(error);
       this.offState?.();
       this.offState = null;
-      this.offLog?.();
-      this.offLog = null;
       this.offRing?.();
       this.offRing = null;
       this.offBattery?.();
       this.offBattery = null;
+      this.offCaseBattery?.();
+      this.offCaseBattery = null;
       this.offSilentMode?.();
       this.offSilentMode = null;
       this.offWearState?.();
@@ -1567,13 +1853,20 @@ class DashboardController {
       this.offEvenAppConflict = null;
       this.offFrameMetrics?.();
       this.offFrameMetrics = null;
+      this.offPreviewAnimation?.();
+      this.offPreviewAnimation = null;
       this.offFirmwareInfo?.();
       this.offFirmwareInfo = null;
       this.offVoiceStatus?.();
       this.offVoiceStatus = null;
       await mediaControllerBridge.stop().catch(() => {});
       await nightscoutBridge.stop().catch(() => {});
+      weatherBridge.setSessionActive(false);
       voiceControlBridge.stop();
+      // The parked continuous capture went with it; the next session starts
+      // it afresh for any window still asking.
+      this.continuousAttemptedOn = undefined;
+      this.syncContinuousClaim();
       if (communicator) {
         await communicator.setFaceclawWakeLeaseEnabled(false).catch(() => false);
         await communicator.close().catch(() => {});
@@ -1596,61 +1889,28 @@ class DashboardController {
   }
 
   /**
-   * Incompatible firmware means every message Faceclaw sends is one the
-   * glasses may misinterpret, and a live session fights the flash flow's own
-   * connection. Drop the connection (without the CFW-directed cleanup
-   * messages) and hold in the manual-disconnected state until the user
-   * connects explicitly or installs the custom firmware.
+   * The shared session parked its retry loop (an arm's Android bond is gone,
+   * or the glasses run firmware Faceclaw can't use; see isHaltedSessionPhase)
+   * and dropped both arms. Finish the teardown (without the CFW-directed
+   * cleanup messages, which incompatible firmware would misread) and hold in
+   * the manual-disconnected state until the user connects explicitly,
+   * re-pairs or installs the custom firmware, keeping [message] from the
+   * session as the status the user sees.
    */
-  private scheduleIncompatibleFirmwareDisconnect(): void {
-    if (this.incompatibleDisconnectPending) return;
-    this.incompatibleDisconnectPending = true;
+  private scheduleHaltedSessionDisconnect(message: string): void {
+    if (this.haltedDisconnectPending) return;
+    this.haltedDisconnectPending = true;
     const attempt = () => {
-      // Firmware info can arrive while connect() is still mid-flight; let it
+      // The halt can be reported while connect() is still mid-flight; let it
       // finish so the teardown doesn't race its surface setup.
       if (this.connectRunning) {
         setTimeout(attempt, 200);
         return;
       }
-      this.incompatibleDisconnectPending = false;
+      this.haltedDisconnectPending = false;
       if (this.phase === "disconnected" || this.phase === "disconnecting") {
         // The session ended some other way; still stop auto-reconnect from
-        // re-dialing glasses we know can't run Faceclaw.
-        suppressAutoReconnect();
-        return;
-      }
-      this.appendLog(
-        "Disconnecting: the glasses firmware is incompatible. Auto-reconnect is disabled until you connect manually or install the custom firmware.",
-      );
-      void this.disconnect({ skipFirmwareCleanup: true })
-        .then(() => this.setStatus("Disconnected (incompatible firmware)."))
-        .catch((error) => {
-          this.appendLog(`incompatible-firmware disconnect failed: ${this.formatError(error)}`);
-        });
-    };
-    setTimeout(attempt, 0);
-  }
-
-  /**
-   * A connect attempt found an arm whose Android bond is missing, so the Java
-   * worker stopped retrying. Drop into the manual-disconnected state (no
-   * auto-reconnect: it would just fail again) and leave the re-pair
-   * instruction from Java as the status the user sees.
-   */
-  private scheduleUnpairedDisconnect(message: string): void {
-    if (this.unpairedDisconnectPending) return;
-    this.unpairedDisconnectPending = true;
-    const attempt = () => {
-      // The unpaired report can arrive while connect() is still mid-flight;
-      // let it finish so the teardown doesn't race its surface setup.
-      if (this.connectRunning) {
-        setTimeout(attempt, 200);
-        return;
-      }
-      this.unpairedDisconnectPending = false;
-      if (this.phase === "disconnected" || this.phase === "disconnecting") {
-        // The session ended some other way; still stop auto-reconnect from
-        // re-dialing glasses that are no longer paired.
+        // re-dialing glasses that would fail the same way.
         suppressAutoReconnect();
         this.setStatus(message);
         return;
@@ -1659,7 +1919,7 @@ class DashboardController {
       void this.disconnect({ skipFirmwareCleanup: true })
         .then(() => this.setStatus(message))
         .catch((error) => {
-          this.appendLog(`unpaired disconnect failed: ${this.formatError(error)}`);
+          this.appendLog(`halted-session disconnect failed: ${this.formatError(error)}`);
         });
     };
     setTimeout(attempt, 0);
@@ -1691,12 +1951,12 @@ class DashboardController {
     this.clearDashboardTimer();
     this.offState?.();
     this.offState = null;
-    this.offLog?.();
-    this.offLog = null;
     this.offRing?.();
     this.offRing = null;
     this.offBattery?.();
     this.offBattery = null;
+    this.offCaseBattery?.();
+    this.offCaseBattery = null;
     this.offSilentMode?.();
     this.offSilentMode = null;
     this.offWearState?.();
@@ -1707,6 +1967,8 @@ class DashboardController {
     this.offEvenAppConflict = null;
     this.offFrameMetrics?.();
     this.offFrameMetrics = null;
+    this.offPreviewAnimation?.();
+    this.offPreviewAnimation = null;
     this.offFirmwareInfo?.();
     this.offFirmwareInfo = null;
     this.offVoiceStatus?.();
@@ -1719,13 +1981,13 @@ class DashboardController {
     this.evenHubSessionSuspended = false;
     this.evenHubResumePromise = null;
 
-    // The recording's frame store lives in the communicator, so save what has
-    // accumulated rather than silently losing it with the connection.
+    // The recording lives in the communicator, so save what has accumulated
+    // rather than silently losing it with the connection.
     if (this.screenRecordingActive) {
       this.screenRecordingActive = false;
       try {
         const path = communicator?.stopScreenRecording() ?? "";
-        this.appendLog(path ? `screen recording saved: ${path}` : "screen recording discarded: no frames");
+        this.appendLog(path ? `screen recording saved: ${path}` : "screen recording discarded: none was running");
       } catch (error) {
         this.appendLog(`screen recording save failed: ${this.formatError(error)}`);
       }
@@ -1748,6 +2010,7 @@ class DashboardController {
       // Faceclaw's final BLE message before the transport closes.
       await mediaControllerBridge.stop().catch(() => {});
       await nightscoutBridge.stop().catch(() => {});
+      weatherBridge.setSessionActive(false);
       voiceControlBridge.handleSessionEnded();
 
       const cleanupAcked = skipFirmwareCleanup
@@ -1759,14 +2022,14 @@ class DashboardController {
       if (cleanupAcked === true) {
         this.appendLog("CFW cleanup completed.");
       } else if (communicator && !skipFirmwareCleanup) {
-        // Older CFWs do not advertise cleanup11. Preserve their established
-        // teardown behavior; close() will also send the legacy FB lease release.
+        // The cleanup could not be sent (no page is up, say). Shut the page
+        // down instead; close() will also release the framebuffer lease.
         const shutdownAcked = await communicator.sendShutdown(0).catch((error) => {
           this.appendLog(`shutdown command failed: ${this.formatError(error)}`);
           return false;
         });
         if (shutdownAcked) {
-          this.appendLog("Shutdown command completed (legacy cleanup fallback).");
+          this.appendLog("Shutdown command completed (cleanup fallback).");
         } else {
           this.appendLog("Cleanup did not complete before disconnect.");
         }
@@ -1787,23 +2050,21 @@ class DashboardController {
    * test buttons, the watch). "long-press" is a complete short hold;
    * "long-press-start" / "long-press-release" let a source with a real
    * finger-down/finger-up (the watch) hold for as long as the user does.
+   * Such a source also sends "ring-press" at each finger-down, as the ring
+   * does before it knows which gesture the touch will become.
    */
   async injectSyntheticRingInput(kind: WearRemoteInputKind, origin: SyntheticInputOrigin = "ring"): Promise<void> {
-    // Match the ring while the display is dark: a double-click wakes it
-    // (handled by Shell.receiveInput) and a tap or hold shows the
-    // Glanceboard; scrolls and the menu gesture mean nothing. This check also
-    // protects against a watch acting on a stale state snapshot.
-    if (
-      origin === "watch" &&
-      !shell.isScreenOn() &&
-      (kind === "scroll-up" || kind === "scroll-down" || kind === "short-then-long-press")
-    ) {
+    // Match the ring while the display is dark: a tap shows the Glanceboard
+    // and the wake gestures (double-click, hold, short-then-long) do what
+    // Settings > Gestures gives them; scrolls mean nothing. This check
+    // also protects against a watch acting on a stale state snapshot.
+    if (origin === "watch" && !shell.isScreenOn() && (kind === "scroll-up" || kind === "scroll-down")) {
       this.appendLog(`${kind} (watch scheme) ignored while display is off`);
       return;
     }
     if (kind === "long-press") {
       // Hardware delivers a press event and then a release when the finger
-      // lifts; emulate a short hold so the escape-menu countdown never fires.
+      // lifts; emulate a short hold, so nothing is left waiting on a release.
       await this.handleInputEvent(this.buildSyntheticRingInput("long-press", origin));
       await this.handleInputEvent(this.buildSyntheticRingInput("long-press-release", origin));
       return;
@@ -1827,23 +2088,34 @@ class DashboardController {
       return;
     }
     if (!shell.isScreenOn()) {
-      // Asleep, the mirror offers the sleep gestures: double-tap wakes, a
-      // tap shows the Glanceboard for its timeout. The mirror's hold has no
-      // real release (the synthetic long-press releases at once, which would
-      // only flash the board), so it counts as a tap here too.
+      // Asleep, the mirror offers the sleep gestures: a tap shows the
+      // Glanceboard for its timeout, and a double-tap and a hold are wake
+      // gestures (Settings > Gestures). The mirror's hold has no real
+      // release (the synthetic long-press releases at once, which would only
+      // flash a board it showed), so where it is set to the Glanceboard it
+      // counts as a tap.
       if (kind === "double-tap") await this.injectSyntheticRingInput("double-click", "watch");
-      else if (kind === "tap" || kind === "long-press") await this.injectSyntheticRingInput("click", "watch");
+      else if (kind === "tap" || (kind === "long-press" && wakeGestureDestination("hold") === "glanceboard")) {
+        await this.injectSyntheticRingInput("click", "watch");
+      } else if (kind === "long-press") await this.injectSyntheticRingInput("long-press", "watch");
       return;
     }
     if (kind !== "tap") {
       await this.injectSyntheticRingInput(MIRROR_TOUCH_GESTURES[kind], "watch");
       return;
     }
-    const x = Math.round(Math.min(1, Math.max(0, nx)) * G2_LENS_WIDTH);
-    const y = Math.round(Math.min(1, Math.max(0, ny)) * G2_LENS_HEIGHT);
-    const stripShown = sidebarStripVisible(shell.getFocus(), shell.foregroundWindow()?.appId);
+    const at = mirrorToPanelFraction(this.displayPreviewCrop, nx, ny);
+    const x = Math.round(Math.min(1, Math.max(0, at.nx)) * screenWidth());
+    const y = Math.round(Math.min(1, Math.max(0, at.ny)) * screenHeight());
+    const foreground = shell.foregroundWindow();
+    const stripShown = sidebarStripVisible(shell.getFocus(), foreground?.appId);
     this.appendLog(`mirror tap at ${x},${y}`);
-    if (!shell.hasOverlay() && stripShown && x < SIDEBAR_WIDTH) {
+    if (!shell.hasOverlay() && shell.focusStatusItemAt(x, y)) {
+      this.appendLog("mirror tap: status bar item");
+      this.requestShellRender();
+      return;
+    }
+    if (!shell.hasOverlay() && stripShown && isOnSwitcherEdge(x, y, foreground?.heightMode ?? "min", foreground?.appId)) {
       const target = shell.windowAtSidebarPoint(x, y);
       if (target) {
         this.appendLog(`mirror tap: sidebar -> ${target.title}`);
@@ -1893,11 +2165,15 @@ class DashboardController {
     title: string,
     onFinish?: () => void,
     toggle?: TextSettingsEditToggle,
+    onCancel?: () => void,
   ): void {
     this.activeTextSettings = Array.from(settings.slice(0, 2));
+    this.activeTextSettingOriginalValues = this.activeTextSettings.map((setting) => setting.get());
     this.activeTextEditorTitle = title;
     this.activeTextEditorOnFinish = onFinish ?? null;
     this.activeTextEditorToggle = toggle ?? null;
+    this.activeTextEditorToggleOriginalValue = toggle?.setting.get() ?? false;
+    this.activeTextEditorOnCancel = onCancel ?? null;
     this.emit();
   }
 
@@ -1908,21 +2184,138 @@ class DashboardController {
    */
   private pttCaptureGeneration = 0;
 
-  private startVoiceCapture(endpointing = false): Promise<void> {
-    return this.beginVoiceCapture("ptt", endpointing);
+  private async startVoiceCapture(endpointing = false): Promise<void> {
+    await this.beginVoiceCapture("ptt", endpointing);
   }
 
-  private stopVoiceCapture(): void {
+  private stopVoiceCapture(): Promise<void> | void {
     ++this.pttCaptureGeneration;
-    voiceControlBridge.stopPushToTalk();
+    return voiceControlBridge.stopPushToTalk();
   }
 
-  private startContinuousVoiceCapture(): void {
-    this.beginVoiceCapture("continuous");
+  // Windows that want continuous capture, and what each needs of it. They
+  // share one stream, which runs while any of them wants it: one window
+  // letting go must not cut off another.
+  private readonly continuousClients = new Map<string, ContinuousCaptureOptions>();
+  // The connection a continuous-capture start was last tried on (undefined:
+  // none since the last teardown), so a window waiting on the glasses is
+  // retried once per new session rather than on every frame.
+  private continuousAttemptedOn: FaceclawCommunicatorBridge | null | undefined = undefined;
+
+  private startContinuousVoiceCapture(client: string, options: ContinuousCaptureOptions = {}): void {
+    this.continuousClients.set(client, options);
+    this.syncContinuousRecording();
+    this.retargetContinuousCapture();
+    this.ensureContinuousCapture(true);
   }
 
-  private stopContinuousVoiceCapture(): void {
-    voiceControlBridge.stopContinuousCapture();
+  private stopContinuousVoiceCapture(client: string): void {
+    if (!this.continuousClients.delete(client)) return;
+    this.syncContinuousRecording();
+    if (this.continuousClients.size > 0) {
+      // The window that needed its own provider may be the one that left.
+      this.retargetContinuousCapture();
+      return;
+    }
+    try {
+      voiceControlBridge.stopContinuousCapture();
+    } finally {
+      this.syncContinuousClaim();
+    }
+  }
+
+  /**
+   * Start continuous capture for the windows asking for it, unless it is
+   * running or parked across a session outage. A window restored at launch
+   * asks before the glasses connect, so this is retried on each new session
+   * (from resumeVoiceCapture); `force` retries on the same one.
+   */
+  private ensureContinuousCapture(force = false): void {
+    if (this.continuousClients.size === 0 || voiceControlBridge.holdsCapture("continuous")) return;
+    // Nothing to capture from yet (still connecting, or charging): this is
+    // not an attempt, so the session's first frame makes one.
+    if (!this.canCaptureVoice()) return;
+    if (!force && this.continuousAttemptedOn === this.communicator) return;
+    const attemptedOn = this.communicator;
+    this.continuousAttemptedOn = attemptedOn;
+    void this.beginVoiceCapture("continuous")
+      .then((outcome) => {
+        // The connection changed under the permission check: not an attempt either.
+        if (outcome === "skipped" && this.continuousAttemptedOn === attemptedOn) this.continuousAttemptedOn = undefined;
+      })
+      .finally(() => this.syncContinuousClaim());
+  }
+
+  /**
+   * Whether a capture can start now: preview mode captures from the phone mic
+   * (voiceCaptureOptions with a null communicator); otherwise a live glasses
+   * session must be the source.
+   */
+  private canCaptureVoice(): boolean {
+    return this.isPreviewDisplayActive() || (this.phase === "connected" && this.communicator !== null);
+  }
+
+  /**
+   * Record to the first client's requested name while Save Recording is on
+   * (it is toggled from those windows' menus, so this also runs when a
+   * setting changes).
+   */
+  private syncContinuousRecording(): void {
+    const name = saveRecordingSetting.get()
+      ? Array.from(this.continuousClients.values(), (options) => options.recordAs).find(Boolean) ?? ""
+      : "";
+    voiceControlBridge.recordTo(name);
+  }
+
+  /** Move a running continuous capture onto the provider its windows now call for. */
+  private retargetContinuousCapture(): void {
+    voiceControlBridge.retargetContinuousCapture(this.voiceCaptureOptions(this.communicator));
+  }
+
+  /** The provider and language a continuous-capture window needs (Translate's), if any. */
+  private transcriptionChoice(): TranscriptionChoice | undefined {
+    for (const options of this.continuousClients.values()) {
+      if (options.transcription) return options.transcription;
+    }
+    return undefined;
+  }
+
+  /**
+   * How many of the glasses' microphones the continuous-capture windows call
+   * for (the most any asks for), where the glasses can stream them
+   * separately: G2 with the microphone channel in use. Otherwise 1, the
+   * mixed stream.
+   */
+  private continuousMics(): MicCount {
+    if (glassesTypeSetting.get() !== "g2" || !micControlSupported()) return 1;
+    let mics: MicCount = 1;
+    for (const options of this.continuousClients.values()) {
+      if ((options.mics ?? 1) > mics) mics = options.mics!;
+    }
+    return mics;
+  }
+
+  /**
+   * A recording as a capture of its own (see VoiceReplay), transcribed with
+   * the provider and processing settings a microphone capture would get.
+   * "My voice only" is left out: a recording is of whoever spoke.
+   */
+  private openVoiceReplay(path: string): VoiceReplay {
+    return new VoiceReplay(path, () => ({ ...this.voiceCaptureOptions(null), speakerVerification: undefined }));
+  }
+
+  /**
+   * Continuous capture's claim on the mic (the Microphones app and EvenHub
+   * mic apps stand down while it is held) follows whether the capture really
+   * holds the mic, not merely whether a window asked: a start that never
+   * happened (no glasses yet, permission refused) must not idle every other
+   * mic user.
+   */
+  private syncContinuousClaim(): void {
+    voiceActivity.setActive(
+      this.continuousClients.size > 0 && voiceControlBridge.holdsCapture("continuous"),
+      CONTINUOUS_CAPTURE_HOLDER,
+    );
   }
 
   /**
@@ -1931,20 +2324,40 @@ class DashboardController {
    * stands in for the G2 mic.
    */
   private voiceCaptureOptions(communicator: FaceclawCommunicatorBridge | null) {
+    // A window that needs its own provider and language sets them for every
+    // capture while it is open, so push-to-talk still shares its stream.
+    // Otherwise only Whisper server is told a language (its own setting).
+    const choice = this.transcriptionChoice();
+    const provider = choice?.provider ?? voiceProviderSetting.get();
+    // Separate microphones only come from connected glasses.
+    const mics = communicator ? this.continuousMics() : 1;
+    const micConfig = mics === 1 ? null : micArrayCaptureConfig(mics);
     return {
       communicator: communicator?.getNativeCommunicator() ?? null,
       usePhoneMic: communicator === null,
-      provider: voiceProviderSetting.get(),
+      micArray: micConfig ? { configure: encodeMicControl("configure", micConfig) } : null,
+      // Stored in a recording of the capture (see Save Recording).
+      captureInfo: {
+        glasses: communicator ? glassesModelName() : null,
+        mics,
+        micConfig: micConfig && {
+          source: micConfig.source,
+          channelMask: micConfig.channelMask,
+          codec: micConfig.codec,
+          format: micConfig.format,
+          sampleRateHz: micConfig.sampleRateHz,
+          directionDetection: micConfig.beamform,
+        },
+      },
+      provider,
+      language: choice ? choice.language : provider === "whisper-server" ? whisperServerLanguageSetting.get() : "",
       elevenLabsApiKey: elevenLabsApiKeySetting.get(),
       openAiApiKey: openAiApiKeySetting.get(),
       sonioxApiKey: sonioxApiKeySetting.get(),
-      selfHosted: {
-        host: selfHostedHostSetting.get(),
-        port: selfHostedPortSetting.get(),
-        model: selfHostedModelSetting.get(),
-        apiKey: selfHostedApiKeySetting.get(),
-      },
-      saveRecording: saveVoiceRecordingsSetting.get(),
+      selfHosted: provider === "selfhosted" ? readSelfHostedSttSettings() : undefined,
+      whisperServerUrl: whisperServerUrlSetting.get(),
+      whisperServerModel: whisperServerModelSetting.get(),
+      whisperServerApiKey: whisperServerApiKeySetting.get(),
       // "My voice only" (Microphones app): verify command utterances
       // against the enrolled wearer voice-print; non-matching speakers'
       // finals are suppressed by the bridge.
@@ -1956,15 +2369,19 @@ class DashboardController {
   }
 
   /**
-   * Restart the mic for a capture that a previous session left holding. Cheap
-   * to call per frame: it does nothing unless one is actually parked.
+   * Restart the mic for a capture that a previous session left holding, and
+   * start a continuous capture asked for before this session. Cheap to call
+   * per frame: it does nothing unless one is actually waiting.
    */
   private resumeVoiceCapture(): void {
-    if (!voiceControlBridge.hasSuspendedCapture()) return;
     const communicator = this.communicator;
     if (!communicator || this.phase !== "connected") return;
-    this.appendLog("resuming voice capture on the new glasses session");
-    voiceControlBridge.resumeCapture(this.voiceCaptureOptions(communicator));
+    if (voiceControlBridge.hasSuspendedCapture()) {
+      this.appendLog("resuming voice capture on the new glasses session");
+      voiceControlBridge.resumeCapture(this.voiceCaptureOptions(communicator));
+    }
+    // A continuous capture asked for before this session existed.
+    this.ensureContinuousCapture();
   }
 
   /**
@@ -1976,7 +2393,13 @@ class DashboardController {
    * nothing; a grant lets the dialog open right away.
    */
   private async prepareVoiceCapture(): Promise<boolean> {
-    if (!this.isPreviewDisplayActive()) return true;
+    if (!this.isPreviewDisplayActive()) {
+      // The mic belongs to the EvenHub plugin task. A dialog that a wake
+      // gesture opens (Settings > Gestures) comes with a wake still
+      // under way, so it waits for the session that wake is restoring.
+      if (this.evenHubSessionSuspended || this.evenHubResumePromise) await this.ensureEvenHubSessionActive();
+      return true;
+    }
     if (hasMicrophonePermission()) return true;
     const granted = await requestMicrophonePermission();
     if (!granted) {
@@ -1985,46 +2408,67 @@ class DashboardController {
     return granted;
   }
 
-  private async beginVoiceCapture(kind: "ptt" | "continuous", endpointing = false): Promise<void> {
+  /**
+   * Resolves to "started" once the capture was asked of the bridge, "skipped"
+   * when there was nothing to capture from or the request was overtaken while
+   * permission was pending, and "failed" when permission was refused or the
+   * start threw.
+   */
+  private async beginVoiceCapture(
+    kind: "ptt" | "continuous",
+    endpointing = false,
+  ): Promise<"started" | "skipped" | "failed"> {
     const pttGeneration = kind === "ptt" ? ++this.pttCaptureGeneration : 0;
-    // Preview mode captures from the phone mic (voiceCaptureOptions with a
-    // null communicator); otherwise a live glasses session must be the source.
     const previewCapture = this.isPreviewDisplayActive();
-    if (!previewCapture && (this.phase !== "connected" || !this.communicator)) {
-      return;
+    if (!this.canCaptureVoice()) {
+      return "skipped";
     }
     const communicator = this.communicator;
     // The system prompt appears on the phone; tell the glasses dialog so it
     // sends the user there rather than claiming to listen.
     if (!hasMicrophonePermission()) voiceControlBridge.reportPermissionPrompt();
-    await ensureVoicePermissions()
-      .then(() => {
-        if (kind === "ptt" && pttGeneration !== this.pttCaptureGeneration) return;
+    return ensureVoicePermissions()
+      .then((): "started" | "skipped" => {
+        if (kind === "ptt" && pttGeneration !== this.pttCaptureGeneration) return "skipped";
         if (previewCapture) {
-          if (!this.isPreviewDisplayActive()) return;
+          if (!this.isPreviewDisplayActive()) return "skipped";
         } else if (this.phase !== "connected" || this.communicator !== communicator) {
-          return;
+          return "skipped";
         }
         const options = { ...this.voiceCaptureOptions(communicator), endpointing };
         if (kind === "ptt") {
           voiceControlBridge.startPushToTalk(options);
         } else {
+          // Every window may have let go while permission was pending.
+          if (this.continuousClients.size === 0) return "skipped";
+          // Claimed before the capture starts so the Microphones app and
+          // EvenHub mic apps stand down first, as they do for the voice dialog.
+          voiceActivity.setActive(true, CONTINUOUS_CAPTURE_HOLDER);
           voiceControlBridge.startContinuousCapture(options);
         }
+        return "started";
       })
-      .catch((error) => {
+      .catch((error): "failed" => {
         this.appendLog(`voice permission failed: ${this.formatError(error)}`);
         if (!hasMicrophonePermission()) voiceControlBridge.reportPermissionDenied();
+        else voiceControlBridge.reportStartFailed(this.formatError(error));
+        return "failed";
       });
   }
 
   private endTextSettingEdit(): void {
     const finishedSettings = this.activeTextSettings;
+    // Closing without the done key is a cancel from the caller's point of view.
+    // finishTextSettingEdit clears this first, so a completed edit never fires it.
+    const onCancel = this.activeTextEditorOnCancel;
     this.activeTextSettings = [];
+    this.activeTextSettingOriginalValues = [];
     this.activeTextEditorTitle = "";
     this.activeTextEditorOnFinish = null;
     this.activeTextEditorToggle = null;
+    this.activeTextEditorOnCancel = null;
     this.emit();
+    onCancel?.();
     if (finishedSettings.includes(nightscoutSiteUrlSetting) || finishedSettings.includes(nightscoutApiTokenSetting)) {
       void this.refreshNightscoutAfterSettingsChange();
     }
@@ -2037,13 +2481,43 @@ class DashboardController {
    */
   finishActiveTextSettingEdit(): void {
     if (!this.activeTextSettings.length) return;
+    const invalid = this.activeTextSettings.find(setting => setting.validationError());
+    if (invalid) {
+      void Dialogs.alert({ title: invalid.editorTitle, message: invalid.validationError()!, okButtonText: "OK" });
+      return;
+    }
     const onFinish = this.activeTextEditorOnFinish;
+    // Completing is not cancelling: drop the cancel callback before
+    // endTextSettingEdit, which fires whatever is still set.
+    this.activeTextEditorOnCancel = null;
     const closesGlassesEditor = this.activeTextSettings.length === 1;
     this.endTextSettingEdit();
     if (closesGlassesEditor && this.textEditorHost?.closeTextEditor()) {
       this.textEditorHost.requestRender();
     }
     onFinish?.();
+  }
+
+  /**
+   * The phone editor's Cancel button: put back the values the edit started
+   * with, end the edit as a cancel (the caller's onCancel fires), and
+   * navigate the Settings app's glasses editor out of the edit page.
+   */
+  cancelActiveTextSettingEdit(): void {
+    if (!this.activeTextSettings.length) return;
+    this.activeTextSettings.forEach((setting, index) => {
+      const original = this.activeTextSettingOriginalValues[index] ?? "";
+      if (setting.get() !== original) setting.set(original);
+    });
+    const toggle = this.activeTextEditorToggle;
+    if (toggle && toggle.setting.get() !== this.activeTextEditorToggleOriginalValue) {
+      toggle.setting.set(this.activeTextEditorToggleOriginalValue);
+    }
+    const closesGlassesEditor = this.activeTextSettings.length === 1;
+    this.endTextSettingEdit();
+    if (closesGlassesEditor && this.textEditorHost?.closeTextEditor()) {
+      this.textEditorHost.requestRender();
+    }
   }
 
   private updateTextSetting(setting: ConfigSettingString, value: string): void {
@@ -2073,7 +2547,18 @@ class DashboardController {
     frameTimings.logFrame(frameId, `TS input handler start: ${event.kind} ${eventLabel(event.kind, event.eventType)}`);
     let frameOwned = false;
     try {
+      if (event.kind === "sys-event" && event.eventType === OsEventTypeList.HEAD_DOWN_EVENT) {
+        // Only the Glanceboard cares (it ends a head-tilt showing); never
+        // shell input, so it can't count as activity or wake anything.
+        const glanceEvent = this.glance.eventForGesture("head-down");
+        if (glanceEvent) {
+          await this.glance.handleEvent(glanceEvent, frameId);
+          frameOwned = true;
+        }
+        return;
+      }
       const inputEvent = rawInputEventToInputEvent(event);
+      if (!acceptInput(inputEvent)) return;
       // The gesture, plus which app is on screen and whether input goes to it,
       // the sidebar, or a shell overlay. Java only knows the raw event codes,
       // and without the target the export says what was pressed but not who
@@ -2105,9 +2590,10 @@ class DashboardController {
         return;
       }
       if (!shell.isScreenOn()) {
-        // Sleep-time gestures belong to the Glanceboard: a tap or a hold
-        // shows it (the shell would ignore them), and a double-tap while it
-        // is up dismisses it and falls through to the normal wake below.
+        // The Glanceboard sees sleep-time gestures first: a tap, a head
+        // tilt or a wake gesture set to it shows it (the shell would ignore
+        // them), and a wake gesture set to something else while it is up
+        // dismisses it and falls through to the shell's wake below.
         const glanceEvent = this.glanceEventFor(inputEvent, event);
         if (glanceEvent?.type === "dismiss") {
           this.glance.dismiss();
@@ -2126,7 +2612,7 @@ class DashboardController {
       let shellPreWoke = false;
       if (wakewordShouldWake || displayShouldWake) {
         if (!shell.isScreenOn()) {
-          shellPreWoke = shell.wake("sidebar");
+          shellPreWoke = displayShouldWake ? shell.applyDisplayWake(inputEvent) : shell.wake("sidebar");
         }
         if (shellPreWoke || this.evenHubSessionSuspended || this.evenHubResumePromise) {
           const ready = await frameTimings.spanAsync(frameId, "wake-barrier", () =>
@@ -2157,7 +2643,6 @@ class DashboardController {
         this.lastSys = `${sourceName(event.eventSource)}/${eventName(event.eventType)}`;
         this.appendLog(`sys-event ${this.lastSys}`);
         if (
-          event.eventType === OsEventTypeList.FOREGROUND_EXIT_EVENT ||
           event.eventType === OsEventTypeList.ABNORMAL_EXIT_EVENT ||
           event.eventType === OsEventTypeList.SYSTEM_EXIT_EVENT
         ) {
@@ -2191,15 +2676,52 @@ class DashboardController {
     }
   }
 
+  /** Re-send the head-tilt angle when it changed (the setting, from either settings UI, or the Glanceboard toggle). */
+  private applyGlanceAngleIfChanged(): void {
+    const degrees = glanceAngleTriggerDegrees();
+    if (degrees === this.lastGlanceAngleDegrees) return;
+    this.lastGlanceAngleDegrees = degrees;
+    applyGlanceAngle();
+  }
+
+  /**
+   * Tell the keyboard bridge whether the session can host a keyboard: a G2
+   * on firmware with the bridge, connected and in use. While the glasses
+   * charge in their case the link stays up but nobody is typing, so the
+   * firmware is told to let the keyboard go.
+   */
+  private syncKeyboardLink(): void {
+    const up =
+      this.phase === "connected" &&
+      this.customFirmwareConfirmed &&
+      glassesTypeSetting.get() === "g2";
+    // Charging, or a disconnect the user asked for: the link is still up, so
+    // the DISABLE gets out ahead of everything the teardown sends.
+    if (up) keyboardService.linkReady();
+    else keyboardService.linkLost(this.phase === "charging" || this.phase === "disconnecting");
+  }
+
   /**
    * The Glanceboard event a sleep-time input means, or null when the shell
    * should see the input as usual. A display-wake carries the head-tilt
-   * gesture (HEAD_UP_EVENT) as a press; the double-tap display-wake stays the
-   * regular UI's wake.
+   * gesture (HEAD_UP_EVENT) as a tilt, which lasts until the head-down; the
+   * double-tap display-wake is the Double-tap wake gesture, and any other is
+   * the regular UI's wake.
    */
   private glanceEventFor(inputEvent: InputEvent, event: RawInputEvent): GlanceEvent | null {
     if (inputEvent.type === "display-wake") {
-      return event.eventType === OsEventTypeList.HEAD_UP_EVENT ? this.glance.eventForGesture("head-tilt") : null;
+      if (event.eventType !== OsEventTypeList.HEAD_UP_EVENT) {
+        return inputEvent.doubleTap ? this.glance.eventForGesture("double-click") : null;
+      }
+      const glanceEvent = this.glance.eventForGesture("head-tilt");
+      if (glanceEvent?.type !== "tilt") return glanceEvent;
+      const maxMs = glanceTiltMaxMs({
+        capMs: glanceEvent.maxMs === undefined ? GLANCE_TILT_MAX_MS : glanceEvent.maxMs,
+        resumedSession: this.evenHubSessionSuspended || this.evenHubResumePromise !== null,
+        triggerDegrees: glassesHeadUpTrigger() ?? (glanceAngleTriggerDegrees() || null),
+        tapTimeoutMs: glanceTapTimeoutMs(),
+      });
+      return { type: "tilt", maxMs };
     }
     return this.glance.eventForGesture(inputEvent.type);
   }
@@ -2216,6 +2738,42 @@ class DashboardController {
       this.requestShellRender();
       return;
     }
+    const app = this.createInProcessApp(windowId, surfaceId, create);
+    await this.configureWindowSurface(surfaceId, false, app.window.heightMode);
+    shell.focusWindow(windowId);
+    this.requestShellRender();
+    this.appendLog(`launched ${windowId}`);
+  }
+
+  /**
+   * An in-process singleton app's window, opened in the background (neither
+   * foregrounded nor focused) unless it is open already: for the shell to
+   * bring forward itself (the Notifications window under a notification
+   * selected in the switcher, or an app widget's window under the widget). The bridge runs calls in order, so the
+   * shell may foreground it at once: its surface's visibility is settled
+   * when the configure call is queued, ahead of any frame.
+   */
+  private openInProcessAppInBackground(
+    windowId: string,
+    surfaceId: string,
+    create: (options: InProcessAppOptions) => InProcessWindow,
+  ): { window: InProcessWindow; opened: boolean } {
+    const existing = this.inProcessApps.get(windowId);
+    if (existing) return { window: existing, opened: false };
+    const app = this.createInProcessApp(windowId, surfaceId, create);
+    void this.configureWindowSurface(surfaceId, this.isForegroundWindow(windowId), app.window.heightMode).catch((error) => {
+      this.appendLog(`${windowId} surface configure failed: ${this.formatError(error)}`);
+    });
+    this.appendLog(`opened ${windowId} in the background`);
+    return { window: app, opened: true };
+  }
+
+  /** Create an in-process singleton app's window and register it with the shell. */
+  private createInProcessApp(
+    windowId: string,
+    surfaceId: string,
+    create: (options: InProcessAppOptions) => InProcessWindow,
+  ): InProcessWindow {
     const app = create({
       actions: {
         ...this.sharedActions,
@@ -2227,8 +2785,7 @@ class DashboardController {
       reconfigureSurface: (heightMode) => {
         // Resize the surface rect to the new band; a foreground window stays
         // visible. The shell re-renders so the chrome (top bar) follows.
-        const visible = shell.foregroundWindow()?.windowId === windowId;
-        void this.configureWindowSurface(surfaceId, visible, heightMode);
+        void this.configureWindowSurface(surfaceId, this.isForegroundWindow(windowId), heightMode);
         this.requestShellRender();
       },
       onClosed: () => {
@@ -2237,10 +2794,7 @@ class DashboardController {
     });
     this.inProcessApps.set(windowId, app);
     shell.registerWindow(app.window);
-    await this.configureWindowSurface(surfaceId, false, app.window.heightMode);
-    shell.focusWindow(windowId);
-    this.requestShellRender();
-    this.appendLog(`launched ${windowId}`);
+    return app;
   }
 
   /** Get or spawn the worker host for an app. */
@@ -2250,16 +2804,13 @@ class DashboardController {
     const host = new WorkerAppHost({
       appId,
       worker: createWorker(),
+      onStopping: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId); },
       configureSurface: (surfaceId, visible, heightMode) =>
         this.configureWindowSurface(surfaceId, visible, heightMode),
       setSurfaceVisible: (surfaceId, visible) => this.setWindowSurfaceVisible(surfaceId, visible),
       removeSurface: (surfaceId) => this.removeWindowSurface(surfaceId),
       requestShellRender: () => this.requestShellRender(),
-      openSettings: (section) => {
-        void this.launchApp("settings", { section }).catch((error) => {
-          this.appendLog(`settings launch failed: ${this.formatError(error)}`);
-        });
-      },
+      openSettings: (section) => this.openSettings(section),
       startTextSettingEdit: (settingId) => {
         const setting = getStringSettingById(settingId);
         if (setting) {
@@ -2269,6 +2820,7 @@ class DashboardController {
         }
       },
       endTextSettingEdit: () => this.endTextSettingEdit(),
+      unhandledKey: (event) => keyboardService.handleUnhandledKey(event as KeyEvent),
     });
     this.appHosts.set(appId, host);
     return host;
@@ -2283,6 +2835,8 @@ class DashboardController {
       launchApp: (appId, params) => this.launchApp(appId, params),
       uninstallApp: (appId) => this.uninstallApp(appId),
       launchInProcessApp: (windowId, surfaceId, create) => this.launchInProcessApp(windowId, surfaceId, create),
+      openInProcessAppInBackground: (windowId, surfaceId, create) =>
+        this.openInProcessAppInBackground(windowId, surfaceId, create),
       ensureWorkerHost: (createWorker) => this.ensureWorkerHost(app.appId, createWorker),
       submitWindowFrame: (surfaceId, planes, paintMs, frameId) =>
         this.submitWindowFrame(surfaceId, planes, paintMs, frameId),
@@ -2300,10 +2854,11 @@ class DashboardController {
     if (!this.openAppsRestored || this.suppressOpenAppsPersist) return;
     const open: string[] = [];
     for (const window of shell.getWindows()) {
-      if (window.appId === "launcher") continue;
+      if (window.appId === "launcher" || window.restoresApp === false) continue;
       if (!open.includes(window.appId)) open.push(window.appId);
     }
-    savePersistedOpenApps({ open, foreground: shell.foregroundWindow()?.appId ?? null });
+    const foreground = shell.foregroundWindow();
+    savePersistedOpenApps({ open, foreground: foreground && foreground.restoresApp !== false ? foreground.appId : null });
   }
 
   /**
@@ -2322,7 +2877,7 @@ class DashboardController {
     this.suppressOpenAppsPersist = true;
     try {
       for (const appId of saved.open) {
-        if (!known.has(appId) && !getInstalledEvenHubAppById(appId)) continue;
+        if (!known.has(appId) && !getInstalledEvenHubAppById(appId) && !installedEvenCardApp(appId)) continue;
         try {
           await this.launchApp(appId);
         } catch (error) {
@@ -2341,6 +2896,13 @@ class DashboardController {
     this.requestShellRender();
   }
 
+  /** Open or focus the Settings app, optionally on a section (by label). */
+  private openSettings(section?: string): void {
+    void this.launchApp("settings", { section }).catch((error) => {
+      this.appendLog(`settings launch failed: ${this.formatError(error)}`);
+    });
+  }
+
   /**
    * Launch an app by id: the launcher grid, assistant tools, window-menu
    * Settings item, and open-apps restore all come through here. Apps with an
@@ -2352,9 +2914,11 @@ class DashboardController {
       await app.launch(this.buildAppContext(app), params);
       return;
     }
+    const host = ALL_APPS.find((entry) => entry.appId === "evenhub")!;
+    // An installed EvenHub app's dashboard card, in a window of its own.
+    if (await launchEvenHubCard(this.buildAppContext({ ...host, appId }), appId)) return;
     const installed = getInstalledEvenHubAppById(appId);
     if (installed) {
-      const host = ALL_APPS.find((entry) => entry.appId === "evenhub")!;
       if (!isInstalledPackagePresent(installed.packageId)) {
         // The registry knows the app but its package is gone (a settings
         // import after a reinstall): offer the store's Reinstall page.
@@ -2380,24 +2944,42 @@ class DashboardController {
     }
   }
 
-  /** Create/refresh a window surface on the compositor, if a display target exists. */
+  /**
+   * Create/refresh a window surface on the compositor, if a display target exists.
+   *
+   * `visible` may be a function, asked only after the surface is configured,
+   * right when the visibility call is queued. Callers that loop over windows
+   * or resize one in place must pass one (isForegroundWindow): the configure
+   * call yields, the foreground can change meanwhile, and a visibility decided
+   * before the await then lands AFTER the focus change's own calls, since the
+   * bridge runs Java calls in order. At startup, restoreOpenApps focuses
+   * windows while connect() registers surfaces, so a foreground read before
+   * that loop left the old window visible and the new foreground hidden.
+   */
   private async configureWindowSurface(
     surfaceId: string,
-    visible: boolean,
+    visible: boolean | (() => boolean),
     heightMode: WindowHeightMode = "min",
     // ensurePreviewDisplay passes its not-yet-published target explicitly.
     target: DisplayTarget | null = this.display,
   ): Promise<void> {
     if (!target) return;
-    await target.configureSurface(surfaceId, {
-      ...appViewportRect(heightMode, shell.getWindows().find((window) => window.surfaceId === surfaceId)?.appId),
-      zOrder: 0,
-      transparency: "opaque",
-    });
-    await target.setSurfaceVisible(surfaceId, visible);
+    const rect = appViewportRect(heightMode, shell.getWindows().find((window) => window.surfaceId === surfaceId)?.appId);
+    this.windowSurfaceRects.set(surfaceId, JSON.stringify(rect));
+    await target.configureSurface(surfaceId, { ...rect, zOrder: 0, transparency: "opaque" });
+    await target.setSurfaceVisible(surfaceId, typeof visible === "function" ? visible() : visible);
+  }
+
+  /** Each window surface's rect as last configured (applySwitcherBarHeight skips those that stay). */
+  private readonly windowSurfaceRects = new Map<string, string>();
+
+  /** A late answer to "is this window in front?", for configureWindowSurface. */
+  private isForegroundWindow(windowId: string): () => boolean {
+    return () => shell.foregroundWindow()?.windowId === windowId;
   }
 
   private removeWindowSurface(surfaceId: string): void {
+    this.windowSurfaceRects.delete(surfaceId);
     const display = this.display;
     if (!display) return;
     void display.removeSurface(surfaceId).catch((error) => {
@@ -2413,6 +2995,13 @@ class DashboardController {
       return;
     }
     const fingerprint = frameTimings.span(frameId, "fingerprint", () => planesFingerprint(planes));
+    // An identical repaint (e.g. every in-process window re-renders when the
+    // switcher brings it to the foreground) would flatten, encode and
+    // composite only to be deduped before sending.
+    if (display.isSurfaceCurrent(surfaceId, fingerprint)) {
+      frameTimings.finishFrame(frameId, "discarded: surface unchanged");
+      return;
+    }
     const { image, draws } = frameTimings.span(frameId, "flatten", () => flattenPlanesWithDraws(planes));
     const buffer = frameTimings.span(frameId, "to8bpp", () => image.to8bppBuffer());
     const preparedDraws = frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws));
@@ -2475,13 +3064,26 @@ class DashboardController {
     this.pendingShellRenderCauseFrameId = 0;
     const frameId = frameTimings.startFrame("render:shell", causeFrameId);
     frameTimings.annotateFrame(frameId, shell.describeInputTarget());
+    // Nothing to send a frame to: stop here, BEFORE painting. This check used
+    // to run only after the paint, which made a no-display state a
+    // main-thread busy loop: paint (~55 ms) -> endRenderPass reports stale
+    // data -> requestShellRender re-queues (shellRenderQueued, since a render
+    // is in progress) -> the display check discards the work -> the do/while
+    // in requestShellRender goes straight round again. Measured on a device
+    // with the glasses not presenting: 40 of 40 frames discarded, ~19 a
+    // second, enough to starve input and ANR. Leaving early costs nothing and
+    // breaks the loop, because the re-request lives downstream of this point.
+    if (!this.display || this.phase === "charging") {
+      frameTimings.finishFrame(frameId, "discarded: shell render with no display target");
+      return;
+    }
     const wantFreshData = this.nextShellRenderWantsFreshData;
     this.nextShellRenderWantsFreshData = false;
     if (wantFreshData) frameTimings.logFrame(frameId, "follow-up repaint that must not use cached data");
     beginRenderPass(!wantFreshData);
     const paintStartedAtMs = Date.now();
     const planes = frameTimings.span(frameId, "paint", () =>
-      frameTimings.runWithFrame(frameId, () => shell.paintSurface()),
+      frameTimings.runWithFrame(frameId, () => shell.paintScene()),
     );
     const paintMs = Date.now() - paintStartedAtMs;
     const paintUsedStaleData = endRenderPass();
@@ -2493,37 +3095,13 @@ class DashboardController {
       this.nextShellRenderWantsFreshData = true;
       this.requestShellRender(frameId);
     }
+    // The display-target check that used to live here now runs before the
+    // paint, at the top of this function. Nothing between the two can change
+    // it -- paintScene is synchronous and there is no await in between -- so
+    // repeating it here is dead code, and the compiler agrees: the early
+    // return narrows this.phase, making the "charging" comparison impossible.
     const display = this.display;
-    if (!display || this.phase === "charging") {
-      frameTimings.finishFrame(frameId, "discarded: shell render with no display target");
-      return;
-    }
-    // A shell overlay that dims what it covers (a context menu) must dim the
-    // window surfaces too, which live below the shell surface in the
-    // compositor: forward the factor before this frame composites.
-    const underlayDim = shell.underlayDim();
-    if (underlayDim !== this.appliedUnderlayDim) {
-      this.appliedUnderlayDim = underlayDim;
-      await display.setUnderlayDim(SHELL_SURFACE_Z_ORDER, underlayDim);
-    }
-    const fingerprint = frameTimings.span(frameId, "fingerprint", () => planesFingerprint(planes));
-    const { image, draws } = frameTimings.span(frameId, "flatten", () => flattenPlanesWithDraws(planes));
-    const buffer = frameTimings.span(frameId, "to8bpp", () => image.to8bppBuffer());
-    const preparedDraws = frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws));
-    // Spanned because the bridge serializes Java calls: a frame can sit here
-    // behind another surface's submission, which is otherwise an unexplained
-    // jump between the paint spans and the composite.
-    await frameTimings.spanAsync(frameId, "submit", () =>
-      display.submitSurfaceFrame(
-        SHELL_SURFACE_ID,
-        buffer,
-        { x: 0, y: 0, width: image.width, height: image.height },
-        fingerprint,
-        paintMs,
-        frameId,
-        preparedDraws,
-      ),
-    );
+    await frameTimings.spanAsync(frameId, "submit", () => display.submitShellScene(planes, paintMs, frameId));
     // Backpressure: the next shell render waits for this one to reach the
     // glasses. Timing out here means the loop was blocked for the full timeout
     // and any input arriving meanwhile had its chrome repaint delayed, so say
@@ -2539,21 +3117,45 @@ class DashboardController {
     this.schedulePreviewUpdate();
   }
 
-  private async handleAndroidNotificationPosted(notificationKey: string): Promise<void> {
+  private handleAndroidNotificationPosted(notificationKey: string): void {
+    // The tray shows the notification at once; its popup waits out a short
+    // delay, so one withdrawn right away (see NotificationPopupDelay) never shows.
     const notification = readActiveNotifications(ALL_NOTIFICATIONS).find((item) => item.key === notificationKey);
-    if (!notification || !shouldShowNotificationOnGlasses(notification.packageName)) {
-      this.requestShellRender();
-      return;
+    if (notification && shouldPopUpNewNotification(notification.packageName)) {
+      this.notificationPopups.post(notificationKey, notificationPopupDelayMs(notification));
     }
-    // New notifications open a shell modal over the app viewport; if the
-    // screen was off, wake for it and go back to sleep when it is closed.
-    // Waking while already on would steal focus, so only wake from sleep.
-    const wokeScreen = shell.isScreenOn() ? false : shell.wake("sidebar");
-    if (wokeScreen) {
-      this.appendLog("android notification woke the screen");
-    }
-    shell.openNotificationModal(notificationKey, wokeScreen);
     this.requestShellRender();
+  }
+
+  private handleAndroidNotificationRemoved(notificationKey: string): void {
+    if (this.notificationPopups.withdraw(notificationKey)) {
+      this.appendLog(`android notification ${notificationKey} withdrawn before its popup`);
+    }
+    try {
+      shell.notificationRemoved(notificationKey);
+    } catch (error) {
+      this.appendLog(`closing a removed notification's popup failed: ${this.formatError(error)}`);
+    }
+    this.requestShellRender();
+  }
+
+  /** A posted notification waited out its popup delay: show it, if it is still there. */
+  private popUpAndroidNotification(notificationKey: string): void {
+    try {
+      const notification = readActiveNotifications(ALL_NOTIFICATIONS).find((item) => item.key === notificationKey);
+      if (!notification || !shouldPopUpNewNotification(notification.packageName)) return;
+      // New notifications open a shell modal over the app viewport; if the
+      // screen was off, wake for it and go back to sleep when it is closed.
+      // Waking while already on would steal focus, so only wake from sleep.
+      const wokeScreen = shell.isScreenOn() ? false : shell.wake("sidebar");
+      if (wokeScreen) {
+        this.appendLog("android notification woke the screen");
+      }
+      shell.openNotificationModal(notificationKey, wokeScreen);
+      this.requestShellRender();
+    } catch (error) {
+      this.appendLog(`notification popup failed: ${this.formatError(error)}`);
+    }
   }
 
   private async playBuzzerSequence(payload: Uint8Array): Promise<void> {
@@ -2561,21 +3163,6 @@ class DashboardController {
       return;
     }
     await this.communicator.playBuzzerSequence(payload);
-  }
-
-  /** One-time celebratory jingle on the first connection after onboarding. */
-  private async playWelcomeSound(): Promise<void> {
-    const effect = findSoundEffect("questcomplete");
-    if (!effect) return;
-    try {
-      await playSoundEffect(
-        effect,
-        (payload) => this.playBuzzerSequence(payload),
-        (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      );
-    } catch (error) {
-      this.appendLog(`welcome sound failed: ${this.formatError(error)}`);
-    }
   }
 
   private clearDashboardTimer(): void {
@@ -2601,6 +3188,7 @@ class DashboardController {
   private setPhase(phase: ConnectionPhase): void {
     if (this.phase === phase) return;
     this.phase = phase;
+    this.syncKeyboardLink();
     if (phase !== "connected" && phase !== "charging") {
       shell.setBatteryLevels({ ring: null, ringCharging: null });
     }
@@ -2632,7 +3220,7 @@ class DashboardController {
   }
 
   private appendLog(line: string): void {
-    console.log(`[${formatTimestamp(new Date())}] ${line}`);
+    if (VERBOSE_CONTROLLER_LOG) console.log(`[${formatTimestamp(new Date())}] ${line}`);
   }
 
   private setDisplayPreview(preview: ImageSource | null): void {
@@ -2649,6 +3237,22 @@ class DashboardController {
    */
   private previewTrailingTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRecordCaptureAtMs = 0;
+  private phonePreviewVisible: (() => boolean) | null = null;
+
+  /** The main page owns the mirror; other phone pages must not keep it rendering. */
+  attachPhonePreview(isVisible: () => boolean): () => void {
+    this.phonePreviewVisible = isVisible;
+    this.lastConnectedPreviewUpdateAtMs = 0;
+    this.updateCompositePreview();
+    return () => {
+      if (this.phonePreviewVisible !== isVisible) return;
+      this.phonePreviewVisible = null;
+      if (this.previewTrailingTimer) {
+        clearTimeout(this.previewTrailingTimer);
+        this.previewTrailingTimer = null;
+      }
+    };
+  }
 
   /**
    * Refresh the preview now if the floor allows, otherwise once the floor
@@ -2656,6 +3260,7 @@ class DashboardController {
    * of waiting for the safety-net poll.
    */
   private schedulePreviewUpdate(): void {
+    if (!this.phonePreviewVisible && !this.screenRecordingActive) return;
     if (this.previewTrailingTimer) return;
     const wait = this.lastConnectedPreviewUpdateAtMs + CONNECTED_PREVIEW_MIN_UPDATE_MS - Date.now();
     if (wait <= 0) {
@@ -2664,7 +3269,10 @@ class DashboardController {
     }
     this.previewTrailingTimer = setTimeout(() => {
       this.previewTrailingTimer = null;
-      this.updateCompositePreview();
+      // Re-check rather than pull directly: a timer that fires a millisecond
+      // early would fail the floor in updateCompositePreview and drop the
+      // burst's last frame (an animation's settled frame) until the 1s poll.
+      this.schedulePreviewUpdate();
     }, wait);
   }
 
@@ -2683,6 +3291,13 @@ class DashboardController {
       return;
     }
     this.lastConnectedPreviewUpdateAtMs = now;
+    // A user-requested recording is an independent consumer, including while
+    // the phone is asleep or another page/app is foregrounded.
+    if (this.screenRecordingActive && now - this.lastRecordCaptureAtMs >= RECORDING_MIN_CAPTURE_MS) {
+      this.lastRecordCaptureAtMs = now;
+      display.recordScreenFrame();
+    }
+    if (!this.phonePreviewVisible?.()) return;
     // The connected foreground service intentionally keeps this controller
     // alive after the phone UI is backgrounded. Do not keep constructing
     // 640x480 Android Bitmaps for a window that cannot display them: besides
@@ -2691,13 +3306,13 @@ class DashboardController {
     if (global.isAndroid) {
       const activity = Application.android.foregroundActivity;
       if (!activity || !activity.hasWindowFocus()) return;
+      const power = activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager;
+      if (!power?.isInteractive()) return;
     }
-    if (this.screenRecordingActive && now - this.lastRecordCaptureAtMs >= RECORDING_MIN_CAPTURE_MS) {
-      this.lastRecordCaptureAtMs = now;
-      display.recordScreenFrame();
-    }
-    const preview = display.getCompositePreview(previewColorSetting.get() === "green");
+    const crop = phonePreviewCrop(this.glassesLocked, this.glance.screenRect());
+    const preview = display.getCompositePreview(previewColorSetting.get() === "green", crop);
     if (preview) {
+      this.displayPreviewCrop = crop;
       this.setDisplayPreview(preview);
     }
   }
@@ -2711,6 +3326,7 @@ class DashboardController {
 
   private buildSyntheticRingInput(
     kind:
+      | "ring-press"
       | "click"
       | "double-click"
       | "scroll-up"
@@ -2756,6 +3372,15 @@ class DashboardController {
           containerName: "",
           eventType: EvenAIStatus.EVEN_AI_WAKE_UP,
           eventSource: 0,
+          systemExitReasonCode: 0,
+          frameId,
+        };
+      case "ring-press":
+        return {
+          kind: "sys-event",
+          containerName: "",
+          eventType: OsEventTypeList.RING_PRESS_EVENT,
+          eventSource,
           systemExitReasonCode: 0,
           frameId,
         };

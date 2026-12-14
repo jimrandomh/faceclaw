@@ -1,10 +1,9 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage } from "../../graphics/image";
-import { clamp } from "../../util/numeric-util";
 import { Layer, type LayerActions, type LayerContext } from "../../ui/layers";
-import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_SCROLL, type InputEvent } from "../../ui/gestures";
-import { drawSelectionHighlight, scrollToKeepSelectionVisible } from "../../ui/menu";
-import { tightRowHeight } from "../../ui/metrics";
+import { GESTURE_CLICK, type InputEvent } from "../../ui/gestures";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
+import { centeredTextY, tightRowHeight } from "../../ui/metrics";
 import {
   buildSoundSequencePayload,
   CFW_SEQ_MAX,
@@ -14,9 +13,12 @@ import {
   type SoundEffect,
 } from "../../ui/sound-effects";
 
-const HEADER_HEIGHT = 30;
-const LIST_X = 20;
-const FOOTER_HEIGHT = 0;
+/** The title band: the list starts this far below the top edge's padding. */
+const HEADER_HEIGHT = 22;
+/** Horizontal inset of a row's text from its highlight box; the title lines up with it. */
+const ROW_TEXT_INSET = 6;
+/** The status text ends this far short of the rows' right edge. */
+const STATUS_INSET = 10;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,34 +30,37 @@ function sleep(ms: number): Promise<void> {
  * sequencer message lands as the previous phrase finishes.
  */
 export class BuzzerDemoLayer implements Layer {
-  private selectedIndex = 0;
-  private scrollRow = 0;
+  private readonly menu = new Menu<SoundEffect>({
+    items: SOUND_EFFECTS,
+    wrap: false,
+    rowGap: 1,
+    highlight: { radius: 4 },
+    getHeight: () => tightRowHeight(getDefaultSmallFont()),
+    draw: (args) => drawEffectRow(args),
+  });
   private playing: string | null = null;
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const { width, height, padding } = ctx.stack.getBaseSize();
     const image = new GrayImage(width, height, 0);
 
-    image.drawText(font, 20, 8, "Buzzer demo", 220);
+    image.drawText(font, padding.left + ROW_TEXT_INSET, padding.top, "Buzzer demo", 220);
     const status = this.playing ? `Playing: ${this.playing}` : `${GESTURE_CLICK} play`;
-    image.drawText(font, width - 24 - font.measureText(status), 8, status, 140);
+    image.drawText(font, width - padding.right - STATUS_INSET - font.measureText(status), padding.top, status, 140);
 
-    const listHeight = height - HEADER_HEIGHT - FOOTER_HEIGHT;
-    const rowH = tightRowHeight(font);
-    const visibleRows = Math.max(1, (listHeight / rowH) | 0);
-    this.scrollRow = scrollToKeepSelectionVisible(this.scrollRow, this.selectedIndex, visibleRows, SOUND_EFFECTS.length);
-
-    const lastVisible = Math.min(SOUND_EFFECTS.length, this.scrollRow + visibleRows);
-    for (let index = this.scrollRow; index < lastVisible; index++) {
-      const effect = SOUND_EFFECTS[index]!;
-      const y = HEADER_HEIGHT + (index - this.scrollRow) * rowH;
-      const selected = index === this.selectedIndex;
-      if (selected) {
-        drawSelectionHighlight(image, LIST_X - 6, y - 1, width - 2 * LIST_X + 12, rowH - 1, ctx.stack.isFocused(), 4);
-      }
-      image.drawText(font, LIST_X, y + 1, effect.name, selected ? 255 : 200);
-      image.drawText(font, LIST_X + 110, y + 1, effect.desc, selected ? 180 : 120);
+    // The title line stays put, so the list starts right under it with no
+    // padding of its own there. It scrolls, so it runs to the window's
+    // bottom edge with the padding suggested for that edge inside it, after
+    // the last row.
+    const listTop = padding.top + HEADER_HEIGHT - 1;
+    if (height > listTop) {
+      this.menu.paint(
+        image,
+        { x: padding.left, y: listTop, width: Math.max(0, width - padding.left - padding.right), height: height - listTop,
+          padTop: 0, padBottom: padding.bottom },
+        ctx.stack.isFocused(),
+      );
     }
 
     return image;
@@ -64,13 +69,11 @@ export class BuzzerDemoLayer implements Layer {
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
     switch (event.type) {
       case "scroll-up":
-        this.selectedIndex = Math.max(0, this.selectedIndex - 1);
-        return;
       case "scroll-down":
-        this.selectedIndex = Math.min(SOUND_EFFECTS.length - 1, this.selectedIndex + 1);
+        await this.menu.handleInput(event);
         return;
       case "click": {
-        const effect = SOUND_EFFECTS[clamp(this.selectedIndex, 0, SOUND_EFFECTS.length - 1)];
+        const effect = this.menu.selectedItem;
         if (effect && !this.playing) {
           // Fire-and-forget: playback paces itself with sleeps between
           // phrases; awaiting it here would stall input for seconds.
@@ -105,4 +108,12 @@ export class BuzzerDemoLayer implements Layer {
       actions.requestRender();
     }
   }
+}
+
+/** Effect name, then its description in a second column 110px to the right. */
+function drawEffectRow({ image, item: effect, x, y, height, selected }: MenuDrawArgs<SoundEffect>): void {
+  const font = getDefaultSmallFont();
+  const textY = centeredTextY(font, y, height);
+  image.drawText(font, x + ROW_TEXT_INSET, textY, effect.name, selected ? 255 : 200);
+  image.drawText(font, x + ROW_TEXT_INSET + 110, textY, effect.desc, selected ? 180 : 120);
 }

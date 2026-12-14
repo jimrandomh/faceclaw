@@ -4,7 +4,7 @@ import { type IconName } from "../graphics/icons";
 import { type LayerActions } from "../ui/layers";
 import { type InProcessAppOptions, type InProcessWindow } from "../ui/shell/in-process-window";
 import { WorkerAppHost } from "../ui/shell/worker-window";
-import { shell } from "../ui/shell/shell";
+import { shell, type TrayWidget } from "../ui/shell/shell";
 
 /**
  * An app, as seen from outside while it isn't running. Each app directory's
@@ -30,12 +30,20 @@ export type AppDefinition = {
   boot?: (ctx: AppContext) => void;
   /** False for apps that must not appear in the launcher grid (the launcher itself). */
   showInLauncher?: boolean;
+  /**
+   * False while the paired glasses can't run the app (absent means they can).
+   * It then leaves the launcher grid and what mirrors it: the watch remote and
+   * the apps.launch tool. A window restored from before a re-pair still opens,
+   * so the app needs to say what's wrong rather than assume it never runs.
+   */
+  isSupported?: () => boolean;
   /** Present on the app that handles text shared via the Android share intent. */
   openSharedText?: (ctx: AppContext, title: string, text: string) => void;
   /**
    * Present on the app that supplies the Glanceboard: the sleep-time display
-   * the controller shows on a tap or hold while the shell is asleep (see
-   * app/g2/glance-host.ts). At most one app provides it.
+   * the controller shows on a tap, a head tilt or a wake gesture set to it
+   * while the shell is asleep (see app/g2/glance-host.ts). At most one app
+   * provides it.
    */
   glanceboard?: GlanceboardProvider;
 };
@@ -48,12 +56,14 @@ export type GlanceboardProvider = {
   isEnabled: () => boolean;
   /** Whether a single tap shows the board (for tapTimeoutMs). */
   showOnTap: () => boolean;
-  /** How long a tap or head-tilt keeps the board up. */
+  /** How long a tap or a double-tap keeps the board up (and a head-tilt, when its head-down is unlikely to come). */
   tapTimeoutMs: () => number;
-  /** Whether a long-press holds the board up until released. */
-  showOnLongPress: () => boolean;
+  /** How long a head-tilt showing may last without a head-down (null = no limit). */
+  tiltTimeoutMs: () => number | null;
   /** Whether the head-tilt wake goes to the board rather than the regular UI. */
   showOnHeadTilt: () => boolean;
+  /** Stereo depth (firmware units; positive is nearer) while the board covers the screen. */
+  depth: () => number;
   /** A fresh board; requestRender asks the host to repaint it. */
   createBoard: (requestRender: () => void) => GlanceBoardInstance;
 };
@@ -94,6 +104,17 @@ export type AppContext = {
     surfaceId: string,
     create: (options: InProcessAppOptions) => InProcessWindow,
   ) => Promise<void>;
+  /**
+   * Open a main-thread singleton window in the background (neither
+   * foregrounded nor focused) unless it is open already; `opened` says this
+   * call opened it. For windows the shell brings forward itself, such as an
+   * app widget's (see inProcessTrayWidget). Hosts that leave it out can't.
+   */
+  openInProcessAppInBackground?: (
+    windowId: string,
+    surfaceId: string,
+    create: (options: InProcessAppOptions) => InProcessWindow,
+  ) => { window: InProcessWindow; opened: boolean };
   /** Get this app's shared worker host, spawning the worker on first use. */
   ensureWorkerHost: (createWorker: () => Worker) => WorkerAppHost;
   /** Submit a window surface's painted frame, as planes (windows created outside launchInProcessApp). */
@@ -119,6 +140,32 @@ export type TextEditorHost = {
 };
 
 /**
+ * A tray widget (see Shell.setTrayIcon) whose window is a main-thread
+ * singleton app window, opened in the background while the switcher's
+ * selection is on it; undefined on hosts that can't do that. `show`, if
+ * given, runs each time the selection moves onto the widget, once the
+ * window is open, to bring what the widget stands for on screen in it (the
+ * shell repaints the window after).
+ */
+export function inProcessTrayWidget(
+  ctx: AppContext,
+  windowId: string,
+  surfaceId: string,
+  create: (options: InProcessAppOptions) => InProcessWindow,
+  show?: () => void,
+): TrayWidget | undefined {
+  const open = ctx.openInProcessAppInBackground;
+  if (!open) return undefined;
+  return {
+    openWindow: () => {
+      const { window, opened } = open(windowId, surfaceId, create);
+      show?.();
+      return { window: window.window, opened };
+    },
+  };
+}
+
+/**
  * Launch-or-focus flow shared by the worker-hosted apps: focus the app's
  * existing window if one is open, otherwise open a window in the app's shared
  * worker (spawned on first launch).
@@ -141,6 +188,8 @@ export async function launchWorkerAppWindow(
     matchExistingBy?: "appId" | "windowId";
     /** Deliver watch swipes raw instead of the fallback (see WorkerWindowSpec). */
     acceptsDirectional?: boolean;
+    /** Deliver hardware-keyboard keys as keys (see WorkerWindowSpec). */
+    acceptsKeys?: boolean;
   },
 ): Promise<void> {
   const existing = shell
@@ -161,6 +210,7 @@ export async function launchWorkerAppWindow(
     icon: options.icon,
     focus: true,
     acceptsDirectional: options.acceptsDirectional,
+    acceptsKeys: options.acceptsKeys,
   });
   ctx.appendLog(`launched ${options.windowId}`);
 }

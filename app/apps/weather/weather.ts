@@ -1,28 +1,126 @@
 import { getDefaultLargeFont, getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { wrapText, truncateText } from "../../graphics/textwrap";
-import { clamp } from "../../util/numeric-util";
-import { type ForecastPeriod, type WeatherState } from "../../native/weather";
+import { WEATHER_SOURCE_NAMES, type ForecastPeriod, type WeatherState } from "../../native/weather";
 import { GESTURE_CLICK, type InputEvent } from "../../ui/gestures";
 import { type Layer, type LayerContext } from "../../ui/layers";
-import { drawSelectionHighlight, scrollToKeepSelectionVisible } from "../../ui/menu";
-import { lineStep, tightRowHeight } from "../../ui/metrics";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
+import { centeredTextY, lineStep, tightRowHeight } from "../../ui/metrics";
+import { distanceUnitSetting } from "../../ui/dashboard-settings";
+import { MIN_WINDOW_HEIGHT, TOP_BAR_HEIGHT } from "../../ui/shell/geometry";
+import type { Viewport } from "../../ui/viewport";
+import { renderWeatherIcon } from "./weather-icons";
+import { formatTemperature, widestTemperatureSample } from "./temperature-format";
 
-const PAGE_X = 18;
-const HEADER_Y = 8;
-const CURRENT_TOP = 34;
-const CURRENT_TEXT_X = 112;
-const FORECAST_HEADER_Y = 105;
-const FORECAST_TOP = 124;
+/**
+ * How far the page's text (title, current conditions, forecast names) starts
+ * right of the forecast rows' selection boxes, which span the padding
+ * suggested for the window's side edges.
+ */
+const PAGE_TEXT_INSET = 7;
+/**
+ * The page's parts down from the title line at the window's top padding:
+ * the temperature, the description column's first line, the rule above the
+ * forecast, the forecast's column headings, and its first row's text.
+ */
+type PageRows = { temperature: number; currentText: number; rule: number; forecastHeader: number; forecast: number };
+
+/** Where they sit in a window with the rows for them: fixed, with room under the description for a large font. */
+const FULL_ROWS: PageRows = { temperature: 34, currentText: 22, rule: 90, forecastHeader: 97, forecast: 116 };
+/**
+ * The least window height that gets them: a G2 window's content in its
+ * band. A shorter window (every one on a RayNeo iO) packs the current
+ * conditions as close as the fonts allow (compactRows), which leaves the
+ * forecast another row or so.
+ */
+const FULL_ROWS_MIN_HEIGHT = MIN_WINDOW_HEIGHT - TOP_BAR_HEIGHT;
+/** Packed: clear rows under the title line, between the description's lines, and round the rule. */
+const COMPACT_TITLE_GAP = 4;
+const CURRENT_LINE_GAP = 2;
+const COMPACT_RULE_GAP = 4;
+const RULE_TO_HEADER = FULL_ROWS.forecastHeader - FULL_ROWS.rule;
+const COMPACT_HEADER_GAP = 3;
+
+/** The page's rows packed for the fonts in use: the description's three lines under the title, the temperature centred beside them. */
+function compactRows(small: UiFont, medium: UiFont, large: UiFont): PageRows {
+  const currentText = small.lineHeight + COMPACT_TITLE_GAP;
+  const textBottom = currentText + medium.lineHeight + CURRENT_LINE_GAP + lineStep(small) + small.lineHeight;
+  const temperature = currentText + Math.max(0, Math.round((textBottom - currentText - large.lineHeight) / 2));
+  const iconBottom = temperature + Math.round((large.lineHeight + CURRENT_ICON_SIZE) / 2);
+  const rule = Math.max(textBottom, temperature + large.lineHeight, iconBottom) + COMPACT_RULE_GAP;
+  const forecastHeader = rule + RULE_TO_HEADER;
+  return { temperature, currentText, rule, forecastHeader, forecast: forecastHeader + small.lineHeight + COMPACT_HEADER_GAP };
+}
+/** Minimum distance of the description column from the page text's left edge. */
+const CURRENT_TEXT_MIN_OFFSET_X = 94;
+/** The current-conditions icon, left of the temperature. */
+const CURRENT_ICON_SIZE = 40;
+const CURRENT_ICON_GAP = 10;
+/** Gap between the temperature and the description column. */
+const CURRENT_TEXT_GAP = 16;
 /** Forecast rows hold a 20px icon; grow with the font past that. */
 const FORECAST_MIN_ROW_HEIGHT = 23;
 /** Gap between forecast columns. */
 const FORECAST_COL_GAP = 14;
+/** Pixels between consecutive forecast rows' selection boxes. */
+const FORECAST_ROW_GAP = 2;
+/** A full-page message: its indent from the page text, and the least it sits below the title line. */
+const MESSAGE_INDENT = 6;
+const MESSAGE_MIN_OFFSET_Y = 44;
+
+/**
+ * Where the page's parts go in a viewport. The forecast rows' selection
+ * boxes are the outermost thing toward the window's sides, so they sit at
+ * the padding suggested there, and the page's text is placed from them.
+ */
+type PageLayout = {
+  width: number;
+  height: number;
+  /** The forecast rows' selection boxes. */
+  boxX: number;
+  boxWidth: number;
+  /** The span of the page's text: the title starts at textX, the location name ends at textRight. */
+  textX: number;
+  textRight: number;
+  /** The title line's top, at the window's top padding. */
+  top: number;
+  /** The window's bottom padding, kept under a footer line and inside the forecast list. */
+  padBottom: number;
+  /** The page's parts, down from `top`. */
+  rows: PageRows;
+};
+
+function pageLayout({ width, height, padding }: Viewport): PageLayout {
+  return {
+    width,
+    height,
+    boxX: padding.left,
+    boxWidth: width - padding.left - padding.right,
+    textX: padding.left + PAGE_TEXT_INSET,
+    textRight: width - padding.right - PAGE_TEXT_INSET,
+    top: padding.top,
+    padBottom: padding.bottom,
+    rows: height >= FULL_ROWS_MIN_HEIGHT
+      ? FULL_ROWS
+      : compactRows(getDefaultSmallFont(), getDefaultMediumFont(), getDefaultLargeFont()),
+  };
+}
+
+/** Forecast column x offsets from the row box's left edge. */
+type ForecastColumns = { name: number; temp: number; precip: number; summary: number };
 
 /** Weather's current-conditions summary and scrollable 12-hour forecast. */
 export class WeatherLayer implements Layer {
-  private selectedIndex = 0;
-  private scrollRow = 0;
+  /** Forecast table rows: selection only, a click does nothing there. */
+  private readonly forecastMenu = new Menu<ForecastPeriod>({
+    wrap: false,
+    rowGap: FORECAST_ROW_GAP,
+    highlight: { radius: 5 },
+    getHeight: () => forecastRowHeight(getDefaultSmallFont()),
+    draw: (args) => this.drawForecastRow(args),
+  });
+  /** Column layout for drawForecastRow, set by each drawForecast. */
+  private columns: ForecastColumns = { name: 0, temp: 0, precip: 0, summary: 0 };
 
   constructor(
     private readonly state: () => WeatherState,
@@ -31,115 +129,118 @@ export class WeatherLayer implements Layer {
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
-    const image = new GrayImage(width, height, 0);
+    const page = pageLayout(ctx.stack.getBaseSize());
+    const image = new GrayImage(page.width, page.height, 0);
     const weather = this.state();
-    image.drawText(font, PAGE_X, HEADER_Y, "Weather", 225);
+    image.drawText(font, page.textX, page.top, "Weather", 225);
     if (weather.locationName) {
-      image.drawText(
-        font,
-        width - PAGE_X - font.measureText(truncateText(font, weather.locationName, 220)),
-        HEADER_Y,
-        truncateText(font, weather.locationName, 220),
-        150,
-      );
+      const locationName = truncateText(font, weather.locationName, 220);
+      image.drawText(font, page.textRight - font.measureText(locationName), page.top, locationName, 150);
     }
 
     if (weather.phase === "permission-required") {
       this.drawMessage(
         image,
         font,
-        width,
-        height,
+        page,
         "Allow approximate location on your phone to get local weather.",
         `${GESTURE_CLICK} request`,
       );
       return image;
     }
-    if (weather.phase === "locating" || weather.phase === "loading") {
-      this.drawMessage(image, font, width, height, weather.status);
+    // A refresh with earlier data in hand keeps showing that data.
+    if ((weather.phase === "locating" || weather.phase === "loading") && !weather.current) {
+      this.drawMessage(image, font, page, weather.status);
       return image;
     }
     if (weather.phase === "error") {
-      this.drawMessage(image, font, width, height, weather.status, `${GESTURE_CLICK} retry`);
+      this.drawMessage(image, font, page, weather.status, `${GESTURE_CLICK} retry`);
       return image;
     }
 
-    this.drawCurrent(image, weather, width);
-    this.drawForecast(image, weather.forecast, ctx, width, height);
+    this.drawCurrent(image, weather, page);
+    this.drawForecast(image, weather.forecast, ctx, page);
     return image;
   }
 
   handleInput(event: InputEvent): void {
     const weather = this.state();
     if (event.type === "click") {
-      // Refresh on the forecast view lives in the long-press menu; a tap
+      // Refresh on the forecast view lives in the context menu; a tap
       // only acts on the permission prompt and the error screen.
       if (weather.phase === "permission-required" || weather.phase === "error") {
         this.requestUpdate();
       }
       return;
     }
-    if (!weather.forecast.length || weather.phase !== "ready") return;
-    if (event.type === "scroll-up") {
-      this.selectedIndex = Math.max(0, this.selectedIndex - 1);
-    } else if (event.type === "scroll-down") {
-      this.selectedIndex = Math.min(weather.forecast.length - 1, this.selectedIndex + 1);
+    if (!weather.forecast.length || !showsForecast(weather)) return;
+    if (event.type === "scroll-up" || event.type === "scroll-down") {
+      this.forecastMenu.setItems(weather.forecast);
+      void this.forecastMenu.handleInput(event);
     }
   }
 
-  private drawCurrent(image: GrayImage, weather: WeatherState, width: number): void {
+  private drawCurrent(image: GrayImage, weather: WeatherState, page: PageLayout): void {
     const current = weather.current;
     if (!current) return;
     const large = getDefaultLargeFont();
     const medium = getDefaultMediumFont();
     const small = getDefaultSmallFont();
-    const temperature = current.temperatureF === null ? "--°" : `${Math.round(current.temperatureF)}°F`;
-    image.drawText(large, PAGE_X, CURRENT_TOP + 8, temperature, 245);
+    const temperature = current.temperatureF === null ? "--°" : formatTemperature(current.temperatureF);
+    const temperatureY = page.top + page.rows.temperature;
+    let temperatureX = page.textX;
+    if (current.condition) {
+      const icon = renderWeatherIcon(current.condition, current.isDaytime, CURRENT_ICON_SIZE);
+      if (icon) image.drawImage(icon, page.textX, temperatureY + (((large.lineHeight - icon.height) / 2) | 0));
+      temperatureX += CURRENT_ICON_SIZE + CURRENT_ICON_GAP;
+    }
+    image.drawText(large, temperatureX, temperatureY, temperature, 245);
+    const textX = Math.max(
+      page.textX + CURRENT_TEXT_MIN_OFFSET_X,
+      temperatureX + Math.ceil(large.measureText(temperature)) + CURRENT_TEXT_GAP,
+    );
     // Description / details / source stack compactly from just below the
     // header line, so at large font sizes they stay clear of the forecast
     // table instead of running into it.
-    let cy = 30;
+    let cy = page.top + page.rows.currentText;
     image.drawText(
       medium,
-      CURRENT_TEXT_X,
+      textX,
       cy,
-      truncateText(medium, current.description || "Current conditions", width - CURRENT_TEXT_X - PAGE_X),
+      truncateText(medium, current.description || "Current conditions", page.textRight - textX),
       220,
     );
-    cy += medium.lineHeight + 2;
+    cy += medium.lineHeight + CURRENT_LINE_GAP;
 
     const details: string[] = [];
     if (current.humidityPercent !== null) details.push(`Humidity ${Math.round(current.humidityPercent)}%`);
     if (current.windSpeedMph !== null) {
-      details.push(`Wind ${current.windDirection ? `${current.windDirection} ` : ""}${Math.round(current.windSpeedMph)} mph`);
+      details.push(`Wind ${current.windDirection ? `${current.windDirection} ` : ""}${formatWindSpeed(current.windSpeedMph)}`);
     }
-    image.drawText(small, CURRENT_TEXT_X, cy, details.join("   ") || "Current forecast", 170);
+    image.drawText(small, textX, cy, details.join("   ") || "Current forecast", 170);
     cy += lineStep(small);
-    const source = current.observed ? "Observed" : "Forecast";
+    // Naming the source also credits Open-Meteo, as its CC BY licence asks.
+    const sourceName = weather.source ? `${WEATHER_SOURCE_NAMES[weather.source]} ` : "";
+    const source = `${sourceName}${current.observed ? "observed" : "forecast"}`;
     const age = current.timestampMs ? formatAge(Date.now() - current.timestampMs) : "";
-    image.drawText(small, CURRENT_TEXT_X, cy, `${source}${age ? ` ${age}` : ""}`, 105);
-    image.drawLine(PAGE_X, FORECAST_HEADER_Y - 7, width - PAGE_X, FORECAST_HEADER_Y - 7, 40);
+    const updating = weather.phase === "locating" || weather.phase === "loading" ? " · updating" : "";
+    image.drawText(small, textX, cy, `${source}${age ? ` ${age}` : ""}${updating}`, 105);
+    const ruleY = page.top + page.rows.rule;
+    image.drawLine(page.textX, ruleY, page.textRight - 1, ruleY, 40);
   }
 
   private drawForecast(
     image: GrayImage,
     forecast: ForecastPeriod[],
     ctx: LayerContext,
-    width: number,
-    height: number,
+    page: PageLayout,
   ): void {
     const font = getDefaultSmallFont();
+    const forecastTop = page.top + page.rows.forecast;
     if (!forecast.length) {
-      image.drawText(font, PAGE_X, FORECAST_TOP, "No upcoming forecast periods.", 160);
+      image.drawText(font, page.textX, forecastTop, "No upcoming forecast periods.", 160);
       return;
     }
-    this.selectedIndex = clamp(this.selectedIndex, 0, forecast.length - 1);
-    const rowH = Math.max(FORECAST_MIN_ROW_HEIGHT, tightRowHeight(font) + 3);
-    // The last row only needs its text line (not a full row pitch of
-    // clearance below), which usually fits one more row before the bottom.
-    const visibleRows = Math.max(1, 1 + Math.floor((height - FORECAST_TOP - (font.lineHeight + 4)) / rowH));
-    this.scrollRow = scrollToKeepSelectionVisible(this.scrollRow, this.selectedIndex, visibleRows, forecast.length);
 
     // Columns are sized to the widest period name so names ("Wednesday
     // Night") never truncate; the summary column absorbs what's left.
@@ -147,47 +248,80 @@ export class WeatherLayer implements Layer {
       font.measureText("Upcoming"),
       ...forecast.map((period) => font.measureText(period.name)),
     );
-    const tempX = PAGE_X + nameWidth + FORECAST_COL_GAP;
-    const precipX = tempX + Math.max(font.measureText("Temp"), font.measureText("100°F")) + FORECAST_COL_GAP;
+    const tempX = page.textX + nameWidth + FORECAST_COL_GAP;
+    const precipX = tempX + Math.max(font.measureText("Temp"), font.measureText(widestTemperatureSample())) + FORECAST_COL_GAP;
     const summaryX = precipX + Math.max(font.measureText("Rain"), font.measureText("100%")) + FORECAST_COL_GAP;
 
-    image.drawText(font, PAGE_X, FORECAST_HEADER_Y, "Upcoming", 150);
-    image.drawText(font, tempX, FORECAST_HEADER_Y, "Temp", 105);
-    image.drawText(font, precipX, FORECAST_HEADER_Y, "Rain", 105);
+    const headerY = page.top + page.rows.forecastHeader;
+    image.drawText(font, page.textX, headerY, "Upcoming", 150);
+    image.drawText(font, tempX, headerY, "Temp", 105);
+    image.drawText(font, precipX, headerY, "Rain", 105);
 
-    const last = Math.min(forecast.length, this.scrollRow + visibleRows);
-    for (let index = this.scrollRow; index < last; index++) {
-      const period = forecast[index]!;
-      const y = FORECAST_TOP + (index - this.scrollRow) * rowH;
-      const selected = index === this.selectedIndex;
-      if (selected) {
-        drawSelectionHighlight(image, PAGE_X - 7, y - 2, width - 2 * (PAGE_X - 7), rowH - 2, ctx.stack.isFocused(), 5);
-      }
-      const shade = selected ? 245 : 190;
-      image.drawText(font, PAGE_X, y + 2, period.name, shade);
-      image.drawText(font, tempX, y + 2, period.temperatureF === null ? "--" : `${Math.round(period.temperatureF)}°F`, shade);
-      image.drawText(font, precipX, y + 2, period.precipitationPercent === null ? "--" : `${Math.round(period.precipitationPercent)}%`, selected ? 220 : 155);
-      image.drawText(font, summaryX, y + 2, truncateText(font, period.shortForecast, width - summaryX - PAGE_X), selected ? 220 : 165);
-    }
+    this.columns = {
+      name: page.textX - page.boxX,
+      temp: tempX - page.boxX,
+      precip: precipX - page.boxX,
+      summary: summaryX - page.boxX,
+    };
+    this.forecastMenu.setItems(forecast);
+    // The rows scroll under the fixed column headings, down to the window's
+    // bottom edge, where a row cut off for scrolling meets the edge; that
+    // edge's padding goes inside the list, after its last row.
+    const boxTop = forecastTop - 2;
+    if (boxTop >= page.height) return;
+    this.forecastMenu.paint(
+      image,
+      { x: page.boxX, y: boxTop, width: page.boxWidth, height: page.height - boxTop, padBottom: page.padBottom },
+      ctx.stack.isFocused(),
+    );
+  }
+
+  private drawForecastRow({ image, item: period, x, y, width, height, selected }: MenuDrawArgs<ForecastPeriod>): void {
+    const font = getDefaultSmallFont();
+    const columns = this.columns;
+    const shade = selected ? 245 : 190;
+    const textY = centeredTextY(font, y, height);
+    image.drawText(font, x + columns.name, textY, period.name, shade);
+    image.drawText(font, x + columns.temp, textY, period.temperatureF === null ? "--" : formatTemperature(period.temperatureF), shade);
+    image.drawText(font, x + columns.precip, textY, period.precipitationPercent === null ? "--" : `${Math.round(period.precipitationPercent)}%`, selected ? 220 : 155);
+    // The summary stops as far short of the selection box's right edge as the name starts in from its left.
+    const summaryWidth = width - columns.summary - columns.name;
+    image.drawText(font, x + columns.summary, textY, truncateText(font, period.shortForecast, summaryWidth), selected ? 220 : 165);
   }
 
   private drawMessage(
     image: GrayImage,
     font: UiFont,
-    width: number,
-    height: number,
+    page: PageLayout,
     message: string,
     footer?: string,
   ): void {
-    const lines = wrapText(font, message, width - 2 * (PAGE_X + 6));
-    const top = Math.max(52, Math.round((height - lines.length * 15) / 2) - 8);
+    const lines = wrapText(font, message, page.textRight - page.textX - 2 * MESSAGE_INDENT);
+    // Centered in the window, but never up into the title line.
+    const top = Math.max(page.top + MESSAGE_MIN_OFFSET_Y, Math.round((page.height - lines.length * 15) / 2) - 8);
     for (let index = 0; index < lines.length; index++) {
-      image.drawText(font, PAGE_X + 6, top + index * 15, lines[index]!, 185);
+      image.drawText(font, page.textX + MESSAGE_INDENT, top + index * 15, lines[index]!, 185);
     }
     if (footer) {
-      image.drawText(font, PAGE_X, height - 20, footer, 110);
+      image.drawText(font, page.textX, page.height - page.padBottom - font.lineHeight, footer, 110);
     }
   }
+}
+
+/** Whether paint shows the forecast table (ready, or refreshing over earlier data). */
+function showsForecast(weather: WeatherState): boolean {
+  if (weather.phase === "ready") return true;
+  return (weather.phase === "locating" || weather.phase === "loading") && weather.current !== null;
+}
+
+/** Forecast row pitch, including the gap between selection boxes. */
+function forecastRowHeight(font: UiFont): number {
+  return Math.max(FORECAST_MIN_ROW_HEIGHT, tightRowHeight(font) + 3);
+}
+
+/** A wind speed (weather data is kept in mph) in the Distance unit setting's speed unit: "12 mph" / "19 km/h". */
+function formatWindSpeed(mph: number): string {
+  return distanceUnitSetting.get() === "kilometers" ? `${Math.round(mph * 1.609344)} km/h` : `${Math.round(mph)} mph`;
 }
 
 function formatAge(ageMs: number): string {

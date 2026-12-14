@@ -17,7 +17,6 @@
  *    shutDown/setLocalStorage -> boolean; getLocalStorage -> string;
  *    getUserInfo/getGlassesInfo -> plain JSON objects (not strings).
  */
-import { ApplicationSettings } from "@nativescript/core";
 import { GrayImage } from "../../graphics/image";
 import { EvenHubFont } from "../../graphics/evenhub-font";
 import { type InputEvent, type InputSource } from "../../ui/gestures";
@@ -38,7 +37,11 @@ import {
 import { EvenHubApiKeyDialogLayer } from "./api-key-dialog";
 import {
   asRecord,
+  clampToStockLimits,
+  containerById,
   declaredMenuItems,
+  PAGE_CREATE_INVALID,
+  stockPageFailure,
   eventCaptureContainer,
   parsePage,
   readNumber,
@@ -50,9 +53,16 @@ import {
   type EvenHubContainer,
   type EvenHubMenuItem,
   type EvenHubPage,
+  type EvenHubTextContainer,
 } from "./containers";
-import { compositePage } from "./compositor";
+import { compositePage, layoutText } from "./compositor";
+import { describeImageUpdate, describePage, describeTextUpgrade } from "./layout-debug";
+import { IMAGE_SEND_FAILED, IMAGE_SUCCESS, prepareImageUpdate } from "./image-pipeline";
+import { stockPayloadError } from "./payload-validation";
+import { decodeImageRgba } from "../../native/image-rgba";
+import { stepListSelection } from "./list-menu";
 import { type EvenHubManifest } from "./ehpk";
+import { getEvenHubStorage, setEvenHubStorage } from "./local-storage";
 import { permissionsIncludeMicrophone, permissionsInclude } from "./permissions";
 import { evenHubMicRouter, type EvenHubMicClient } from "./mic-router";
 import { evenHubImuRouter, type EvenHubImuClient } from "./imu-router";
@@ -61,11 +71,27 @@ import { type ImuReading } from "../../native/imu";
 import { toolRegistry, type ToolResult, type ToolSpec } from "../../assistant/tool-registry";
 import { getCurrentLocation } from "../../native/location";
 import { LocationTracker, type TrackedLocation } from "../../native/location-tracker";
-import { ensureFineLocationPermission } from "../../g2/android-permissions";
+import { ensureFineLocationPermission } from "../../native/location-permissions";
+import {
+  buildEvenHubDeviceStatus,
+  OFFLINE_DEVICE_STATUS_SOURCE,
+  sameDeviceStatus,
+  type EvenHubDeviceStatus,
+  type EvenHubDeviceStatusSource,
+} from "./device-status";
+import { parseWindowIcon, WindowIconRenderer } from "./window-icon";
+import { availableFontFamilies, containerFace, measureContainerText } from "./fonts";
+import { parseFontSpec } from "./font-spec";
 
-const UPNG = require("upng-js");
 
-declare const com: any;
+/**
+ * Page layouts and container updates go to logcat at debug level (see
+ * layout-debug.ts): `adb logcat -s FaceclawEvenHubLayout:D`. Android only.
+ */
+const LAYOUT_LOG_TAG = "FaceclawEvenHubLayout";
+const LAYOUT_LOG_ENABLED = !!global.isAndroid;
+/** Logcat truncates entries around 4 KB; split longer lines below that. */
+const LOGCAT_CHUNK_CHARS = 3000;
 
 /** OsEventTypeList values (PB ordinals). */
 const CLICK_EVENT = 0;
@@ -74,11 +100,19 @@ const SCROLL_BOTTOM_EVENT = 2;
 const DOUBLE_CLICK_EVENT = 3;
 const FOREGROUND_ENTER_EVENT = 4;
 const FOREGROUND_EXIT_EVENT = 5;
+const ABNORMAL_EXIT_EVENT = 6;
 const SYSTEM_EXIT_EVENT = 7;
 const IMU_DATA_REPORT_EVENT = 8;
 /** SDK 0.0.14: the press gesture, delivered like any other list/text/sys event. */
 const LONG_PRESS_EVENT = 9;
 const LONG_PRESS_RELEASE_EVENT = 10;
+
+/** After a failed rebuild, how long the app gets to hear ABNORMAL_EXIT before it is closed. */
+const ABNORMAL_EXIT_CLOSE_DELAY_MS = 200;
+
+/** Stock text scrolling: one step per swipe, and "at an end" within this tolerance. */
+const TEXT_SCROLL_STEP_PX = 28;
+const TEXT_SCROLL_EDGE_PX = 3;
 
 /**
  * Injected into every served HTML document at document start (before any app
@@ -111,30 +145,61 @@ export const EVENHUB_BRIDGE_INJECT_SCRIPT = `
   };
 })();
 (function () {
-  // Host-driven timers. Chromium heavily throttles a page's own
-  // setTimeout/setInterval when the phone screen is off, which slows
-  // timer-driven apps to a crawl. Replace them with a queue fired by
-  // window.__fcTimerTick(), which the native host calls at ~60Hz regardless of
+  // Host-driven timers and requestAnimationFrame. Chromium heavily throttles a
+  // page's own setTimeout/setInterval when the phone screen is off, and pauses
+  // or throttles a hidden page's rAF, which slows timer-driven apps to a crawl
+  // and stalls canvas apps that render on a rAF loop. Replace them with queues
+  // fired by window.__fcTick(), which the native host calls regardless of
   // screen state (host-initiated evaluateJavascript escapes the throttle).
-  if (window.__fcTimerTick) return;
+  // (The glasses render via BLE, not the phone's display, so vsync alignment
+  // doesn't matter — a steady frame rate does.)
+  //
+  // __fcTick returns how many ms until it next has work (-1: none), and the
+  // host sleeps until then instead of evaluating JS at 60Hz for an idle page.
+  // Work added outside a tick that is due before the host's next tick wakes it
+  // through the bridge.
+  if (window.__fcTick) return;
+  var FRAME_MS = 16;
   var timers = new Map();
   var nextId = 1;
+  var rafs = new Map();
+  var nextRafId = 1;
+  var inTick = false;
+  // When the host will next call __fcTick; Infinity while it is idle.
+  var hostNextTickAt = Infinity;
+  function needTickBy(due) {
+    if (inTick || due >= hostNextTickAt) return;
+    hostNextTickAt = Date.now();
+    var bridge = window.__faceclawEvenHub;
+    if (bridge && bridge.wakeTimers) bridge.wakeTimers();
+  }
   window.setTimeout = function (cb, delay) {
     var args = Array.prototype.slice.call(arguments, 2);
     var id = nextId++;
-    timers.set(id, { cb: cb, args: args, due: Date.now() + (+delay || 0), interval: 0 });
+    var due = Date.now() + (+delay || 0);
+    timers.set(id, { cb: cb, args: args, due: due, interval: 0 });
+    needTickBy(due);
     return id;
   };
   window.setInterval = function (cb, delay) {
     var args = Array.prototype.slice.call(arguments, 2);
     var id = nextId++;
     var d = +delay || 0;
-    timers.set(id, { cb: cb, args: args, due: Date.now() + d, interval: d });
+    var due = Date.now() + d;
+    timers.set(id, { cb: cb, args: args, due: due, interval: d });
+    needTickBy(due);
     return id;
   };
   window.clearTimeout = function (id) { timers.delete(id); };
   window.clearInterval = function (id) { timers.delete(id); };
-  window.__fcTimerTick = function () {
+  window.requestAnimationFrame = function (cb) {
+    var id = nextRafId++;
+    rafs.set(id, cb);
+    needTickBy(Date.now() + FRAME_MS);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) { rafs.delete(id); };
+  function runTimers() {
     var now = Date.now();
     var dueIds = [];
     timers.forEach(function (entry, id) { if (entry.due <= now) dueIds.push(id); });
@@ -152,24 +217,8 @@ export const EVENHUB_BRIDGE_INJECT_SCRIPT = `
       }
       try { entry.cb.apply(null, entry.args); } catch (e) { if (window.console) console.error(e); }
     }
-  };
-})();
-(function () {
-  // Host-driven requestAnimationFrame, same idea as the timers above: a hidden
-  // page's rAF is paused/throttled with the screen off, stalling canvas apps
-  // that render on a rAF loop. Drive it from window.__fcRafTick(), called by the
-  // native ticker each frame. (The glasses render via BLE, not the phone's
-  // display, so vsync alignment doesn't matter — a steady frame rate does.)
-  if (window.__fcRafTick) return;
-  var rafs = new Map();
-  var nextRafId = 1;
-  window.requestAnimationFrame = function (cb) {
-    var id = nextRafId++;
-    rafs.set(id, cb);
-    return id;
-  };
-  window.cancelAnimationFrame = function (id) { rafs.delete(id); };
-  window.__fcRafTick = function () {
+  }
+  function runRafs() {
     if (rafs.size === 0) return;
     var ts = window.performance && performance.now ? performance.now() : Date.now();
     // Snapshot and clear: callbacks that re-request during this frame run on
@@ -179,6 +228,32 @@ export const EVENHUB_BRIDGE_INJECT_SCRIPT = `
     current.forEach(function (cb) {
       try { cb(ts); } catch (e) { if (window.console) console.error(e); }
     });
+  }
+  function inTickDo(fn) {
+    inTick = true;
+    try { fn(); } finally { inTick = false; }
+  }
+  // Fixed-rate entry points for hosts that don't use __fcTick's schedule (the
+  // iOS host calls both every frame).
+  window.__fcTimerTick = function () { inTickDo(runTimers); };
+  window.__fcRafTick = function () { inTickDo(runRafs); };
+  window.__fcTick = function () {
+    inTick = true;
+    try {
+      runTimers();
+      runRafs();
+    } finally {
+      inTick = false;
+    }
+    var now = Date.now();
+    var delay = rafs.size ? FRAME_MS : -1;
+    timers.forEach(function (entry) {
+      var d = entry.due - now;
+      if (delay < 0 || d < delay) delay = d;
+    });
+    if (delay >= 0) delay = Math.max(FRAME_MS, Math.ceil(delay));
+    hostNextTickAt = delay < 0 ? Infinity : now + delay;
+    return delay;
   };
 })();
 `;
@@ -186,9 +261,15 @@ export const EVENHUB_BRIDGE_INJECT_SCRIPT = `
 /**
  * Injected at document-start (after the stock bridge shim): defines
  * `window.getFaceclawExtensions`, the single entry point for Faceclaw-only
- * capabilities (see the faceclaw-extensions package). It never touches the
- * standard SDK or any prototype — everything lives behind this one global, so
- * apps stay compatible with the stock Even app (where the global is absent).
+ * capabilities. Its public contract (the `FaceclawExtensions` interface) is
+ * the @faceclaw/evenhub-extensions package in evenhub-extensions/. Keep the
+ * two in step (tests/evenhub-extensions-shim.test.cjs checks the member list).
+ * When adding members, bump API_VERSION and tag them `@since apiVersion N` in
+ * the package.
+ *
+ * It never touches the standard SDK or any prototype — everything lives behind
+ * this one global, so apps stay compatible with the stock Even app (where the
+ * global is absent).
  *
  * RPC uses its own id-keyed promise map and `__fcExtResolve`, kept separate
  * from the stock `__fcResolve` channel. Events arrive via `__fcExtEvent`.
@@ -199,13 +280,15 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
 (function () {
   if (window.getFaceclawExtensions) return;
   var VERSION = ${JSON.stringify(versionString)};
+  var API_VERSION = 1;
   var pending = {};
   var nextId = 1;
   window.__fcExtResolve = function (id, ok, value) {
     var entry = pending[id];
     if (!entry) return;
     delete pending[id];
-    (ok ? entry[0] : entry[1])(value);
+    if (ok) entry[0](value);
+    else entry[1](new Error(String(value)));
   };
   function call(method, params) {
     return new Promise(function (resolve, reject) {
@@ -220,9 +303,10 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
   }
   var listeners = {};
   window.__fcExtEvent = function (name, data) {
-    var arr = listeners[name];
-    if (!arr) return;
-    for (var i = 0; i < arr.slice().length; i++) {
+    // Iterate a snapshot, so a listener that unsubscribes mid-dispatch
+    // doesn't make the next one get skipped.
+    var arr = (listeners[name] || []).slice();
+    for (var i = 0; i < arr.length; i++) {
       try { arr[i](data); } catch (e) { if (window.console) console.error(e); }
     }
   };
@@ -235,18 +319,28 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
       if (i >= 0) arr.splice(i, 1);
     };
   }
-  // Compass: enable on first listener, disable when the last one leaves.
-  var compassListeners = [];
-  function addCompass(cb) {
-    compassListeners.push(cb);
-    if (compassListeners.length === 1) send("setCompass", [true]);
-    var off = on("compass", cb);
-    return function () {
-      off();
-      var i = compassListeners.indexOf(cb);
-      if (i >= 0) compassListeners.splice(i, 1);
-      if (compassListeners.length === 0) send("setCompass", [false]);
+  // Events the host only produces on request (compass, touch-down, text
+  // input): it is told to start on the first listener and to stop when the
+  // last one leaves. Each unsubscribe function works once.
+  function counted(name, setMethod) {
+    var count = 0;
+    return function (cb) {
+      var off = on(name, cb);
+      if (++count === 1) send(setMethod, [true]);
+      var active = true;
+      return function () {
+        if (!active) return;
+        active = false;
+        off();
+        if (--count === 0) send(setMethod, [false]);
+      };
     };
+  }
+  function setWindowIcon(icon) {
+    if (!icon) return call("setWindowIcon", [null]);
+    // Typed arrays (ImageData.data) don't survive JSON; send a plain array.
+    var data = Array.prototype.slice.call(icon.data || []);
+    return call("setWindowIcon", [{ width: icon.width, height: icon.height, data: data }]);
   }
   // Voice-assistant tools: specs go to the host; handlers stay here and run when
   // the host invokes a tool via __fcExtInvokeTool.
@@ -278,6 +372,7 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
     send("setAssistantTools", [specs]);
   }
   var extensions = {
+    apiVersion: API_VERSION,
     getVersion: function () { return VERSION; },
     returnToAppSwitcher: function () { send("returnToAppSwitcher"); },
     quit: function () { send("quit"); },
@@ -285,10 +380,18 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
     getConfiguredApiKeys: function () { return call("getConfiguredApiKeys"); },
     requestApiKeyAccess: function (services) { return call("requestApiKeyAccess", [services || []]); },
     playBuzzer: function (steps) { return call("playBuzzer", [steps || []]); },
-    addCompassListener: addCompass,
+    addCompassListener: counted("compass", "setCompass"),
     createLayout: function (layout) { return call("createLayout", [layout || {}]); },
     replaceLayout: function (layout) { return call("replaceLayout", [layout || {}]); },
-    setAssistantTools: setAssistantTools
+    setAssistantTools: setAssistantTools,
+    addTouchDownListener: counted("touchDown", "setTouchDown"),
+    addTextInputListener: counted("textInput", "setTextInput"),
+    startVoiceInput: function () { return call("startVoiceInput"); },
+    setWindowIcon: setWindowIcon,
+    setAttention: function (attention) { send("setAttention", [!!attention]); },
+    setKeepScreenOn: function (keepOn) { send("setKeepScreenOn", [!!keepOn]); },
+    getFonts: function () { return call("getFonts"); },
+    measureText: function (text, font) { return call("measureText", [String(text), font || null]); }
   };
   window.getFaceclawExtensions = function () { return extensions; };
 })();
@@ -314,6 +417,14 @@ export type EvenHubWindowHooks = {
   pushOverlay: (layer: Layer) => void;
   /** Switch the window between the stock 576x288 band and the full 576x452 canvas. */
   setTallCanvas: (tall: boolean) => void;
+  /** Show or clear the attention dot on the window's switcher icon. */
+  setAttention: (attention: boolean) => void;
+  /** Offer (or stop offering) the window as the shell's "Type Into App" destination. */
+  setAcceptsTextInput: (accept: boolean) => void;
+  /** Open the shell's voice dialog aimed at the window; false if it can't open now. */
+  startVoiceInput: () => boolean;
+  /** The app changed its window icon: repaint the switcher. */
+  iconChanged: () => void;
   /** The shell window id (unique per running instance; used for tool registration). */
   windowId: string;
 };
@@ -330,10 +441,13 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
 
   private page: EvenHubPage | null = null;
   private pageCreated = false;
+  /** The page came from Faceclaw's extended layout API, which isn't held to stock limits. */
+  private extendedLayout = false;
   private webViewHandle: EvenHubWebViewHandle | null = null;
   private windowHooks: EvenHubWindowHooks | null = null;
   private closed = false;
   private launchContextPushed = false;
+  private loadError = '';
   private systemExitSent = false;
   /** The one-shot launch FOREGROUND_ENTER has been delivered (page exists). */
   private launchEnterSent = false;
@@ -363,6 +477,21 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   private shellFocused = true;
   /** API-key services the user has granted this app this session. */
   private readonly grantedApiKeys = new Set<string>();
+  /** The app listens for touch-down (extension addTouchDownListener). */
+  private touchDownRequested = false;
+  /** The app listens for text input, so the shell offers it as a Type Into App destination. */
+  private textInputRequested = false;
+  /** The app asked for the attention dot on its switcher icon. */
+  private attention = false;
+  /** The app asked the idle screen timeout to wait while it is in the foreground. */
+  private keepScreenOnRequested = false;
+  /** The app's own switcher icon; null draws the package icon. */
+  private windowIcon: WindowIconRenderer | null = null;
+  /** The paired glasses' serial, read once so getGlassesInfo and every status push agree. */
+  private glassesSerial: string | null | undefined = undefined;
+  /** The last deviceStatusChanged sent, and the subscriptions that refresh it. */
+  private lastDeviceStatus: EvenHubDeviceStatus | null = null;
+  private readonly deviceStatusOffs: (() => void)[] = [];
   private log: (message: string) => void;
 
   constructor(
@@ -370,6 +499,8 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     distDir: string,
     log: (message: string) => void,
     remoteUrl = "",
+    private readonly sendBuzzerSequence: (payload: Uint8Array) => Promise<void> | void = () => {},
+    private readonly deviceStatusSource: EvenHubDeviceStatusSource = OFFLINE_DEVICE_STATUS_SOURCE,
   ) {
     this.manifest = manifest;
     this.distDir = distDir;
@@ -383,21 +514,28 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.webViewHandle = handle;
   }
 
+  /**
+   * A WebView load failed. Once the app has loaded, a failed or blocked
+   * navigation leaves its page running, so only a failure before then (or one
+   * the host marks `fatal`) replaces the glasses window with the error.
+   */
+  webViewFailed(message: string, fatal = false): void {
+    if (this.closed) return;
+    this.log(`evenhub: ${message}`);
+    if (this.launchContextPushed && !fatal) return;
+    this.loadError = message; this.windowHooks?.requestRender();
+  }
+
   /** The WebView finished loading the app: push the one-shot launch context. */
   webViewLoaded(): void {
+    if (this.loadError) { this.loadError = ''; this.windowHooks?.requestRender(); }
     if (this.launchContextPushed) return;
     this.launchContextPushed = true;
     // Launched to drive the glasses (from the on-glasses file browser), so
     // apps that branch on this should take their glasses path.
     this.pushMessage("evenAppLaunchSource", { launchSource: "glassesMenu" });
-    this.pushMessage("deviceStatusChanged", {
-      sn: "FACECLAW-G2",
-      connectType: "connected",
-      isWearing: true,
-      batteryLevel: 100,
-      isCharging: false,
-      isInCase: false,
-    });
+    this.pushDeviceStatus();
+    this.deviceStatusOffs.push(this.deviceStatusSource.subscribe(() => this.pushDeviceStatus()));
   }
 
   // ----- glasses window wiring -----
@@ -405,6 +543,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   attachWindow(hooks: EvenHubWindowHooks): void {
     this.windowHooks = hooks;
     this.shellWindowId = hooks.windowId;
+    // Requests the app made before the window existed.
+    if (this.textInputRequested) hooks.setAcceptsTextInput(true);
+    if (this.attention) hooks.setAttention(true);
+    if (this.windowIcon) hooks.iconChanged();
   }
 
   windowClosed(): void {
@@ -416,11 +558,12 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     // Focus changes always trigger a repaint of the foreground window, so paint
     // is a reliable place to sample shell input-focus for lifecycle events.
     this.updateShellFocus(focused);
-    if (!this.pageCreated || !this.page) {
+    if (this.loadError || !this.pageCreated || !this.page) {
       const image = new GrayImage(size.width, size.height, 0);
       const font = EvenHubFont.get();
-      font.drawText(image, 16, 16, `Loading ${this.manifest.name}...`, 255);
-      font.drawText(image, 16, 16 + 2 * font.lineHeight, "(waiting for the app to build its page)", 120);
+      font.drawText(image, 16, 16, `${this.loadError ? 'Could not run' : 'Loading'} ${this.manifest.name}...`, 255);
+      font.drawTextWrapped(image, 16, 16 + 2 * font.lineHeight, Math.max(1, size.width - 32),
+        this.loadError || "(waiting for the app to build its page)", 120);
       return image;
     }
     return compositePage(this.page, size, focused);
@@ -433,34 +576,45 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
    * locally with events only for clicks and boundary scrolls.
    */
   handleGesture(event: InputEvent): void {
+    // Touch-down has no stock event (an unknown eventType would parse as a
+    // click), so it goes only to apps that subscribed through the extension.
+    if (event.type === "ring-press") {
+      if (this.touchDownRequested) {
+        this.pushExtEvent("touchDown", { source: extensionInputSource(event.source), timestampMs: event.timestampMs });
+      }
+      return;
+    }
     if (!this.page) return;
-    const capture = this.page ? eventCaptureContainer(this.page) : undefined;
+    const capture = eventCaptureContainer(this.page);
+    // The stock eventSource can't tell the watch from the ring, and scrolls
+    // carry none; the extension field names the device when it is known.
+    const inputSource = "source" in event && event.source ? extensionInputSource(event.source) : undefined;
     switch (event.type) {
       case "click":
         if (capture?.kind === "list") {
-          this.emitListEvent(capture, CLICK_EVENT);
+          this.emitListEvent(capture, CLICK_EVENT, inputSource);
         } else {
-          this.emitSysEvent(CLICK_EVENT, gestureSource(event.source));
+          this.emitSysEvent(CLICK_EVENT, gestureSource(event.source), inputSource);
         }
         break;
       case "double-click":
-        this.emitSysEvent(DOUBLE_CLICK_EVENT, gestureSource(event.source));
+        this.emitSysEvent(DOUBLE_CLICK_EVENT, gestureSource(event.source), inputSource);
         break;
       case "long-press":
       case "short-then-long-press":
       case "long-press-release": {
         // SDK 0.0.14 exposes press and release as ordinary events. The app's
-        // press is the context-menu gesture (tap-then-hold; the shell keeps
-        // the plain long-press for its system menu): the window still opens
-        // its menu on it (that menu is where the app's contextual-menu items
-        // live, and it is the way out of an app that owns double-click), so
-        // an app hears the press as well as seeing the menu — it cannot be
-        // given exclusive use of the gesture.
+        // press is the context-menu gesture (tap-then-hold; a plain
+        // long-press is the shell's to act on, see Settings > Gestures): the
+        // window still opens its menu on it (that menu is where the app's
+        // contextual-menu items live, and it is the way out of an app that
+        // owns double-click), so an app hears the press as well as seeing
+        // the menu — it cannot be given exclusive use of the gesture.
         const eventType = event.type === "long-press-release" ? LONG_PRESS_RELEASE_EVENT : LONG_PRESS_EVENT;
         if (capture?.kind === "list") {
-          this.emitListEvent(capture, eventType);
+          this.emitListEvent(capture, eventType, inputSource);
         } else {
-          this.emitSysEvent(eventType, gestureSource(event.source));
+          this.emitSysEvent(eventType, gestureSource(event.source), inputSource);
         }
         break;
       }
@@ -468,9 +622,11 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       case "scroll-down": {
         const eventType = event.type === "scroll-up" ? SCROLL_TOP_EVENT : SCROLL_BOTTOM_EVENT;
         if (capture?.kind === "list") {
-          this.scrollList(capture, eventType);
+          this.scrollList(capture, eventType, inputSource);
+        } else if (capture?.kind === "text") {
+          this.scrollText(capture, eventType, inputSource);
         } else {
-          this.emitSysEvent(eventType, 0);
+          this.emitSysEvent(eventType, 0, inputSource);
         }
         break;
       }
@@ -493,16 +649,30 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.pushMessage("evenHubEvent", { type: "menuItemClickEvent", jsonData: { itemID } });
   }
 
-  private scrollList(list: EvenHubListContainer, eventType: number): void {
-    // Swipe up selects the previous item, swipe down the next (stock direction).
-    const delta = eventType === SCROLL_TOP_EVENT ? -1 : 1;
-    const next = list.selectedIndex + delta;
-    if (next < 0 || next >= list.itemNames.length) {
-      // At a boundary the selection stays put and the app hears about it.
-      this.emitListEvent(list, eventType);
+  /**
+   * Stock scrolls a capture text container that overflows by itself, a 28px
+   * step per swipe, and tells the app only at the ends (a textEvent naming the
+   * container). Text that fits reports every swipe as reaching an end.
+   */
+  private scrollText(text: EvenHubTextContainer, eventType: number, inputSource?: ExtensionInputSource): void {
+    const { maxScroll } = layoutText(text);
+    const forward = eventType === SCROLL_BOTTOM_EVENT;
+    const atEnd = forward ? maxScroll - text.scrollY < TEXT_SCROLL_EDGE_PX : text.scrollY < TEXT_SCROLL_EDGE_PX;
+    if (maxScroll === 0 || atEnd) {
+      this.emitTextEvent(text, eventType, inputSource);
       return;
     }
-    list.selectedIndex = next;
+    text.scrollY = forward
+      ? Math.min(maxScroll, text.scrollY + TEXT_SCROLL_STEP_PX)
+      : Math.max(0, text.scrollY - TEXT_SCROLL_STEP_PX);
+    this.windowHooks?.requestRender();
+  }
+
+  private scrollList(list: EvenHubListContainer, eventType: number, inputSource?: ExtensionInputSource): void {
+    // Swipe up selects the previous item, swipe down the next (stock direction).
+    const delta = eventType === SCROLL_TOP_EVENT ? -1 : 1;
+    // At a boundary the selection stays put (the list bounces) and the app hears about it.
+    if (!stepListSelection(list, containerFace(list.font), delta)) this.emitListEvent(list, eventType, inputSource);
     this.windowHooks?.requestRender();
   }
 
@@ -686,7 +856,8 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   deliverImu(reading: ImuReading): void {
     this.pushEvenHubEvent("sysEvent", {
       eventType: IMU_DATA_REPORT_EVENT,
-      imuData: { x: reading.x, y: reading.y, z: reading.z },
+      // The Even app's field name (protobuf IMU_Data); the SDK reads it as imuData.
+      iMUData: { x: reading.x, y: reading.y, z: reading.z },
     });
   }
 
@@ -697,6 +868,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
    * to the foreground app. reportFrq is one of 100..1000 (step 100).
    */
   private imuControl(data: Record<string, unknown>): boolean {
+    if (global.isIOS) return false;
     const enable = readEnableFlag(data);
     const freq = clampImuFreq(readOptionalNumber(data, "reportFrq") ?? readOptionalNumber(data, "reportFreq") ?? 100);
     // Payload field spelling isn't fully captured; log once per toggle.
@@ -735,7 +907,8 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
         const first = args[0];
         const message = asRecord(typeof first === "string" ? JSON.parse(first) : first);
         const method = readString(message, "method", "");
-        const data = asRecord(message.data);
+        // As the Even app: `data`, else `payload`.
+        const data = asRecord(message.data ?? message.payload);
         result = await this.dispatch(method, data);
       } catch (error) {
         this.log(`evenhub bridge call failed: ${error}`);
@@ -759,25 +932,16 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       case "shutDownPageContainer":
         return this.shutDown(readNumber(data, "exitMode", 0));
       case "setLocalStorage":
-        ApplicationSettings.setString(this.storageKey(readString(data, "key", "")), readString(data, "value", ""));
+        setEvenHubStorage(this.manifest.packageId, readString(data, "key", ""), readString(data, "value", ""));
         return true;
       case "getLocalStorage":
-        return ApplicationSettings.getString(this.storageKey(readString(data, "key", "")), "");
+        return getEvenHubStorage(this.manifest.packageId, readString(data, "key", ""));
       case "getUserInfo":
         return { uid: 0, name: "Faceclaw", avatar: "", country: "" };
-      case "getGlassesInfo":
-        return {
-          model: "g2",
-          sn: "FACECLAW-G2",
-          status: {
-            sn: "FACECLAW-G2",
-            connectType: "connected",
-            isWearing: true,
-            batteryLevel: 100,
-            isCharging: false,
-            isInCase: false,
-          },
-        };
+      case "getGlassesInfo": {
+        const status = this.deviceStatus();
+        return { model: "g2", sn: status.sn, status };
+      }
       case "audioControl":
         return this.audioControl(data);
       case "getAppLocation":
@@ -802,13 +966,29 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   private async createStartUpPage(data: Record<string, unknown>): Promise<number> {
     if (this.pageCreated) {
       // One-shot per session on stock: a second call blocks ~2s, then fails.
+      this.layoutLog(() => ["createStartUpPageContainer: repeated call, rejected as stock does"]);
       await delay(DUPLICATE_CREATE_DELAY_MS);
       return 1;
     }
+    // The Even app refuses some payloads without sending them; then the
+    // firmware may fail to build the page.
+    const payloadError = stockPayloadError("create", data);
+    if (payloadError) {
+      this.layoutLog(() => [`createStartUpPageContainer refused, as the Even app would: ${payloadError}`]);
+      return PAGE_CREATE_INVALID;
+    }
     const page = parsePage(data);
-    this.warnOnInvalidPage(page, data);
+    const failure = stockPageFailure(page);
+    if (failure) {
+      this.layoutLog(() => [`createStartUpPageContainer failed, as the firmware would: ${failure.reason}`]);
+      return failure.code;
+    }
+    clampToStockLimits(page);
+    this.warnOnDroppedMenuItems(page, data);
+    this.layoutLog(() => describePage("createStartUpPageContainer", page, data));
     this.page = page;
     this.pageCreated = true;
+    this.extendedLayout = false;
     // The launch focus arrived before the page existed; deliver the ENTER now.
     if (this.foreground && !this.launchEnterSent) {
       this.launchEnterSent = true;
@@ -819,16 +999,39 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   }
 
   private rebuildPage(data: Record<string, unknown>): boolean {
-    // Also serves as create for apps that fall back to rebuild-on-error.
+    // Only createStartUpPageContainer starts an EvenHub page on the glasses.
+    if (!this.pageCreated) {
+      this.layoutLog(() => ["rebuildPageContainer before createStartUpPageContainer: no page to rebuild"]);
+      return false;
+    }
+    const payloadError = stockPayloadError("rebuild", data);
+    if (payloadError) {
+      this.layoutLog(() => [`rebuildPageContainer refused, as the Even app would: ${payloadError}`]);
+      return false;
+    }
     const page = parsePage(data);
-    this.warnOnInvalidPage(page, data);
+    const failure = stockPageFailure(page);
+    if (failure) {
+      // The firmware has already torn the old page down; it reports an
+      // abnormal exit and the Even app closes the app.
+      this.layoutLog(() => [`rebuildPageContainer failed, as the firmware would: ${failure.reason}; closing the app`]);
+      this.page = { containers: [], menuItems: [] };
+      this.windowHooks?.requestRender();
+      this.emitSysEvent(ABNORMAL_EXIT_EVENT, 0);
+      this.systemExitSent = true;
+      setTimeout(() => this.close(), ABNORMAL_EXIT_CLOSE_DELAY_MS);
+      return false;
+    }
+    clampToStockLimits(page);
+    this.warnOnDroppedMenuItems(page, data);
+    this.layoutLog(() => describePage("rebuildPageContainer", page, data));
     this.page = page;
-    this.pageCreated = true;
+    this.extendedLayout = false;
     this.windowHooks?.requestRender();
     return true;
   }
 
-  private warnOnInvalidPage(page: EvenHubPage, data: Record<string, unknown>): void {
+  private warnOnDroppedMenuItems(page: EvenHubPage, data: Record<string, unknown>): void {
     const declaredMenuCount = declaredMenuItems(data).length;
     if (declaredMenuCount > page.menuItems.length) {
       this.log(
@@ -836,64 +1039,106 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
           "items (max 10, itemID must be non-zero and unique, itemName at most 32 UTF-8 bytes)",
       );
     }
-    // Stock rejects these outright; we accept-and-log until rejection is
-    // proven necessary for compatibility.
-    const captures = page.containers.filter((c) => c.kind !== "image" && c.isEventCapture).length;
-    if (captures !== 1) this.log(`evenhub: page has ${captures} event-capture containers (stock requires exactly 1)`);
-    const texts = page.containers.filter((c) => c.kind === "text").length;
-    const images = page.containers.filter((c) => c.kind === "image").length;
-    if (texts > 8 || images > 4) this.log(`evenhub: page exceeds stock limits (${texts} text, ${images} image)`);
   }
 
   private textUpgrade(data: Record<string, unknown>): boolean {
-    const id = readNumber(data, "containerID", -1);
-    // containerID is the identity; containerName is optional in the wild (e.g.
-    // level-even-g2 omits it). Match by id, enforcing the name only when the app
-    // actually supplies a non-empty one. (updateImage already matches by id.)
+    const id = readNumber(data, "containerID", 0);
     const name = readString(data, "containerName", "");
-    const container = this.page?.containers.find(
-      (c) => c.kind === "text" && c.id === id && (name === "" || c.name === name),
-    );
-    if (!container || container.kind !== "text") return false;
     const content = readString(data, "content", "");
     const offset = readOptionalNumber(data, "contentOffset");
-    // (contentLength is intentionally ignored — see below.)
-    // Stock semantics are "write `content` at contentOffset and truncate the
-    // rest" (a null-terminating strcpy(buf+offset, content)), NOT a splice that
-    // keeps the old tail after offset+contentLength. Keeping the tail left stray
-    // trailing text when an app (e.g. g2oom) shrank a string with an
-    // under-sized contentLength; dropping it matches stock and still supports
-    // suffix rewrites (offset>0) and full replaces (offset 0 / omitted).
-    if (offset !== undefined && offset > 0) {
-      container.content = container.content.slice(0, offset) + content;
-    } else {
-      container.content = content;
+    const payloadError = stockPayloadError("textUpgrade", data);
+    if (payloadError) {
+      this.layoutLog(() => [`textContainerUpgrade refused, as the Even app would: ${payloadError}`]);
+      return false;
+    }
+    // The firmware finds the container by id alone (its first container with
+    // that id, of any kind); the name isn't checked anywhere.
+    const target = containerById(this.page, id);
+    if (!target) {
+      this.layoutLog(() => [describeTextUpgrade(id, name, null, offset, content.length)]);
+      return false;
+    }
+    // Aimed at a list or image, the firmware writes into it as if it were
+    // text and reports success; nothing we could show.
+    if (target.kind !== "text") return true;
+    // The content replaces the whole text: stock ignores contentOffset and
+    // contentLength (firmware 2.2.9.22 in the emulator showed "XY" alone for
+    // every offset/length tried). The firmware re-sets the label, scrolled
+    // back to the top, only for non-empty text, so emptying a container
+    // leaves its old text showing (apps send " " to clear one).
+    if (content !== "") {
+      target.content = content;
+      target.scrollY = 0;
     }
     // SDK 0.0.14: textColor on an incremental update sets the container's
     // brightness; omitting it keeps whatever level the container has.
     const brightness = readTextBrightness(data);
-    if (brightness !== undefined) container.textColor = brightness;
+    if (brightness !== undefined) target.textColor = brightness;
+    this.layoutLog(() => [describeTextUpgrade(id, name, target, offset, content.length)]);
     this.windowHooks?.requestRender();
     return true;
   }
 
-  /** BleEhSendImageResult: 0 success, 1 imageException, 2 sizeInvalid, 3 sendFailed. */
+  /** EhImageUpdateResult: 0 success, 1 imageException, 2 sizeInvalid, 3 toGray4Failed, 4 sendFailed. */
   private updateImage(data: Record<string, unknown>): number {
-    const id = readNumber(data, "containerID", -1);
-    const container = this.page?.containers.find((c) => c.kind === "image" && c.id === id);
-    if (!container || container.kind !== "image") return 3;
-    const bytes = imagePayloadBytes(data.imageData ?? data.rawData ?? asRecord(data).mapRawData);
-    if (!bytes || bytes.length === 0) return 1;
-    const decoded = decodeImageBytes(bytes, container);
-    if (!decoded) return 1;
-    container.pixels = decoded.pixels;
-    container.pixelsWidth = decoded.width;
-    container.pixelsHeight = decoded.height;
-    this.windowHooks?.requestRender();
-    return 0;
+    const id = readNumber(data, "containerID", 0);
+    const name = readString(data, "containerName", "");
+    const raw = data.imageData;
+    // Before the page exists (and after shutdown) the Even app fails it outright.
+    if (!this.pageCreated || !this.page) {
+      this.layoutLog(() => [`updateImageRawData id=${id}: no page yet, sendFailed`]);
+      return IMAGE_SEND_FAILED;
+    }
+    // The Even app sizes the bitmap from the image container it finds by id,
+    // then by trimmed name.
+    const images = this.page.containers.filter((c): c is EvenHubImageContainer => c.kind === "image");
+    const geometry = (id > 0 ? images.find((c) => c.id === id) : undefined) ??
+      (name.trim() ? images.find((c) => c.name.trim() === name.trim()) : undefined);
+    const prepared = prepareImageUpdate({
+      imageData: raw,
+      compressMode: readNumber(data, "compressMode", 0),
+      requestWidth: readNumber(data, "width", 0),
+      requestHeight: readNumber(data, "height", 0),
+      geometry: geometry ?? null,
+      decodeNative: decodeImageRgba,
+      stockLimits: !this.extendedLayout,
+    });
+    // The firmware takes the transfer only for an id whose first container is
+    // an image, and then shows the bitmap only if it's exactly that size.
+    const target = containerById(this.page, id);
+    let result = prepared.result;
+    let shown = false;
+    if (result === IMAGE_SUCCESS && target?.kind !== "image") {
+      result = IMAGE_SEND_FAILED;
+    } else if (result === IMAGE_SUCCESS && target?.kind === "image" && prepared.levels &&
+        prepared.width === target.width && prepared.height === target.height) {
+      target.pixels = prepared.levels.map((level) => level * 17);
+      target.pixelsWidth = prepared.width;
+      target.pixelsHeight = prepared.height;
+      shown = true;
+      this.windowHooks?.requestRender();
+    }
+    this.layoutLog(() => describeImageUpdate({ sentId: id, sentName: name, raw, target, prepared, shown, result }));
+    return result;
+  }
+
+  /** Debug-level logcat for layouts and updates; `describe` runs only when logging is on. */
+  private layoutLog(describe: () => string[]): void {
+    if (!LAYOUT_LOG_ENABLED) return;
+    try {
+      const prefix = `[${this.manifest.packageId}] `;
+      for (const line of describe()) {
+        for (let i = 0; i < line.length; i += LOGCAT_CHUNK_CHARS) {
+          android.util.Log.d(LAYOUT_LOG_TAG, prefix + line.slice(i, i + LOGCAT_CHUNK_CHARS));
+        }
+      }
+    } catch (error) {
+      console.warn(`evenhub: layout log failed: ${error}`);
+    }
   }
 
   private shutDown(exitMode: number): boolean {
+    this.layoutLog(() => [`shutDownPageContainer exitMode=${exitMode}`]);
     if (exitMode === 1) {
       // The app asked to quit (stock would pop an on-glasses confirm). We
       // decline and hand focus to the app switcher instead, leaving the app
@@ -908,10 +1153,6 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     // close() only tears the webview down after its own delay).
     setTimeout(() => this.close(), 200);
     return true;
-  }
-
-  private storageKey(key: string): string {
-    return `evenhub:${this.manifest.packageId}:ls:${key}`;
   }
 
   // ----- pushes (host -> web) -----
@@ -935,6 +1176,12 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     );
   }
 
+  /** Log a problem with the app's own calls where its developer will see it: the app's console. */
+  private warnApp(message: string): void {
+    this.log(`evenhub: ${message}`);
+    this.webViewHandle?.evaluateJs(`window.console && console.warn(${JSON.stringify(`Faceclaw: ${message}`)})`);
+  }
+
   /** Deliver an extension event to the app (e.g. windowLifecycle). */
   private pushExtEvent(name: string, data: unknown): void {
     this.webViewHandle?.evaluateJs(
@@ -946,17 +1193,27 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.pushMessage("evenHubEvent", { type: payloadType, jsonData: elideZeroFields(jsonData) });
   }
 
-  private emitSysEvent(eventType: number, eventSource: number): void {
-    this.pushEvenHubEvent("sysEvent", { eventType, eventSource });
+  private emitSysEvent(eventType: number, eventSource: number, inputSource?: ExtensionInputSource): void {
+    this.pushEvenHubEvent("sysEvent", { eventType, eventSource, [INPUT_SOURCE_FIELD]: inputSource });
   }
 
-  private emitListEvent(list: EvenHubListContainer, eventType: number): void {
+  private emitTextEvent(text: EvenHubTextContainer, eventType: number, inputSource?: ExtensionInputSource): void {
+    this.pushEvenHubEvent("textEvent", {
+      containerID: text.id,
+      containerName: text.name,
+      eventType,
+      [INPUT_SOURCE_FIELD]: inputSource,
+    });
+  }
+
+  private emitListEvent(list: EvenHubListContainer, eventType: number, inputSource?: ExtensionInputSource): void {
     this.pushEvenHubEvent("listEvent", {
       containerID: list.id,
       containerName: list.name,
       currentSelectItemIndex: list.selectedIndex,
       currentSelectItemName: list.itemNames[list.selectedIndex] ?? "",
       eventType,
+      [INPUT_SOURCE_FIELD]: inputSource,
     });
   }
 
@@ -972,7 +1229,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
         result = await this.dispatchExtension(method, args.slice(1));
       } catch (error) {
         ok = false;
-        result = String(error);
+        result = error instanceof Error ? error.message : String(error);
         this.log(`evenhub: extension call failed: ${error}`);
       }
       // id 0 is a fire-and-forget send; nothing is awaiting it.
@@ -1005,10 +1262,94 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       case "setAssistantTools":
         this.setAssistantTools(Array.isArray(params[0]) ? params[0] : []);
         return null;
+      case "setTouchDown":
+        this.touchDownRequested = params[0] === true;
+        return null;
+      case "setTextInput":
+        this.setTextInputRequested(params[0] === true);
+        return null;
+      case "startVoiceInput":
+        // Without a text listener the dialog would have nowhere in the app to send to.
+        return this.textInputRequested && (this.windowHooks?.startVoiceInput() ?? false);
+      case "setWindowIcon":
+        this.setWindowIcon(params[0]);
+        return null;
+      case "setAttention":
+        this.attention = params[0] === true;
+        this.windowHooks?.setAttention(this.attention);
+        return null;
+      case "setKeepScreenOn":
+        this.keepScreenOnRequested = params[0] === true;
+        return null;
+      case "getFonts":
+        return availableFontFamilies();
+      case "measureText":
+        // No font measures in the stock font, as a container without one draws.
+        return measureContainerText(String(params[0] ?? ""), parseFontSpec(params[1]));
       default:
         this.log(`evenhub: unknown extension method ${method}`);
         return null;
     }
+  }
+
+  // ----- device status (stock getGlassesInfo / deviceStatusChanged) -----
+
+  private deviceStatus(): EvenHubDeviceStatus {
+    const input = this.deviceStatusSource.read();
+    if (this.glassesSerial === undefined) this.glassesSerial = input.serial;
+    return buildEvenHubDeviceStatus({ ...input, serial: this.glassesSerial });
+  }
+
+  /** Push deviceStatusChanged if the status differs from the last one sent. */
+  private pushDeviceStatus(): void {
+    if (this.closed) return;
+    const status = this.deviceStatus();
+    if (this.lastDeviceStatus && sameDeviceStatus(status, this.lastDeviceStatus)) return;
+    this.lastDeviceStatus = status;
+    this.pushMessage("deviceStatusChanged", status);
+  }
+
+  // ----- window controls and text input (extensions) -----
+
+  /** Whether the idle screen timeout should wait while this window is in the foreground. */
+  keepsScreenOn(): boolean {
+    return this.keepScreenOnRequested;
+  }
+
+  /** The app's own switcher icon at `size`, or null to draw the package icon. */
+  renderWindowIcon(size: number): GrayImage | null {
+    return this.windowIcon?.render(size) ?? null;
+  }
+
+  private setWindowIcon(raw: unknown): void {
+    if (raw == null) {
+      this.windowIcon = null;
+    } else {
+      const image = parseWindowIcon(raw);
+      if (!image) {
+        throw new Error(
+          "setWindowIcon: expected {width, height, data} of at most 256x256, with data holding " +
+            "width*height grayscale or width*height*4 RGBA bytes",
+        );
+      }
+      this.windowIcon = new WindowIconRenderer(image);
+    }
+    this.windowHooks?.iconChanged();
+  }
+
+  private setTextInputRequested(accept: boolean): void {
+    if (this.textInputRequested === accept) return;
+    this.textInputRequested = accept;
+    this.windowHooks?.setAcceptsTextInput(accept);
+  }
+
+  /**
+   * Text the shell routed to this window: the voice dialog's Type Into App,
+   * the phone keyboard, the watch, or remote input. Only arrives while the
+   * app listens (setAcceptsTextInput).
+   */
+  deliverTextInput(text: string, options?: { submit?: boolean }): void {
+    this.pushExtEvent("textInput", options?.submit === undefined ? { text } : { text, submit: options.submit });
   }
 
   // ----- compass (EvenHubCompassClient) -----
@@ -1042,8 +1383,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     for (const container of page.containers) {
       if (container.preserve) preserveContent(container, previous);
     }
+    this.layoutLog(() => describePage("extension layout", page, data));
     this.page = page;
     this.pageCreated = true;
+    this.extendedLayout = true;
     // The extended layout uses the taller app area.
     this.windowHooks?.setTallCanvas(true);
     if (this.foreground && !this.launchEnterSent) {
@@ -1061,12 +1404,16 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     for (const raw of rawSpecs) {
       const record = asRecord(raw);
       const name = readString(record, "name", "");
-      if (!name) continue;
+      const problem = appToolProblem(name, record.parameters);
+      if (problem) {
+        this.warnApp(`setAssistantTools: skipped tool ${JSON.stringify(name)}: ${problem}`);
+        continue;
+      }
       const availability = record.availability === "open" ? "open" : "foreground";
       specs.push({
         name,
         description: readString(record, "description", ""),
-        inputSchema: asRecord(record.parameters),
+        inputSchema: record.parameters == null ? { type: "object", properties: {} } : asRecord(record.parameters),
         availability,
       });
     }
@@ -1132,7 +1479,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       }
       return out;
     };
-    if (requested.length === 0 || requested.every((id) => this.grantedApiKeys.has(id))) {
+    if (requested.every((id) => this.grantedApiKeys.has(id))) {
       return Promise.resolve(buildGrant());
     }
     if (!this.windowHooks) return Promise.resolve({});
@@ -1155,17 +1502,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   private async playBuzzer(rawSteps: unknown[]): Promise<void> {
     const steps = normalizeBuzzerSteps(rawSteps);
     if (steps.length === 0) return;
-    const communicator = activeCommunicator();
-    if (!communicator) return;
     for (let i = 0; i < steps.length; i += CFW_SEQ_MAX) {
       const chunk = steps.slice(i, i + CFW_SEQ_MAX);
-      const payload = buildSoundSequencePayload(chunk);
-      try {
-        communicator.playBuzzerSequence(payload.buffer);
-      } catch (error) {
-        this.log(`evenhub: playBuzzer failed: ${error}`);
-        return;
-      }
+      // A send failure rejects the app's promise (handleExtensionCall logs it).
+      await this.sendBuzzerSequence(buildSoundSequencePayload(chunk));
       if (i + CFW_SEQ_MAX < steps.length) await delay(phraseDurationMs(chunk));
     }
   }
@@ -1196,6 +1536,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.pendingToolCalls.clear();
     this.locationTracker?.stop();
     this.locationTracker = null;
+    for (const off of this.deviceStatusOffs.splice(0)) off();
     if (!this.systemExitSent) {
       // Best effort: lets the app's teardown handlers run before the webview dies.
       this.emitSysEvent(SYSTEM_EXIT_EVENT, 0);
@@ -1265,15 +1606,6 @@ function clampImuFreq(freq: number): number {
   return Math.min(1000, Math.max(100, snapped));
 }
 
-function activeCommunicator(): any {
-  if (!global.isAndroid) return null;
-  try {
-    return com.faceclaw.app.FaceclawBleCommunicator.getActive();
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Copy content into a `preserve` container from the same-named, same-kind
  * container in the previous page (if any), so a replaceLayout keeps its pixels /
@@ -1316,6 +1648,35 @@ function configuredApiKeyServices(): string[] {
   return API_KEY_SERVICES.filter((service) => service.setting.get().trim()).map((service) => service.id);
 }
 
+/** App assistant-tool names: what every model provider accepts in a tool name. */
+const APP_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Why an app's assistant tool can't be offered, or null if it can. Provider
+ * APIs reject a whole request over one bad tool definition, so offering it
+ * would break every assistant turn while the app runs.
+ */
+function appToolProblem(name: string, parameters: unknown): string | null {
+  if (!APP_TOOL_NAME.test(name)) return "name must be 1-64 letters, digits, underscores or hyphens";
+  if (parameters == null) return null;
+  const schema = parameters as Record<string, unknown>;
+  if (typeof parameters !== "object" || Array.isArray(parameters) || schema.type !== "object") {
+    return 'parameters must be a JSON Schema with type "object"';
+  }
+  if ("oneOf" in schema || "anyOf" in schema || "allOf" in schema) {
+    return "parameters can't use oneOf, anyOf or allOf at the top level";
+  }
+  const properties = schema.properties;
+  if (properties !== undefined && (!properties || typeof properties !== "object" || Array.isArray(properties))) {
+    return "parameters.properties must be an object";
+  }
+  const required = schema.required;
+  if (required !== undefined && !(Array.isArray(required) && required.every((key) => typeof key === "string"))) {
+    return "parameters.required must be an array of property names";
+  }
+  return null;
+}
+
 /** Coerce an app-supplied buzzer step list into validated {freq, ms, duty?}. */
 function normalizeBuzzerSteps(raw: unknown[]): Step[] {
   const out: Step[] = [];
@@ -1332,79 +1693,24 @@ function normalizeBuzzerSteps(raw: unknown[]): Step[] {
 }
 
 /**
- * Decode an uncompressed Windows BMP ('BM', BI_RGB) to 8bpp grayscale. Handles
- * 1/4/8-bit paletted and 24/32-bit BGR(A), top-down or bottom-up. Returns null
- * for compressed or unsupported variants. Apps like EvenChess send 1-bit BMPs
- * (black/white palette) for full-board refreshes.
+ * Input-device names in the extension API: the touchDown event's source, and
+ * the `faceclawInputSource` field added to stock gesture events.
  */
-function decodeBmp(bytes: Uint8Array): { pixels: Uint8Array; width: number; height: number } | null {
-  if (bytes.length < 54 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
-  const u16 = (o: number) => bytes[o]! | (bytes[o + 1]! << 8);
-  const u32 = (o: number) => (bytes[o]! | (bytes[o + 1]! << 8) | (bytes[o + 2]! << 16) | (bytes[o + 3]! << 24)) >>> 0;
-  const i32 = (o: number) => bytes[o]! | (bytes[o + 1]! << 8) | (bytes[o + 2]! << 16) | (bytes[o + 3]! << 24);
+type ExtensionInputSource = "ring" | "left-touchpad" | "right-touchpad" | "watch";
 
-  const pixelOffset = u32(10);
-  const dibSize = u32(14);
-  const width = i32(18);
-  const heightRaw = i32(22);
-  const bitCount = u16(28);
-  const compression = u32(30);
-  if (compression !== 0) return null; // only BI_RGB (uncompressed)
-  if (width <= 0 || width > 4096) return null;
-  const topDown = heightRaw < 0;
-  const height = Math.abs(heightRaw);
-  if (height === 0 || height > 4096) return null;
+const INPUT_SOURCE_FIELD = "faceclawInputSource";
 
-  // Palette (grayscale per index) for <=8bpp; each entry is 4 bytes BGRA.
-  let palette: Uint8Array | null = null;
-  if (bitCount <= 8) {
-    let numColors = u32(46);
-    if (numColors === 0 || numColors > (1 << bitCount)) numColors = 1 << bitCount;
-    const palOffset = 14 + dibSize;
-    palette = new Uint8Array(numColors);
-    for (let i = 0; i < numColors; i++) {
-      const o = palOffset + i * 4;
-      if (o + 2 >= bytes.length) break;
-      palette[i] = luminance(bytes[o + 2]!, bytes[o + 1]!, bytes[o]!);
-    }
+function extensionInputSource(source: InputSource): ExtensionInputSource {
+  switch (source) {
+    case "ring":
+      return "ring";
+    case "left-arm":
+      return "left-touchpad";
+    case "right-arm":
+      return "right-touchpad";
+    case "watch":
+      return "watch";
   }
-
-  const stride = (((width * bitCount + 31) >> 5) << 2); // rows are 4-byte aligned
-  const pixels = new Uint8Array(width * height);
-  for (let y = 0; y < height; y++) {
-    const srcY = topDown ? y : height - 1 - y;
-    const rowStart = pixelOffset + srcY * stride;
-    if (rowStart >= bytes.length) break;
-    const dstRow = y * width;
-    for (let x = 0; x < width; x++) {
-      let gray: number;
-      if (bitCount === 1) {
-        const bit = ((bytes[rowStart + (x >> 3)] ?? 0) >> (7 - (x & 7))) & 1;
-        gray = palette?.[bit] ?? (bit ? 255 : 0);
-      } else if (bitCount === 4) {
-        const byte = bytes[rowStart + (x >> 1)] ?? 0;
-        const nib = (x & 1) === 0 ? byte >> 4 : byte & 0x0f;
-        gray = palette?.[nib] ?? nib * 17;
-      } else if (bitCount === 8) {
-        const idx = bytes[rowStart + x] ?? 0;
-        gray = palette?.[idx] ?? idx;
-      } else if (bitCount === 24) {
-        const o = rowStart + x * 3;
-        gray = luminance(bytes[o + 2] ?? 0, bytes[o + 1] ?? 0, bytes[o] ?? 0);
-      } else if (bitCount === 32) {
-        const o = rowStart + x * 4;
-        gray = luminance(bytes[o + 2] ?? 0, bytes[o + 1] ?? 0, bytes[o] ?? 0);
-      } else {
-        return null;
-      }
-      pixels[dstRow + x] = gray;
-    }
-  }
-  return { pixels, width, height };
-}
-
-function luminance(r: number, g: number, b: number): number {
-  return Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
 }
 
 /**
@@ -1437,97 +1743,3 @@ function elideZeroFields(obj: Record<string, unknown>): Record<string, unknown> 
   return out;
 }
 
-/** Accept the payload forms seen on the wire: number[], JSON-ified typed
- * array ({"0": 1, ...}), or base64 string. */
-function imagePayloadBytes(raw: unknown): Uint8Array | null {
-  if (Array.isArray(raw)) {
-    const out = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) out[i] = Number(raw[i]) & 0xff;
-    return out;
-  }
-  if (typeof raw === "string") return base64Decode(raw);
-  if (raw && typeof raw === "object") {
-    const record = raw as Record<string, unknown>;
-    const keys = Object.keys(record);
-    const out = new Uint8Array(keys.length);
-    for (let i = 0; i < keys.length; i++) {
-      const value = record[String(i)];
-      if (typeof value !== "number") return null;
-      out[i] = value & 0xff;
-    }
-    return out;
-  }
-  return null;
-}
-
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function base64Decode(text: string): Uint8Array | null {
-  const clean = text.replace(/[\s=]+$/g, "").replace(/\s+/g, "");
-  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
-  let bits = 0;
-  let bitCount = 0;
-  let outIndex = 0;
-  for (const char of clean) {
-    const value = BASE64_ALPHABET.indexOf(char);
-    if (value < 0) return null;
-    bits = (bits << 6) | value;
-    bitCount += 6;
-    if (bitCount >= 8) {
-      bitCount -= 8;
-      out[outIndex++] = (bits >> bitCount) & 0xff;
-    }
-  }
-  return out.subarray(0, outIndex);
-}
-
-/**
- * Decode an image payload: PNG or BMP (both are sent by real apps — EvenChess
- * force-refreshes as 1-bit BMP but streams live moves as PNG, so a host that
- * only did PNG dropped the initial board), or raw grayscale sized to the
- * container (8bpp, or 4bpp packed two pixels per byte, high nibble first).
- */
-function decodeImageBytes(
-  bytes: Uint8Array,
-  container: EvenHubImageContainer,
-): { pixels: Uint8Array; width: number; height: number } | null {
-  if (bytes.length > 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
-    const bmp = decodeBmp(bytes);
-    if (bmp) return bmp;
-  }
-  if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    try {
-      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      const decoded = UPNG.decode(buffer);
-      const frames = UPNG.toRGBA8(decoded) as ArrayBuffer[];
-      if (!frames.length) return null;
-      const rgba = new Uint8Array(frames[0]!);
-      const pixels = new Uint8Array(decoded.width * decoded.height);
-      for (let i = 0; i < pixels.length; i++) {
-        const offset = i * 4;
-        const alpha = (rgba[offset + 3] ?? 0) / 255;
-        pixels[i] = Math.round(
-          (0.2126 * (rgba[offset] ?? 0) + 0.7152 * (rgba[offset + 1] ?? 0) + 0.0722 * (rgba[offset + 2] ?? 0)) * alpha,
-        );
-      }
-      return { pixels, width: decoded.width, height: decoded.height };
-    } catch (error) {
-      console.warn(`evenhub: PNG decode failed: ${error}`);
-      return null;
-    }
-  }
-  const area = container.width * container.height;
-  if (bytes.length === area) {
-    return { pixels: Uint8Array.from(bytes), width: container.width, height: container.height };
-  }
-  if (bytes.length === Math.ceil(area / 2)) {
-    const pixels = new Uint8Array(area);
-    for (let i = 0; i < area; i++) {
-      const byte = bytes[i >> 1]!;
-      const nibble = i % 2 === 0 ? byte >> 4 : byte & 0x0f;
-      pixels[i] = nibble * 17;
-    }
-    return { pixels, width: container.width, height: container.height };
-  }
-  return null;
-}

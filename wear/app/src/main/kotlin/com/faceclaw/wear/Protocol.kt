@@ -11,6 +11,8 @@ object Protocol {
     const val CAPABILITY_PHONE = "faceclaw_phone"
 
     const val PATH_INPUT = "/faceclaw/input"
+    /** Watch -> phone: a finger landed on the pad, ahead of the gesture it becomes; no seq, never acked. */
+    const val PATH_PRESS = "/faceclaw/press"
     const val PATH_COMMAND = "/faceclaw/command"
     const val PATH_ASSISTANT = "/faceclaw/assistant"
     const val PATH_TEXT = "/faceclaw/text"
@@ -38,7 +40,7 @@ enum class Gesture(val wire: String) {
     /** Finger down: the hold lasts until LONG_PRESS_RELEASE. */
     LONG_PRESS_START("long-press-start"),
     LONG_PRESS_RELEASE("long-press-release"),
-    /** Tap then hold: opens the app's context menu on the glasses (G2 2.2.9 gesture). */
+    /** Tap then hold: opens the context menu on the glasses (G2 2.2.9 gesture). */
     SHORT_THEN_LONG_PRESS("short-then-long-press"),
     /** The spoken "Hey Even": opens the glasses' own voice dialog. */
     WAKEWORD("wakeword"),
@@ -67,20 +69,6 @@ object Command {
     const val CONNECT = "connect"
     const val DISCONNECT = "disconnect"
     const val CLOSE_ASSISTANT = "close-assistant"
-    const val DISPLAY_MODE = "display-mode"
-}
-
-/** The glasses' display modes, mirroring the phone's Display > Display mode. */
-enum class DisplayMode(val wire: String, val label: String) {
-    BAND("576x288", "Band · 576×288"),
-    TALL("576x480", "Tall · 576×480"),
-    FULL("640x480", "Full panel · 640×480");
-
-    fun next(): DisplayMode = entries[(ordinal + 1) % entries.size]
-
-    companion object {
-        fun fromWire(value: String): DisplayMode? = entries.firstOrNull { it.wire == value }
-    }
 }
 
 data class AppEntry(val appId: String, val title: String)
@@ -104,11 +92,15 @@ data class PhoneState(
     val locked: Boolean,
     val worn: Boolean?,
     val listening: Boolean,
-    /** Display mode wire value ("576x288" | "576x480" | "640x480"). */
-    val displayMode: String,
-    /** Current or last-known G2 charge percentage. */
+    /** The glasses' current or last-known charge percentage. */
     val battery: Int?,
+    /** The paired glasses' model, as the charging line names it. */
+    val glassesModel: String,
     val charging: Boolean,
+    /** Last-known charging-case percentage; live only while the glasses are docked. */
+    val caseBattery: Int?,
+    /** The case is on USB; null while the glasses are out of the case. */
+    val caseCharging: Boolean?,
     val silentMode: Boolean,
     val foreground: AppEntry?,
     val windows: List<WindowEntry>,
@@ -135,9 +127,11 @@ data class PhoneState(
                     locked = o.optBoolean("locked", false),
                     worn = if (o.isNull("worn")) null else o.optBoolean("worn"),
                     listening = o.optBoolean("listening", false),
-                    displayMode = o.optString("displayMode", "576x288"),
                     battery = if (o.isNull("battery")) null else o.optInt("battery", -1).takeIf { it in 0..100 },
+                    glassesModel = o.optString("glassesModel", "G2"),
                     charging = o.optBoolean("charging", false),
+                    caseBattery = if (o.isNull("caseBattery")) null else o.optInt("caseBattery", -1).takeIf { it in 0..100 },
+                    caseCharging = if (o.isNull("caseCharging")) null else o.optBoolean("caseCharging"),
                     silentMode = o.optBoolean("silentMode", false),
                     foreground = foreground?.let {
                         AppEntry(it.optString("appId", ""), it.optString("title", ""))

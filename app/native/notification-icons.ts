@@ -2,14 +2,16 @@ import { GrayImage } from "../graphics/image";
 import { logCurrent, spanCurrent } from "./frame-timings";
 import { toUint8Array } from "../util/array-util";
 import { rememberNotificationSources } from "./notification-sources";
+import { PHOTO_TONE, grayImageFromPacket } from "./image-files";
+import { notificationIconSize } from "./notification-icon-size";
 
 declare const com: any;
+declare const java: any;
 
-const ICON_SIZE = 24;
 /** Ask the native listener for every active source, including those below the list's display limit. */
 export const ALL_NOTIFICATIONS = 0x7fffffff;
 // Backstop TTL only: the icon caches are invalidated eagerly whenever a
-// notification is posted or dismissed (see invalidateIconCaches callers), so
+// notification is posted or removed (see invalidateIconCaches callers), so
 // the tray is kept fresh by invalidation, not by expiry. A short TTL just
 // forced a blocking main-thread re-fetch (~40-100ms of Java icon
 // rasterization) every few seconds — usually producing a no-change frame that
@@ -17,42 +19,49 @@ export const ALL_NOTIFICATIONS = 0x7fffffff;
 const ICON_CACHE_MS = 60_000;
 
 let cachedIcons: GrayImage[] = [];
+let cachedKeys: string[] = [];
 let cachedAtMs = 0;
+/** The size the cached icons were fetched at (notificationIconSize follows the paired glasses). */
+let cachedIconSize = 0;
 const keyedIconCache = new Map<string, { icon: GrayImage | null; atMs: number }>();
 const KEYED_ICON_CACHE_MAX = 128;
-let notificationListenerProxy: any | null = null;
+let notificationListenerProxy: any = null;
 const notificationPostedListeners = new Set<(notificationKey: string) => void>();
+const notificationRemovedListeners = new Set<(notificationKey: string) => void>();
+let listenerStateObserver: any = null;
+const listenerStateListeners = new Set<() => void>();
 
 function invalidateIconCaches(): void {
   cachedAtMs = 0;
   keyedIconCache.clear();
 }
 
-export type AndroidNotificationAction = {
-  index: number;
-  title: string;
-  enabled: boolean;
-};
+/**
+ * The size to fetch and serve icons at now. Icons cached at another size
+ * (other glasses were paired since) are dropped, even as stale stand-ins:
+ * callers lay out by this size.
+ */
+function currentIconSize(): number {
+  const size = notificationIconSize();
+  if (size !== cachedIconSize) {
+    cachedIconSize = size;
+    cachedIcons = [];
+    cachedKeys = [];
+    invalidateIconCaches();
+  }
+  return size;
+}
 
-export type AndroidNotification = {
-  key: string;
-  packageName: string;
-  appName: string;
-  title: string;
-  text: string;
-  bigText: string;
-  subText: string;
-  infoText: string;
-  summaryText: string;
-  category: string;
-  lines: string[];
-  postTime: number;
-  when: number;
-  actions: AndroidNotificationAction[];
-};
+import type { AndroidNotification, AndroidNotificationAction } from "./notification-types";
+export type { AndroidNotification, AndroidNotificationAction } from "./notification-types";
 
 export type NotificationIconsResult = {
   icons: GrayImage[];
+  /**
+   * The notification each icon stands for, by key, in step with icons: the
+   * member of its group (which gets one icon) the icon was taken from.
+   */
+  keys: string[];
   /** True when the icons came from an expired (or empty) cache under allowStale. */
   stale: boolean;
 };
@@ -66,38 +75,53 @@ export type NotificationIconsResult = {
  * on what is in the tray.
  */
 export function readActiveNotificationIcons(maxIcons: number, allowStale: boolean): NotificationIconsResult {
-  if (!global.isAndroid || maxIcons <= 0) return { icons: [], stale: false };
+  if (!global.isAndroid || maxIcons <= 0) return { icons: [], keys: [], stale: false };
 
+  const iconSize = currentIconSize();
   const now = Date.now();
   if (cachedAtMs > 0 && now - cachedAtMs < ICON_CACHE_MS) {
     logCurrent("notification icons served from cache");
-    return { icons: cachedIcons.map(icon => icon.clone()), stale: false };
+    return cachedIconsResult(maxIcons, false);
   }
   if (allowStale) {
     logCurrent("notification icons served stale");
-    return { icons: cachedIcons.map(icon => icon.clone()), stale: true };
+    return cachedIconsResult(maxIcons, true);
   }
 
+  // Every icon, whatever this caller wants: the cache serves callers asking
+  // for different counts (the switcher row needs them all to lay itself out).
+  const keyList = new java.util.ArrayList();
   const bytes = spanCurrent("fetch-notification-icons", () =>
     toUint8Array(
       com.faceclaw.app.FaceclawMediaNotificationListenerService.getActiveNotificationIconGrays(
-        ICON_SIZE,
-        maxIcons,
+        iconSize,
+        ALL_NOTIFICATIONS,
+        keyList,
       ),
     ),
   );
-  const iconByteLength = ICON_SIZE * ICON_SIZE;
+  const iconByteLength = iconSize * iconSize;
   const iconCount = Math.floor(bytes.length / iconByteLength);
   const icons: GrayImage[] = [];
   for (let index = 0; index < iconCount; index++) {
-    const icon = new GrayImage(ICON_SIZE, ICON_SIZE, 0);
+    const icon = new GrayImage(iconSize, iconSize, 0);
     icon.pixels.set(bytes.subarray(index * iconByteLength, (index + 1) * iconByteLength));
     icons.push(icon);
   }
+  const keys: string[] = [];
+  for (let index = 0; index < iconCount; index++) {
+    keys.push(index < keyList.size() ? String(keyList.get(index)) : "");
+  }
 
   cachedIcons = icons;
+  cachedKeys = keys;
   cachedAtMs = now;
-  return { icons: icons.map(icon => icon.clone()), stale: false };
+  return cachedIconsResult(maxIcons, false);
+}
+
+/** Copies of the first maxIcons cached icons, with their keys. */
+function cachedIconsResult(maxIcons: number, stale: boolean): NotificationIconsResult {
+  return { icons: cachedIcons.slice(0, maxIcons).map(icon => icon.clone()), keys: cachedKeys.slice(0, maxIcons), stale };
 }
 
 export type NotificationIconResult = {
@@ -117,6 +141,7 @@ export type NotificationIconResult = {
 export function readNotificationIconByKey(key: string, allowStale: boolean): NotificationIconResult {
   if (!global.isAndroid || !key) return { icon: null, stale: false };
 
+  const iconSize = currentIconSize();
   const now = Date.now();
   const cached = keyedIconCache.get(key);
   if (cached && now - cached.atMs < ICON_CACHE_MS) {
@@ -130,14 +155,14 @@ export function readNotificationIconByKey(key: string, allowStale: boolean): Not
     toUint8Array(
       com.faceclaw.app.FaceclawMediaNotificationListenerService.getNotificationIconGrayForKey(
         key,
-        ICON_SIZE,
+        iconSize,
       ),
     ),
   );
   let icon: GrayImage | null = null;
-  if (bytes.length >= ICON_SIZE * ICON_SIZE) {
-    icon = new GrayImage(ICON_SIZE, ICON_SIZE, 0);
-    icon.pixels.set(bytes.subarray(0, ICON_SIZE * ICON_SIZE));
+  if (bytes.length >= iconSize * iconSize) {
+    icon = new GrayImage(iconSize, iconSize, 0);
+    icon.pixels.set(bytes.subarray(0, iconSize * iconSize));
   }
   keyedIconCache.delete(key);
   keyedIconCache.set(key, { icon, atMs: now });
@@ -147,6 +172,149 @@ export function readNotificationIconByKey(key: string, allowStale: boolean): Not
     keyedIconCache.delete(oldestKey);
   }
   return { icon: icon?.clone() ?? null, stale: false };
+}
+
+export type NotificationImageResult = {
+  /** Shared with the cache: blit it, don't draw on it. */
+  image: GrayImage | null;
+  /** True when allowStale served an earlier fetch (or nothing) in place of a fetch for these arguments. */
+  stale: boolean;
+};
+
+/**
+ * Images belonging to one notification (its picture, large icon or custom
+ * layout), fetched to fit a box, under the allow-stale contract of
+ * readNotificationIconByKey. Cached per post of the notification: an ongoing
+ * notification updated in place (Dexcom redraws its graph and reading every
+ * few minutes) fires no posted event, but its postTime moves. ICON_CACHE_MS
+ * is the backstop here too. Under allowStale an earlier fetch stands in, if
+ * it fits.
+ */
+class NotificationImageCache {
+  private readonly entries = new Map<string, {
+    postTime: number; maxWidth: number; maxHeight: number; image: GrayImage | null; atMs: number;
+  }>();
+
+  constructor(private readonly maxEntries: number, private readonly span: string) {}
+
+  read(
+    notification: AndroidNotification,
+    maxWidth: number,
+    maxHeight: number,
+    allowStale: boolean,
+    fetch: (width: number, height: number) => GrayImage | null,
+  ): NotificationImageResult {
+    const width = Math.round(maxWidth);
+    const height = Math.round(maxHeight);
+    if (!global.isAndroid || width <= 0 || height <= 0) return { image: null, stale: false };
+
+    const now = Date.now();
+    const cached = this.entries.get(notification.key);
+    if (
+      cached && cached.postTime === notification.postTime && cached.maxWidth === width
+      && cached.maxHeight === height && now - cached.atMs < ICON_CACHE_MS
+    ) {
+      return { image: cached.image, stale: false };
+    }
+    if (allowStale) {
+      const fits = cached?.image && cached.image.width <= width && cached.image.height <= height;
+      return { image: fits ? cached!.image : null, stale: true };
+    }
+
+    const image = spanCurrent(this.span, () => fetch(width, height));
+    this.entries.delete(notification.key);
+    this.entries.set(notification.key, { postTime: notification.postTime, maxWidth: width, maxHeight: height, image, atMs: now });
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+    return { image, stale: false };
+  }
+}
+
+/** Pictures and custom layouts are the size of a detail view, not icons: keep just the recently viewed few. */
+const pictureCache = new NotificationImageCache(8, "fetch-notification-picture");
+const customViewCache = new NotificationImageCache(8, "fetch-notification-custom-view");
+/** Large icons show on every list card drawn, so keep a screenful and then some. */
+const largeIconCache = new NotificationImageCache(32, "fetch-notification-large-icon");
+/** Avatars and logos: photographic tone, but undithered, which at icon size reads as noise. */
+const LARGE_ICON_TONE = { gamma: PHOTO_TONE.gamma, dither: false };
+
+/**
+ * The picture attached to a notification (hasPicture), scaled to fit
+ * maxWidth x maxHeight with the photo tone and inverted if it is drawn on a
+ * light background (GrayPacket.hasLightBackground); see NotificationImageCache.
+ */
+export function readNotificationPicture(
+  notification: AndroidNotification,
+  maxWidth: number,
+  maxHeight: number,
+  allowStale: boolean,
+): NotificationImageResult {
+  if (!notification.hasPicture) return { image: null, stale: false };
+  return pictureCache.read(notification, maxWidth, maxHeight, allowStale, (width, height) =>
+    grayImageFromPacket(
+      com.faceclaw.app.FaceclawMediaNotificationListenerService.getNotificationPictureGray(
+        notification.key,
+        width,
+        height,
+        PHOTO_TONE.gamma,
+        PHOTO_TONE.dither,
+        // A chart or screenshot made for a light theme would be a glaring
+        // lit panel on the glasses: show it light-on-dark.
+        true,
+      ),
+    ));
+}
+
+/**
+ * A notification's large icon (hasLargeIcon: a sender's avatar, a site's
+ * logo), scaled to fit size x size, a light background inverted as for
+ * pictures; see NotificationImageCache.
+ */
+export function readNotificationLargeIcon(
+  notification: AndroidNotification,
+  size: number,
+  allowStale: boolean,
+): NotificationImageResult {
+  if (!notification.hasLargeIcon) return { image: null, stale: false };
+  return largeIconCache.read(notification, size, size, allowStale, (width) =>
+    grayImageFromPacket(
+      com.faceclaw.app.FaceclawMediaNotificationListenerService.getNotificationLargeIconGray(
+        notification.key,
+        width,
+        LARGE_ICON_TONE.gamma,
+        LARGE_ICON_TONE.dither,
+      ),
+    ));
+}
+
+/**
+ * A notification's own layout (hasCustomView) drawn as the phone's shade
+ * draws it, at most a pixel per dp and trimmed to what it draws, so usually
+ * smaller than maxWidth x maxHeight; dark-on-light layouts come out
+ * light-on-dark. See NotificationCustomViews.renderGray and
+ * NotificationImageCache.
+ */
+export function readNotificationCustomView(
+  notification: AndroidNotification,
+  maxWidth: number,
+  maxHeight: number,
+  allowStale: boolean,
+): NotificationImageResult {
+  if (!notification.hasCustomView) return { image: null, stale: false };
+  return customViewCache.read(notification, maxWidth, maxHeight, allowStale, (width, height) =>
+    grayImageFromPacket(
+      // Flat UI tone: it is mostly text and icons.
+      com.faceclaw.app.FaceclawMediaNotificationListenerService.getNotificationCustomViewGray(
+        notification.key,
+        width,
+        height,
+        1,
+        false,
+      ),
+    ));
 }
 
 export function readActiveNotifications(maxNotifications = 50): AndroidNotification[] {
@@ -189,12 +357,68 @@ export function dismissNotification(notificationKey: string): boolean {
 }
 
 export function onAndroidNotificationPosted(listener: (notificationKey: string) => void): () => void {
-  notificationPostedListeners.add(listener);
-  ensureNotificationPostedListener();
+  return addNotificationListener(notificationPostedListeners, listener);
+}
+
+/**
+ * A listed notification went away: cancelled by its source (including one
+ * withdrawn moments after it was posted), dismissed on the phone or from the
+ * glasses, or updated into one the glasses don't list.
+ */
+export function onAndroidNotificationRemoved(listener: (notificationKey: string) => void): () => void {
+  return addNotificationListener(notificationRemovedListeners, listener);
+}
+
+/**
+ * Any change to the listed notifications (a post, a removal, or the listener
+ * connecting or going missing), for views that just repaint.
+ */
+export function onAndroidNotificationsChanged(listener: () => void): () => void {
+  const offPosted = onAndroidNotificationPosted(listener);
+  const offRemoved = onAndroidNotificationRemoved(listener);
+  const offState = onListenerStateChanged(listener);
   return () => {
-    notificationPostedListeners.delete(listener);
-    if (notificationPostedListeners.size === 0) {
-      removeNotificationPostedListener();
+    offPosted();
+    offRemoved();
+    offState();
+  };
+}
+
+function onListenerStateChanged(listener: () => void): () => void {
+  listenerStateListeners.add(listener);
+  if (global.isAndroid && !listenerStateObserver) {
+    listenerStateObserver = new java.lang.Runnable({
+      run: () => {
+        invalidateIconCaches();
+        const snapshot = Array.from(listenerStateListeners);
+        setTimeout(() => {
+          for (const each of snapshot) {
+            each();
+          }
+        }, 0);
+      },
+    });
+    com.faceclaw.app.FaceclawMediaNotificationListenerService.addListenerStateObserver(listenerStateObserver);
+  }
+  return () => {
+    listenerStateListeners.delete(listener);
+    if (listenerStateListeners.size === 0 && listenerStateObserver) {
+      com.faceclaw.app.FaceclawMediaNotificationListenerService.removeListenerStateObserver(listenerStateObserver);
+      listenerStateObserver = null;
+    }
+  };
+}
+
+function addNotificationListener(
+  listeners: Set<(notificationKey: string) => void>,
+  listener: (notificationKey: string) => void,
+): () => void {
+  listeners.add(listener);
+  ensureNativeNotificationListener();
+  return () => {
+    listeners.delete(listener);
+    if (notificationPostedListeners.size === 0 && notificationRemovedListeners.size === 0) {
+      removeNativeNotificationListener();
     }
   };
 }
@@ -221,21 +445,22 @@ function normalizeNotification(value: any): AndroidNotification | null {
     postTime: Number(value.postTime) || 0,
     when: Number(value.when) || 0,
     actions,
+    foregroundService: Boolean(value.foregroundService),
+    hasPicture: Boolean(value.hasPicture),
+    hasLargeIcon: Boolean(value.hasLargeIcon),
+    hasCustomView: Boolean(value.hasCustomView),
+    customText: Array.isArray(value.customText) ? value.customText.map((text: unknown) => String(text)).filter(Boolean) : [],
   };
 }
 
-function ensureNotificationPostedListener(): void {
+function ensureNativeNotificationListener(): void {
   if (!global.isAndroid || notificationListenerProxy) return;
   notificationListenerProxy = new com.faceclaw.app.FaceclawNotificationListener({
     onNotificationPosted: (notificationKey: string) => {
-      invalidateIconCaches();
-      const key = String(notificationKey);
-      const listeners = Array.from(notificationPostedListeners);
-      setTimeout(() => {
-        for (const listener of listeners) {
-          listener(key);
-        }
-      }, 0);
+      dispatchNotificationEvent(notificationPostedListeners, notificationKey);
+    },
+    onNotificationRemoved: (notificationKey: string) => {
+      dispatchNotificationEvent(notificationRemovedListeners, notificationKey);
     },
   });
   com.faceclaw.app.FaceclawMediaNotificationListenerService.addNotificationListener(
@@ -243,7 +468,18 @@ function ensureNotificationPostedListener(): void {
   );
 }
 
-function removeNotificationPostedListener(): void {
+function dispatchNotificationEvent(listeners: Set<(notificationKey: string) => void>, notificationKey: string): void {
+  invalidateIconCaches();
+  const key = String(notificationKey);
+  const snapshot = Array.from(listeners);
+  setTimeout(() => {
+    for (const listener of snapshot) {
+      listener(key);
+    }
+  }, 0);
+}
+
+function removeNativeNotificationListener(): void {
   if (!global.isAndroid || !notificationListenerProxy) return;
   com.faceclaw.app.FaceclawMediaNotificationListenerService.removeNotificationListener(
     notificationListenerProxy,

@@ -1,10 +1,10 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { truncateText, wrapText } from "../../graphics/textwrap";
-import { ASSISTANT_MODEL_VALUES, assistantModelLabel, resolveAssistantModel } from "../../assistant/models";
+import { ASSISTANT_MODEL_CHOICES, assistantModelLabel, resolveAssistantModel } from "../../assistant/models";
 import type { AssistantTranscriptEntry } from "../../assistant/session";
 import type { AssistantConversations, ReasoningLevel } from "../../assistant/conversations";
-import { anthropicApiKeySetting, assistantBackendSetting, openAiApiKeySetting } from "../../ui/dashboard-settings";
+import { anthropicApiKeySetting, assistantBackendSetting, assistantOpenAiCompatibleKeySetting, assistantOpenAiCompatibleModelSetting, assistantOpenAiCompatibleUrlSetting, openAiApiKeySetting } from "../../ui/dashboard-settings";
 import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_LONG_PRESS, gestureHints, type InputEvent } from "../../ui/gestures";
 import type { Layer, LayerContext } from "../../ui/layers";
 import type { MenuItem } from "../../ui/menu";
@@ -12,6 +12,10 @@ import { WindowMenuLayer } from "../../ui/window-menu";
 import { createInProcessWindow, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import { VoiceDraft } from "./voice-draft";
+
+/** The transcript's scrollbar, hugging the window's right padding, and the gap the text keeps from it. */
+const SCROLLBAR_WIDTH = 2;
+const SCROLLBAR_GAP = 11;
 
 class AiChatLayer implements Layer {
   readonly acceptsDirectional = true;
@@ -38,24 +42,30 @@ class AiChatLayer implements Layer {
   }
   paint(ctx: LayerContext): GrayImage {
     const size = ctx.stack.getBaseSize();
+    const { padding } = size;
     const image = new GrayImage(size.width, size.height);
     const font = getDefaultSmallFont();
     const step = font.lineHeight + 3;
-    const left = 12;
-    const width = size.width - 28;
+    // The title, and the footer under the transcript, stay put inside the
+    // padding suggested for the window's edges; the transcript scrolls
+    // between them. Text runs from the left padding to the gutter kept for
+    // the scrollbar.
+    const left = padding.left;
+    const scrollbarX = size.width - padding.right - SCROLLBAR_WIDTH;
+    const width = Math.max(0, scrollbarX - SCROLLBAR_GAP - left);
     const record = this.conversations.current();
     if (this.selectedId !== record.id) { this.selectedId = record.id; this.firstLine = null; }
     const transcript = record.session?.transcript ?? record.history?.transcript ?? [];
     const title = this.conversations.title();
-    image.drawText(font, left, 6, truncateText(font, title, width), 180);
+    image.drawText(font, left, padding.top, truncateText(font, title, width), 180);
     const label = assistantBackendSetting.get() === "external" ? "External agent" :
       `${assistantModelLabel(record.model)} · ${record.reasoning === "default" ? "default reasoning" : record.reasoning}`;
     const footer = wrapText(font, `${label}   ${gestureHints([
       [GESTURE_CLICK, "menu"], [GESTURE_DOUBLE_CLICK, "back"], [GESTURE_LONG_PRESS, "hold to talk"],
     ])}`, width);
-    const footerY = size.height - step * footer.length;
+    const footerY = size.height - padding.bottom - font.lineHeight - step * (footer.length - 1);
     const footerTop = footerY - step * 3 - 12;
-    const historyTop = step + 16;
+    const historyTop = padding.top + step + 10;
     const visible = Math.max(1, Math.floor((footerTop - historyTop - 8) / step));
     const lines: { text: string; color: number }[] = [];
     for (const entry of transcript) {
@@ -82,7 +92,7 @@ class AiChatLayer implements Layer {
     if (this.maxFirstLine > 0) {
       const track = visible * step;
       const thumb = Math.max(8, Math.floor(track * visible / lines.length));
-      image.fillRect(size.width - 5, historyTop + Math.floor((track - thumb) * first / this.maxFirstLine), 2, thumb, 110);
+      image.fillRect(scrollbarX, historyTop + Math.floor((track - thumb) * first / this.maxFirstLine), SCROLLBAR_WIDTH, thumb, 110);
     }
     image.fillRect(left, footerTop, width, 1, 65);
     const state = this.draft.active ? this.draft.status : record.session?.status || this.draft.status;
@@ -102,19 +112,20 @@ class AiChatLayer implements Layer {
       }
       case "long-press":
         if (!this.conversations.current().session?.isTurnActive()) {
-          if (!shell.isAssistantAvailable()) { shell.showAlert("Set an API key or download the on-phone model in Settings."); return; }
+          if (!shell.isAssistantAvailable()) { shell.showAlert(shell.assistantSetupHint()); return; }
           void this.draft.start();
         }
         return;
       case "long-press-release": this.draft.release(); return;
       case "double-click": this.draft.cancel(); shell.yieldFocusToSidebar(); return;
+      default: return;
     }
   }
   menuItems(): MenuItem[] {
     const record = this.conversations.current();
     const busy = () => this.draft.active || Boolean(record.session?.isTurnActive());
     const external = assistantBackendSetting.get() === "external";
-    const submenu = (ctx: LayerContext, title: string, items: MenuItem[]) => ctx.stack.push(new WindowMenuLayer(title, items, true));
+    const submenu = (ctx: LayerContext, title: string, items: MenuItem[]) => ctx.stack.push(new WindowMenuLayer(title, items));
     return [
       ...(external ? [{ label: "Sessions and model managed by bridge", disabled: true, onSelect: () => {} }] : []),
       { label: "New session", disabled: () => external || busy(), onSelect: (ctx) => {
@@ -123,20 +134,25 @@ class AiChatLayer implements Layer {
       { label: "Switch session", disabled: () => external || busy(), onSelect: (ctx) => submenu(ctx, "Sessions",
         [...this.conversations.list()].reverse().map((item) => ({
           label: `${item.id === record.id ? "✓ " : ""}${this.conversations.title(item)}`,
-          onSelect: (ctx) => { if (this.conversations.select(item.id)) ctx.stack.clearToBase(); },
+          onSelect: (pickCtx) => { if (this.conversations.select(item.id)) pickCtx.stack.clearToBase(); },
         }))) },
       { label: `Model: ${assistantModelLabel(record.model)}`, disabled: () => external || busy(), onSelect: (ctx) => submenu(ctx, "Model",
-        ASSISTANT_MODEL_VALUES.map((model) => ({
+        ASSISTANT_MODEL_CHOICES.map((model) => ({
           label: `${model === record.model ? "✓ " : ""}${assistantModelLabel(model)}`,
           disabled: () => !this.conversations.available(model, record.reasoning),
-          onSelect: (ctx) => { if (this.conversations.configure(model, record.reasoning)) ctx.stack.clearToBase(); },
+          onSelect: (pickCtx) => { if (this.conversations.configure(model, record.reasoning)) pickCtx.stack.clearToBase(); },
         }))) },
       { label: `Reasoning: ${record.reasoning}`, disabled: () => {
-        const llm = resolveAssistantModel(record.model, { anthropic: anthropicApiKeySetting.get(), openai: openAiApiKeySetting.get() });
+        const llm = resolveAssistantModel(record.model, {
+          anthropic: anthropicApiKeySetting.get(), openai: openAiApiKeySetting.get(),
+          openAiCompatibleUrl: assistantOpenAiCompatibleUrlSetting.get(),
+          openAiCompatibleKey: assistantOpenAiCompatibleKeySetting.get(),
+          openAiCompatibleModel: assistantOpenAiCompatibleModelSetting.get(),
+        });
         return external || busy() || !llm?.effort;
       }, onSelect: (ctx) => submenu(ctx, "Reasoning", (["default", "low", "medium", "high"] as ReasoningLevel[]).map((reasoning) => ({
         label: `${reasoning === record.reasoning ? "✓ " : ""}${reasoning === "default" ? "Model default" : reasoning}`,
-        onSelect: (ctx) => { if (this.conversations.configure(record.model, reasoning)) ctx.stack.clearToBase(); },
+        onSelect: (pickCtx) => { if (this.conversations.configure(record.model, reasoning)) pickCtx.stack.clearToBase(); },
       }))) },
       ...(record.session?.isTurnActive() ? [{ label: "Cancel response", onSelect: (ctx: LayerContext) => {
         record.session?.cancel(); ctx.stack.clearToBase();
@@ -153,8 +169,7 @@ export function createAiChatWindow(options: InProcessAppOptions): InProcessWindo
     appId: "ai-chat", windowId: "ai-chat", title: "AI Chat", iconLetter: "AI", icon: "message-circle", closeable: true,
     baseLayer: layer, holdToTalk: true,
     isVoiceCapturing: () => layer.draft.active,
-    onSystemMenuOpened: () => layer.draft.cancel(),
-    onAppMenuOpened: () => layer.draft.cancel(),
+    onContextMenuOpened: () => layer.draft.cancel(),
     setScreenOn: (on) => { if (!on) layer.draft.cancel(); },
     setSurfaceVisible: (visible) => { if (!visible) layer.draft.cancel(); options.setSurfaceVisible(visible); },
     menuItems: () => layer.menuItems(),

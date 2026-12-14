@@ -1,15 +1,18 @@
-import { MenuLayer, drawSubmenuIndicator, type MenuItem } from "../../ui/menu";
+import { MenuLayer, submenuItem, type MenuItem } from "../../ui/menu";
 import { ScreenTestLayer } from "./screen-test";
+import { InputEventsLayer } from "./input-events";
+import { shell } from "../../ui/shell/shell";
 import { BuzzerDemoLayer } from "./buzzer-demo";
 import { AccelerometerDemoLayer } from "./accelerometer-demo";
 import { BandwidthBenchmarkLayer } from "./bandwidth-benchmark";
 import { LightSensorDemoLayer } from "./light-sensor-demo";
+import { MouseTestLayer } from "./mouse-test";
+import { MicrophonesMonitorLayer } from "./microphones-monitor";
 import { ResourceUsageLayer } from "./resource-usage";
+import { RingStatusLayer } from "./ring-status";
 import { LoadAppFromQrLayer, LoadAppFromUrlLayer } from "./load-app";
+import { unicodeTestMenu } from "./unicode-test";
 import { type AppContext } from "../app-definition";
-import { getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { appViewportSize } from "../../ui/shell/geometry";
-import { LIST_ROW_TEXT_INSET } from "../../ui/metrics";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -20,37 +23,18 @@ import {
 export const DEVELOPER_WINDOW_ID = "developer";
 export const DEVELOPER_SURFACE_ID = "window:developer";
 
-const MENU_LAYOUT = {
-  x: 8,
-  y: 8,
-  width: 272,
-  showBorder: false,
-  minHeight: 0,
-  maxHeight: appViewportSize("min").height - 16,
-  // These menus are pages, not popups: "Debug tests" replaces the root menu
-  // visually instead of letting the taller root show through beneath it.
-  opaque: true,
-};
+// These menus are pages, not popups: "Debug tests" replaces the root menu
+// visually instead of letting the taller root show through beneath it.
+const MENU_LAYOUT = { page: true, width: 248 } as const;
 
-/** A row that opens a nested page: the label plus a right-edge ">". */
-function submenuItem(label: string, onSelect: MenuItem["onSelect"]): MenuItem {
-  return {
-    label,
-    onSelect,
-    render: ({ image, x, y, width, height, selected, disabled, text }) => {
-      const font = getDefaultSmallFont();
-      const value = disabled ? 70 : selected ? 255 : 200;
-      image.drawText(font, x, y + LIST_ROW_TEXT_INSET, text, value);
-      drawSubmenuIndicator(image, font, x, y, width, height, value);
-    },
-  };
-}
+type OpenPage = (ctx: Parameters<MenuItem["onSelect"]>[0]) => void;
 
 /** The diagnostic demos, one level down from the root menu. */
-function debugTestsMenu(): MenuLayer {
+function debugTestsMenu(openInputEvents: OpenPage, openMicrophones: OpenPage): MenuLayer {
   return new MenuLayer(
     "Debug tests",
     [
+      { label: "Input events", onSelect: openInputEvents },
       {
         label: "Dither test",
         onSelect: (ctx) => {
@@ -76,11 +60,33 @@ function debugTestsMenu(): MenuLayer {
         },
       },
       {
+        label: "Ring status",
+        disabled: global.isIOS,
+        description: global.isIOS ? "Not available on iOS yet." : undefined,
+        onSelect: (ctx) => {
+          ctx.stack.push(new RingStatusLayer(DEVELOPER_WINDOW_ID, ctx.actions.requestRender));
+        },
+      },
+      {
+        label: "Microphones",
+        onSelect: openMicrophones,
+      },
+      {
+        // The touchpad or mouse of a keyboard paired through the glasses.
+        label: "Mouse cursor",
+        onSelect: (ctx) => {
+          ctx.stack.push(new MouseTestLayer(DEVELOPER_WINDOW_ID, ctx.actions.requestRender));
+        },
+      },
+      {
         label: "BLE bandwidth",
         onSelect: (ctx) => {
           ctx.stack.push(new BandwidthBenchmarkLayer(ctx.actions.requestRender));
         },
       },
+      submenuItem("Unicode test", (ctx) => {
+        ctx.stack.push(unicodeTestMenu(MENU_LAYOUT));
+      }),
     ],
     MENU_LAYOUT,
   );
@@ -93,6 +99,8 @@ function debugTestsMenu(): MenuLayer {
  * under "Debug tests".
  */
 export function createDeveloperAppWindow(appContext: AppContext, options: InProcessAppOptions): InProcessWindow {
+  let inputEvents: InputEventsLayer | null = null;
+  let microphones: MicrophonesMonitorLayer | null = null;
   const menu = new MenuLayer(
     "Developer",
     [
@@ -119,7 +127,18 @@ export function createDeveloperAppWindow(appContext: AppContext, options: InProc
         },
       },
       submenuItem("Debug tests", (ctx) => {
-        ctx.stack.push(debugTestsMenu());
+        ctx.stack.push(debugTestsMenu((inputCtx) => {
+          const page = new InputEventsLayer(inputCtx.actions.requestRender,
+            () => shell.isWindowVisible(DEVELOPER_WINDOW_ID),
+            () => { if (inputEvents === page) inputEvents = null; });
+          inputEvents = page;
+          inputCtx.stack.push(page);
+        }, (micCtx) => {
+          const page = new MicrophonesMonitorLayer(DEVELOPER_WINDOW_ID, micCtx.actions.requestRender,
+            () => { if (microphones === page) microphones = null; });
+          microphones = page;
+          micCtx.stack.push(page);
+        }));
       }),
     ],
     MENU_LAYOUT,
@@ -133,6 +152,7 @@ export function createDeveloperAppWindow(appContext: AppContext, options: InProc
     icon: "wrench",
     closeable: true,
     actions: options.actions,
+    menuItems: () => inputEvents?.menuItems() ?? microphones?.menuItems() ?? [],
     // Dictating a URL is the one thing worth speaking at in this app; the
     // load pages take the text and every other page ignores it.
     receiveTextInput: (text) => {

@@ -10,7 +10,7 @@ export const OPENAI_REALTIME_MODEL = "gpt-realtime-whisper";
 export const REALTIME_SAMPLE_RATE = 24000;
 
 /** OpenAI (GA schema): push-to-talk owns the utterance boundary; no server VAD. */
-export function openAiSessionUpdate(model: string): object {
+export function openAiSessionUpdate(model: string, language?: string): object {
   return {
     type: "session.update",
     session: {
@@ -18,7 +18,7 @@ export function openAiSessionUpdate(model: string): object {
       audio: {
         input: {
           format: { type: "audio/pcm", rate: REALTIME_SAMPLE_RATE },
-          transcription: { model },
+          transcription: { model, ...(language ? { language } : {}) },
           turn_detection: null,
         },
       },

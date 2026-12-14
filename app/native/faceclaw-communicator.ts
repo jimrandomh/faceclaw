@@ -1,5 +1,9 @@
+import type { GlassesType } from "../ui/dashboard-settings";
+import type { RingInput } from "../g2/ring-input";
 import { ImageSource, Utils } from "@nativescript/core";
 import * as frameTimings from "./frame-timings";
+import { JavaCallQueue } from "./java-call-queue";
+import { JavaDirectBuffer } from "./java-direct-buffer";
 
 declare const com: any;
 
@@ -12,6 +16,7 @@ export type CommunicatorPhase =
   | "charging"
   | "retrying"
   | "unpaired"
+  | "incompatible-firmware"
   | "disconnecting";
 
 export type CommunicatorState = {
@@ -26,13 +31,20 @@ export type HeadsetBatteryState = {
   ringChargingStatus?: number;
 };
 
+/**
+ * A charging-case reading, as the glasses relay it. battery is 0..100, or null when the reading
+ * has none (the glasses are out of the case). charging (the case is on USB) is only known while
+ * docked.
+ */
+export type CaseBatteryState = { battery: number | null; charging: boolean; docked: boolean };
+
 export type FrameMetrics = {
   paintMs: number;
   transmitMs: number;
   tileCount: number;
 };
 
-import { type FirmwareInfo } from "../g2/firmware-compat";
+import { REQUIRED_FACECLAW_FIRMWARE_VERSION, type FirmwareInfo } from "../g2/firmware-compat";
 
 export type { FirmwareInfo };
 
@@ -52,7 +64,7 @@ export type SurfaceOptions = {
   transparency: "opaque" | "color-key";
 };
 
-export type RawInputEvent =
+export type RawInputEvent = { ringInput?: RingInput } & (
   | {
       kind: "list-click";
       containerName: string;
@@ -113,7 +125,7 @@ export type RawInputEvent =
       eventSource: number;
       systemExitReasonCode: number;
       frameId: number;
-    };
+    });
 
 function nonNegativeNumber(value: number): number {
   const numeric = Number(value);
@@ -128,18 +140,23 @@ export function dimFactor256(factor: number): number {
 export class FaceclawCommunicatorBridge {
   private readonly communicator: any;
   private readonly listenerProxy: any;
-  private javaCallQueue: Promise<void> = Promise.resolve();
-  /** Calls waiting on javaCallQueue; 0 means enqueueJavaCall's fast path is safe. */
-  private queuedJavaCalls = 0;
+  private readonly javaCalls = new JavaCallQueue(() => this.communicator.submitComposite());
+  // Reused Java-side buffers for byte payloads; passing a JS ArrayBuffer to
+  // Java leaks it (see java-direct-buffer.ts). Loaded inside the queued call,
+  // immediately before the synchronous Java call that consumes them.
+  private readonly framePixelsBuffer = new JavaDirectBuffer(640 * 480);
+  private readonly frameDrawsBuffer = new JavaDirectBuffer();
+  private readonly shellSceneBuffer = new JavaDirectBuffer();
+  private readonly buzzerBuffer = new JavaDirectBuffer();
   private readonly frameMetricWaiters = new Set<(metrics: FrameMetrics) => void>();
   // Recent frame-finished outcomes from the Java side, so waitForFrameFinished
   // does not race against finishes that land before the wait starts.
   private readonly finishedFrameOutcomes = new Map<number, string>();
   private readonly frameFinishedWaiters = new Map<number, Set<(outcome: string) => void>>();
-  private readonly logListeners = new Set<(line: string) => void>();
   private readonly stateListeners = new Set<(state: CommunicatorState) => void>();
   private readonly ringListeners = new Set<(event: RawInputEvent) => void>();
   private readonly batteryListeners = new Set<(state: HeadsetBatteryState) => void>();
+  private readonly caseListeners = new Set<(state: CaseBatteryState) => void>();
   private readonly silentModeListeners = new Set<(silent: boolean) => void>();
   private readonly wearStateListeners = new Set<(wearing: boolean) => void>();
   private readonly phoneLockStateListeners = new Set<(locked: boolean) => void>();
@@ -148,8 +165,9 @@ export class FaceclawCommunicatorBridge {
   private readonly evenAppConflictListeners = new Set<(message: string) => void>();
   private readonly frameMetricsListeners = new Set<(metrics: FrameMetrics) => void>();
   private readonly firmwareInfoListeners = new Set<(info: FirmwareInfo) => void>();
+  private readonly previewAnimationListeners = new Set<() => void>();
 
-  constructor(addresses: { right: string; left: string; ring?: string }) {
+  constructor(addresses: { right: string; left: string; ring?: string; ringRole?: string; glassesType?: GlassesType }) {
     const context = Utils.android.getApplicationContext();
     if (!context) throw new Error("Android application context unavailable");
 
@@ -159,10 +177,15 @@ export class FaceclawCommunicatorBridge {
       addresses.left,
       addresses.ring ?? "",
     );
+    // The shared session halts on any other firmware ("incompatible-firmware").
+    this.communicator.setRequiredFirmwareRevision(REQUIRED_FACECLAW_FIRMWARE_VERSION);
+    // RayNeo iO: one link (its address in both arm slots), its own handshake and page lease.
+    if (addresses.glassesType === "rayneo-io") this.communicator.useRayNeoIo();
+    // Even G1 on g1v0: two links, like a G2's arms, but frames composed here and sent to each arm.
+    if (addresses.glassesType === "g1") this.communicator.useG1();
+    // Which R1 role the direct ring link claims; only matters with a ring address.
+    if (addresses.ringRole) this.communicator.setDirectRingRole(addresses.ringRole);
     this.listenerProxy = new com.faceclaw.app.FaceclawBleCommunicatorListener({
-      onLog: (line: string) => {
-        this.emitAsync(this.logListeners, String(line));
-      },
       onStateChange: (phase: string, status: string) => {
         const state = {
           phase: String(phase) as CommunicatorPhase,
@@ -177,6 +200,7 @@ export class FaceclawCommunicatorBridge {
         eventSource: number,
         systemExitReasonCode: number,
         frameId: number,
+        ringTick: number, ringType: number, ringAux: number, ringSpeed: number,
       ) => {
         const event = {
           kind: String(kind) as RawInputEvent["kind"],
@@ -185,6 +209,8 @@ export class FaceclawCommunicatorBridge {
           eventSource: Number(eventSource),
           systemExitReasonCode: Number(systemExitReasonCode),
           frameId: Number(frameId),
+          ringInput: Number(ringTick) >= 0 ? { tick: Number(ringTick), type: Number(ringType),
+            aux: Number(ringAux), speed: Number(ringSpeed) } : undefined,
         };
         frameTimings.logFrame(event.frameId, "input event received on JS side");
         this.emitAsync(this.ringListeners, event);
@@ -197,6 +223,14 @@ export class FaceclawCommunicatorBridge {
           ringChargingStatus: Number(ringCharging),
         };
         this.emitAsync(this.batteryListeners, state);
+      },
+      onCaseState: (caseBattery: number, caseCharging: number, caseDocked: boolean) => {
+        const battery = Number(caseBattery);
+        this.emitAsync(this.caseListeners, {
+          battery: Number.isInteger(battery) && battery >= 0 && battery <= 100 ? battery : null,
+          charging: Number(caseCharging) > 0,
+          docked: Boolean(caseDocked),
+        });
       },
       onSilentMode: (silent: boolean) => {
         this.emitAsync(this.silentModeListeners, Boolean(silent));
@@ -238,6 +272,14 @@ export class FaceclawCommunicatorBridge {
       },
     });
     this.communicator.setListener(this.listenerProxy);
+    // Already posted to the main looper by the Java side.
+    this.communicator.setPreviewAnimationListener(
+      new java.lang.Runnable({
+        run: () => {
+          for (const listener of Array.from(this.previewAnimationListeners)) listener();
+        },
+      }),
+    );
   }
 
   private emitAsync<T>(listeners: Set<(value: T) => void>, value: T): void {
@@ -249,49 +291,9 @@ export class FaceclawCommunicatorBridge {
     }, 0);
   }
 
-  /**
-   * Run a Java call, ordered against every other call made through here.
-   *
-   * inlineWhenIdle runs the call on the spot when nothing is queued ahead of
-   * it. Ordering still holds — the fast path only fires when no earlier call
-   * is waiting — and it skips a task-queue hop that measured ~18ms on device
-   * (the gap between "span submit start" and the Java side's own log line in
-   * the frame timings), which is pure latency on a call the caller is already
-   * awaiting. Off by default: a call that might block for a while should keep
-   * yielding to the main looper first.
-   */
-  private enqueueJavaCall<T>(operation: () => T, inlineWhenIdle = false): Promise<T> {
-    if (inlineWhenIdle && this.queuedJavaCalls === 0) {
-      try {
-        return Promise.resolve(operation());
-      } catch (error) {
-        return Promise.reject(error);
-      }
-    }
-    this.queuedJavaCalls++;
-    const run = () =>
-      new Promise<T>((resolve, reject) => {
-        setTimeout(() => {
-          this.queuedJavaCalls--;
-          try {
-            resolve(operation());
-          } catch (error) {
-            reject(error);
-          }
-        }, 0);
-      });
-
-    const result = this.javaCallQueue.then(run, run);
-    this.javaCallQueue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
-
-  onLog(listener: (line: string) => void): () => void {
-    this.logListeners.add(listener);
-    return () => this.logListeners.delete(listener);
+  /** Run a Java call, ordered against every other call made through here (see JavaCallQueue.enqueue). */
+  private enqueueJavaCall<T>(operation: () => T, inlineWhenIdle = false, preservesSurfaces = false): Promise<T> {
+    return this.javaCalls.enqueue(operation, inlineWhenIdle, preservesSurfaces);
   }
 
   onStateChange(listener: (state: CommunicatorState) => void): () => void {
@@ -307,6 +309,15 @@ export class FaceclawCommunicatorBridge {
   onBatteryState(listener: (state: HeadsetBatteryState) => void): () => void {
     this.batteryListeners.add(listener);
     return () => this.batteryListeners.delete(listener);
+  }
+
+  /**
+   * Charging-case readings: read at session start and on docking, then pushed by the glasses
+   * on every change, including leaving the case.
+   */
+  onCaseState(listener: (state: CaseBatteryState) => void): () => void {
+    this.caseListeners.add(listener);
+    return () => this.caseListeners.delete(listener);
   }
 
   /**
@@ -348,6 +359,15 @@ export class FaceclawCommunicatorBridge {
   onFrameMetrics(listener: (metrics: FrameMetrics) => void): () => void {
     this.frameMetricsListeners.add(listener);
     return () => this.frameMetricsListeners.delete(listener);
+  }
+
+  /**
+   * Each step of an animation the phone preview is replaying (a menu slide
+   * reaches the glasses as one frame, so frame metrics fire only at its start).
+   */
+  onPreviewAnimationFrame(listener: () => void): () => void {
+    this.previewAnimationListeners.add(listener);
+    return () => this.previewAnimationListeners.delete(listener);
   }
 
   onFirmwareInfo(listener: (info: FirmwareInfo) => void): () => void {
@@ -447,13 +467,22 @@ export class FaceclawCommunicatorBridge {
     await this.enqueueJavaCall(() => this.communicator.setFirmwareDebugFlags(Boolean(enabled)));
   }
 
-  /** Set lens brightness: auto (ambient sensor) or an explicit 0-100 level. */
+  /** Set lens brightness: Faceclaw auto or a fixed level (clamped to 2–100). */
   async setBrightness(autoAdjust: boolean, level: number): Promise<void> {
     await this.enqueueJavaCall(() => this.communicator.setBrightness(Boolean(autoAdjust), Math.round(level)));
   }
 
+  async configureBrightness(p: { auto: boolean; level: number; minimum: number; maximum: number; curve: string; fadeMs: number }): Promise<void> {
+    await this.enqueueJavaCall(() => this.communicator.configureBrightness(p.auto, p.level, p.minimum, p.maximum, p.curve, p.fadeMs));
+  }
+
   async enableWearDetectionAndRequestState(): Promise<void> {
     await this.enqueueJavaCall(() => this.communicator.enableWearDetectionAndRequestState());
+  }
+
+  /** Whether the transport prelude has finished (each arm reports "connected" before it). */
+  isSessionReady(): boolean {
+    return Boolean(this.communicator.isSessionReady());
   }
 
   /** Set the compositor's output frame size. Call before configuring surfaces. */
@@ -466,11 +495,21 @@ export class FaceclawCommunicatorBridge {
   /**
    * Phone-UI preview of the current composited screen, or null if none yet.
    * `green` tints it green-on-black (the Preview color setting) instead of
-   * grayscale.
+   * grayscale; `crop` limits it to a screen area (the Preview scaling
+   * setting), black where that runs past the screen's edges.
    */
-  getCompositePreview(green = false): ImageSource | null {
+  getCompositePreview(green = false, crop: { x: number; y: number; width: number; height: number } | null = null): ImageSource | null {
     if (!global.isAndroid) return null;
-    const bitmap = this.communicator.getCompositePreviewBitmap(PREVIEW_BRIGHTEN_GAMMA, green);
+    const bitmap = crop
+      ? this.communicator.getCompositePreviewBitmap(
+          PREVIEW_BRIGHTEN_GAMMA,
+          green,
+          Math.round(crop.x),
+          Math.round(crop.y),
+          Math.round(crop.width),
+          Math.round(crop.height),
+        )
+      : this.communicator.getCompositePreviewBitmap(PREVIEW_BRIGHTEN_GAMMA, green);
     return bitmap ? new ImageSource(bitmap) : null;
   }
 
@@ -488,19 +527,26 @@ export class FaceclawCommunicatorBridge {
     );
   }
 
-  /** Begin collecting composite frames for an animated-GIF screen recording. */
+  /**
+   * Begin a screen recording: the glasses' display state now, then a log of
+   * the Bluetooth messages written to them with frame timings (see
+   * tools/screen-recording-visualizer).
+   */
   startScreenRecording(): void {
     if (!global.isAndroid) return;
     this.communicator.startScreenRecording();
   }
 
-  /** Capture the current composite into the active recording; no-op when idle. */
+  /**
+   * The recording's periodic capture point. Only a session whose messages
+   * can't be replayed records a composite here; no-op when idle.
+   */
   recordScreenFrame(): void {
     if (!global.isAndroid) return;
     this.communicator.recordScreenFrame();
   }
 
-  /** Finish the recording and save the animated GIF; returns the path (empty if no frames). */
+  /** Finish the recording and save it; returns the path (empty if none was running). */
   stopScreenRecording(): string {
     if (!global.isAndroid) return "";
     return String(this.communicator.stopScreenRecording());
@@ -537,6 +583,15 @@ export class FaceclawCommunicatorBridge {
    * next composite. How a shell overlay's Layer.dimUnderneath reaches the
    * window surfaces beneath the shell surface.
    */
+  async submitShellScene(bytes: Uint8Array, paintMs = 0, frameId = 0): Promise<void> {
+    const snapshot = new Uint8Array(bytes);
+    await this.javaCalls.enqueueCompositorCall(
+      (merge) => this.communicator.submitShellScene(this.shellSceneBuffer.load(snapshot), paintMs, frameId, merge),
+      true,
+      true,
+    );
+  }
+
   async setUnderlayDim(belowZOrder: number, factor: number): Promise<void> {
     await this.enqueueJavaCall(() => {
       this.communicator.setUnderlayDim(Math.round(belowZOrder), dimFactor256(factor));
@@ -545,8 +600,30 @@ export class FaceclawCommunicatorBridge {
 
   /** Show or hide a compositor surface; takes effect at the next composite. */
   async setSurfaceVisible(id: string, visible: boolean): Promise<void> {
+    await this.javaCalls.enqueueCompositorCall((merge) => {
+      this.communicator.setSurfaceVisible(id, Boolean(visible), merge);
+    }, false, true);
+  }
+
+  /**
+   * Whether submitting a full-surface frame with this fingerprint would
+   * change nothing: Java already holds that content for the surface, and no
+   * queued or not-yet-composited change is waiting on a composite. Lets a
+   * repaint that came out identical (a window re-rendered when it comes to
+   * the foreground, say) skip flattening and submitting its frame.
+   */
+  isSurfaceCurrent(surfaceId: string, fingerprint: string): boolean {
+    if (this.javaCalls.surfaceChangesQueued) return false;
+    return Boolean(this.communicator.isSurfaceCurrent(surfaceId, fingerprint));
+  }
+
+  /**
+   * Stereo depth for a surface, applied while it is the topmost visible
+   * surface and opaquely covers the screen; takes effect at its next frame.
+   */
+  async setSurfaceDepth(id: string, depth: number): Promise<void> {
     await this.enqueueJavaCall(() => {
-      this.communicator.setSurfaceVisible(id, Boolean(visible));
+      this.communicator.setSurfaceDepth(id, Math.round(depth));
     });
   }
 
@@ -580,15 +657,17 @@ export class FaceclawCommunicatorBridge {
      */
     glyphs: ArrayBuffer | null = null,
   ): Promise<void> {
-    // Snapshot because the Java call is deferred; the buffer is passed as an
-    // ArrayBuffer, which NativeScript marshals to a ByteBuffer without the
-    // ~150ms per-element copy a byte[] parameter would need.
+    // Snapshot because the Java call is deferred. The bytes reach Java as a
+    // ByteBuffer (no ~150ms per-element copy, as a byte[] parameter would
+    // need), but through a reused Java direct buffer rather than by passing
+    // the ArrayBuffer itself, which NativeScript never frees
+    // (java-direct-buffer.ts).
     const snapshot = new Uint8Array(pixels8bpp);
     // inlineWhenIdle: this is the frame path, the Java side of it measures
     // ~5ms (composite + pack), and the caller awaits it either way.
-    await this.enqueueJavaCall(() => {
+    await this.javaCalls.enqueueCompositorCall((merge) => {
       this.communicator.submitSurfaceFrame(
-        snapshot.buffer,
+        this.framePixelsBuffer.load(snapshot),
         surfaceId,
         Math.round(rect.x),
         Math.round(rect.y),
@@ -597,7 +676,8 @@ export class FaceclawCommunicatorBridge {
         fingerprint,
         Math.round(nonNegativeNumber(paintMs)),
         Math.round(nonNegativeNumber(frameId)),
-        glyphs,
+        this.frameDrawsBuffer.loadOptional(glyphs),
+        merge,
       );
     }, true);
   }
@@ -612,8 +692,8 @@ export class FaceclawCommunicatorBridge {
 
   /**
    * Ask CFW mode 11 to release all custom-session state. On success this must
-   * remain the final Faceclaw message before close(); false requests the legacy
-   * shutdown/release fallback for older firmware.
+   * remain the final Faceclaw message before close(); false means it could not
+   * be sent, and the caller falls back to a shutdown and lease release.
    */
   async sendCfwCleanup(): Promise<boolean> {
     return this.enqueueJavaCall(() => Boolean(this.communicator.sendCfwCleanup()));
@@ -646,6 +726,14 @@ export class FaceclawCommunicatorBridge {
   }
 
   /**
+   * Whether the glasses' own wake word reaches Faceclaw: on a RayNeo iO, its
+   * "Hey RayNeo" switch (G2 glasses use the wake lease above instead).
+   */
+  async setVoiceWakeEnabled(enabled: boolean): Promise<void> {
+    await this.enqueueJavaCall(() => this.communicator.setVoiceWakeEnabled(enabled));
+  }
+
+  /**
    * Resolve only once the recreated layout and retained frame
    * are visible. CFW's deferred-dashboard READY is emitted from this barrier.
    */
@@ -659,11 +747,15 @@ export class FaceclawCommunicatorBridge {
   async playBuzzerSequence(payload: Uint8Array): Promise<void> {
     const snapshot = new Uint8Array(payload);
     await this.enqueueJavaCall(() => {
-      this.communicator.playBuzzerSequence(snapshot.buffer);
+      this.communicator.playBuzzerSequence(this.buzzerBuffer.load(snapshot));
     });
   }
 
   async close(): Promise<void> {
-    await this.enqueueJavaCall(() => this.communicator.close());
+    this.previewAnimationListeners.clear();
+    await this.enqueueJavaCall(() => {
+      this.communicator.setPreviewAnimationListener(null);
+      this.communicator.close();
+    });
   }
 }

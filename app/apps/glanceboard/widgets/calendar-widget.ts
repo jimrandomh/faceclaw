@@ -1,13 +1,13 @@
 import { type GrayImage, type UiFont } from "../../../graphics/image";
 import { truncateText } from "../../../graphics/textwrap";
-import { getDefaultMediumFont, getDefaultSmallFont } from "../../../graphics/ui-fonts";
-import { hasCalendarPermission } from "../../../g2/android-permissions";
-import { readUpcomingEvents, type CalendarEvent } from "../../../native/calendar";
+import { hasCalendarPermission } from "../../../native/calendar-permissions";
+import { getCalendarReadState, onCalendarChanged, readUpcomingEvents, type CalendarEvent } from "../../../native/calendar";
 import { lineStep } from "../../../ui/metrics";
-import { dayHeaderLabel, formatEventTime } from "../../calendar/calendar";
-import { type GlanceWidget } from "../widget";
+import { dayHeaderLabel, eventTimeLabel, formatEventTime } from "../../calendar/calendar";
+import { endTimeLabel, listingDayMs, spanLabel, spansDays } from "../../calendar/event-days";
+import { glanceFont } from "../glance-font";
+import { type GlanceCard, type GlanceWidget } from "../widget";
 
-const PAD = 8;
 /** A row fits while its glyph line clears this margin above the bottom edge. */
 const BOTTOM_MARGIN = 2;
 const MINUTE_MS = 60_000;
@@ -22,26 +22,32 @@ const HOUR_MS = 60 * MINUTE_MS;
  */
 export class CalendarWidget implements GlanceWidget {
   private tick: ReturnType<typeof setInterval> | null = null;
+  private unsubscribe: (() => void) | null = null;
 
   start(requestRender: () => void): void {
+    this.stop();
+    this.unsubscribe = onCalendarChanged(requestRender);
     this.tick = setInterval(requestRender, MINUTE_MS);
   }
 
   stop(): void {
     if (this.tick !== null) clearInterval(this.tick);
     this.tick = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
   }
 
-  paint(image: GrayImage): void {
-    const small = getDefaultSmallFont();
-    const medium = getDefaultMediumFont();
+  paint(image: GrayImage, card: GlanceCard): void {
+    const pad = card.padding;
+    const small = glanceFont.small();
+    const medium = glanceFont.medium();
     const step = lineStep(small);
-    const textWidth = image.width - 2 * PAD;
+    const textWidth = image.width - 2 * pad;
 
     if (!hasCalendarPermission()) {
-      image.drawText(small, PAD, PAD, "Calendar", 150);
-      image.drawText(small, PAD, PAD + step + 4, "Calendar permission needed", 140);
-      image.drawText(small, PAD, PAD + 2 * step + 4, "Open the Calendar app to grant it", 100);
+      image.drawText(small, pad, pad, "Calendar", 150);
+      image.drawText(small, pad, pad + step + 4, "Calendar permission needed", 140);
+      image.drawText(small, pad, pad + 2 * step + 4, "Open the Calendar app to grant it", 100);
       return;
     }
     const nowMs = Date.now();
@@ -49,50 +55,59 @@ export class CalendarWidget implements GlanceWidget {
     // so the list can include an event that began earlier and is still on.
     const events = readUpcomingEvents().filter((event) => event.endMs > nowMs);
     if (!events.length) {
-      image.drawText(small, PAD, PAD, "Calendar", 150);
-      image.drawText(small, PAD, PAD + step + 4, "No upcoming events", 140);
+      image.drawText(small, pad, pad, "Calendar", 150);
+      const state = getCalendarReadState();
+      image.drawText(small, pad, pad + step + 4, state === "loading" ? "Loading calendar..."
+        : state === "error" ? "Calendar unavailable" : "No upcoming events", 140);
       return;
     }
 
     // Headline: the current or next event, with its day when it is not today.
     const next = events[0]!;
-    let y = PAD;
+    let y = pad;
     const headline = truncateText(medium, next.title || "(untitled)", textWidth);
-    image.drawText(medium, PAD, y, headline, 230);
+    image.drawText(medium, pad, y, headline, 230);
     y += medium.lineHeight + 2;
-    image.drawText(small, PAD, y, truncateText(small, headlineDetail(next, nowMs), textWidth), 170);
+    image.drawText(small, pad, y, truncateText(small, headlineDetail(next, nowMs), textWidth), 170);
     y += step + 6;
 
     // The rest, grouped by day. A day header only where the day changes from
-    // the previous listed event (the headline's day included).
-    let previousDayKey = dayKeyOf(next.startMs);
+    // the previous listed event (the headline's day included). An event still
+    // going since an earlier day counts as today's, as in the Calendar app.
+    let previousDayKey = dayKeyOf(listingDayMs(next, nowMs));
     for (let index = 1; index < events.length; index++) {
       const event = events[index]!;
-      const dayKey = dayKeyOf(event.startMs);
+      const listedMs = listingDayMs(event, nowMs);
+      const dayKey = dayKeyOf(listedMs);
       const needsHeader = dayKey !== previousDayKey;
       // The header and its row are placed a step apart; the row only needs
       // its line height to fit above the bottom margin.
       if (y + (needsHeader ? step : 0) + small.lineHeight > image.height - BOTTOM_MARGIN) break;
       if (needsHeader) {
-        image.drawText(small, PAD, y, truncateText(small, dayHeaderLabel(event.startMs), textWidth), 120);
+        image.drawText(small, pad, y, truncateText(small, dayHeaderLabel(listedMs), textWidth), 120);
         y += step;
         previousDayKey = dayKey;
       }
-      drawEventLine(image, small, PAD, y, textWidth, event, 190);
+      drawEventLine(image, small, pad, y, textWidth, event, nowMs, 190);
       y += step;
     }
   }
 }
 
-/** "Now, ends 14:30", "In 25 min", "Tomorrow 09:00", "All day"... for the headline. */
+/**
+ * "Now, ends 14:30", "In 25 min", "Tomorrow 09:00", "All day"... for the
+ * headline. An event covering several days names its span or the day it ends,
+ * so one that began days ago doesn't read as that day's.
+ */
 function headlineDetail(event: CalendarEvent, nowMs: number): string {
   const dayDelta = dayDeltaFromToday(event.startMs);
+  const multiDay = spansDays(event);
   const when = event.allDay
-    ? "All day"
-    : `${formatEventTime(event.startMs)} - ${formatEventTime(event.endMs)}`;
+    ? (multiDay ? spanLabel(event) : "All day")
+    : `${formatEventTime(event.startMs)} - ${endTimeLabel(event, event.startMs, formatEventTime)}`;
   if (event.startMs <= nowMs) {
-    if (event.allDay) return dayDelta === 0 ? "All day today" : `All day, ${dayHeaderLabel(event.startMs)}`;
-    return `Now, ends ${formatEventTime(event.endMs)}`;
+    if (event.allDay) return multiDay ? `All day, ${spanLabel(event)}` : "All day today";
+    return `Now, ends ${endTimeLabel(event, nowMs, formatEventTime)}`;
   }
   const untilMs = event.startMs - nowMs;
   if (dayDelta === 0 && untilMs < 12 * HOUR_MS) {
@@ -109,9 +124,10 @@ function drawEventLine(
   y: number,
   width: number,
   event: CalendarEvent,
+  nowMs: number,
   value: number,
 ): void {
-  const time = event.allDay ? "All day" : formatEventTime(event.startMs);
+  const time = eventTimeLabel(event, nowMs);
   const timeWidth = font.measureText(time);
   image.drawText(font, x, y, time, value - 50);
   const titleX = x + timeWidth + 8;

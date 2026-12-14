@@ -1,24 +1,36 @@
+import { type NavigationSensorRequest, type NavigationSensorEvent } from "../../apps/navigate/navigation-sensors-messages";
 import { GrayImage } from "../../graphics/image";
 import { windowIcon } from "./chrome-layer";
 import { type IconActivity, type IconName } from "../../graphics/icons";
 import { toolRegistry, type ToolResult, type ToolSpec } from "../../assistant/tool-registry";
-import { appViewportSize, type WindowHeightMode } from "./geometry";
+import { appViewport, type WindowHeightMode } from "./geometry";
+import { type Viewport } from "../viewport";
 import * as frameTimings from "../../native/frame-timings";
 import { shell, type ShellWindow } from "./shell";
+import type { SystemMenuAction } from "../system-menu";
 import { publishWorkerState } from "./worker-state";
 
 /**
  * Messages between the shell (main thread) and an app worker. One worker
  * hosts one app, which may have several windows; messages are routed by
  * windowId. Everything crossing this boundary is small JSON; pixels go
- * worker→Java directly.
+ * worker→Java directly on Android; iOS posts baked frames to the main host.
  */
 export type WorkerAppMessage =
-  | { type: "open-window"; windowId: string; surfaceId: string; title: string; viewport: { width: number; height: number } }
-  | { type: "resize-window"; windowId: string; viewport: { width: number; height: number } }
+  /** Last host window closed: report worker-idle unless background work still owns the worker. */
+  | { type: "check-idle" }
+  /** Release app-wide resources, then acknowledge with worker-stopped. */
+  | { type: "shutdown" }
+  | { type: "navigation-sensors"; event: NavigationSensorEvent }
+  /** `viewport` carries what the window's edges touch and the padding suggested for them (viewport.ts). */
+  | { type: "open-window"; windowId: string; surfaceId: string; title: string; viewport: Viewport }
+  /** The window's size changed, or what its edges touch did (so its padding). */
+  | { type: "resize-window"; windowId: string; viewport: Viewport }
   | { type: "close-window"; windowId: string }
   | { type: "input"; windowId: string; event: unknown; frameId: number; focused: boolean }
-  | { type: "text-input"; windowId: string; text: string }
+  | { type: "text-input"; windowId: string; text: string; submit?: boolean }
+  /** A hardware-keyboard key (a KeyEvent), for windows opened with acceptsKeys. */
+  | { type: "key"; windowId: string; event: unknown; focused: boolean }
   | { type: "render"; windowId: string; focused: boolean }
   | { type: "foreground"; windowId: string; foreground: boolean; focused: boolean }
   /**
@@ -32,6 +44,12 @@ export type WorkerAppMessage =
   | { type: "tool-call"; callId: string; windowId: string; name: string; args: unknown };
 
 export type WorkerAppReply =
+  | { type: "worker-idle" }
+  | { type: "worker-stopped" }
+  | { type: "buzzer-sequence"; payload: number[] }
+  | { type: "navigation-sensors"; request: NavigationSensorRequest }
+  | { type: "open-url"; url: string }
+  | { type: "surface-frame"; surfaceId: string; width: number; height: number; pixels: string; draws?: string }
   | {
       /**
        * The worker's bundle has evaluated and its onmessage handler is
@@ -41,6 +59,16 @@ export type WorkerAppReply =
       type: "worker-ready";
     }
   | { type: "yield-focus"; windowId: string }
+  | {
+      /**
+       * A "key" message the window had no use for as a key (a terminal
+       * showing its session list rather than a session). The host gives it
+       * the keyboard's navigation meaning instead.
+       */
+      type: "key-unhandled";
+      windowId: string;
+      event: unknown;
+    }
   | {
       /** Foreground and focus one of the app's existing windows. */
       type: "focus-window";
@@ -66,6 +94,18 @@ export type WorkerAppReply =
       focus?: boolean;
       /** Window height: the standard 288px band ("min", default) or full screen ("max"). */
       heightMode?: WindowHeightMode;
+      /** Send the window hardware-keyboard keys (see WorkerWindowSpec). */
+      acceptsKeys?: boolean;
+    }
+  | {
+      /**
+       * Move a window to another height band at runtime. The host resizes its
+       * surface and then always answers with resize-window, even if the size
+       * came out the same, so the worker can wait for the new viewport.
+       */
+      type: "set-height-mode";
+      windowId: string;
+      heightMode: WindowHeightMode;
     }
   | { type: "set-title"; windowId: string; title: string }
   | { type: "set-attention"; windowId: string; attention: boolean }
@@ -83,23 +123,27 @@ export type WorkerAppReply =
     }
   | {
       /**
-       * The window's answer to tap-then-hold when it has no context menu of
-       * its own: open the shell's system menu in its place.
+       * The entry picked from the System column of the window's context
+       * menu, which the window has closed: the shell performs it (see
+       * system-menu.ts).
        */
-      type: "open-system-menu";
+      type: "system-menu-action";
       windowId: string;
+      action: SystemMenuAction;
     }
   | {
       /**
-       * The window's current gesture bindings, posted on change. hasAppMenu:
-       * tap-then-hold opens a context menu with something in it (the system
-       * menu shows its app-menu hint only then). claimsLongPress: the app
-       * gives long-press a meaning of its own, so the shell forwards it
-       * rather than opening the system menu (see ShellWindow).
+       * What the window does with the hold gestures, posted on change.
+       * menuOpen: its context menu (or another menu of its own) is up, so
+       * the hold gestures go to it; turning true is also how the shell
+       * learns the window answered the context-menu gesture.
+       * claimsLongPress: the app gives long-press a meaning of its own, so
+       * the shell forwards it rather than doing what Settings > Gestures
+       * says (see ShellWindow).
        */
       type: "set-window-gestures";
       windowId: string;
-      hasAppMenu: boolean;
+      menuOpen: boolean;
       claimsLongPress: boolean;
     }
   | {
@@ -171,30 +215,50 @@ export type WorkerWindowSpec = {
    * of all four directions in every window state (see ShellWindow).
    */
   acceptsDirectional?: boolean;
+  /**
+   * Deliver hardware-keyboard keys to the worker as "key" messages while the
+   * window has input focus (see ShellWindow.handleKeyEvent). The worker
+   * answers "key-unhandled" for a key it doesn't want as a key just then,
+   * which gets the keyboard's navigation meaning instead.
+   */
+  acceptsKeys?: boolean;
 };
 
 export type WorkerAppHostOptions = {
   appId: string;
   worker: Worker;
-  /** Create/refresh a window surface on the compositor (no-op when disconnected). */
-  configureSurface: (surfaceId: string, visible: boolean, heightMode: WindowHeightMode) => Promise<void>;
+  /** Drop this host from the app cache as soon as shutdown begins. */
+  onStopping?: () => void;
+  navigationSensors?: { handle(request: NavigationSensorRequest): void; stop(): void };
+  openUrl?: (url: string) => void;
+  playBuzzerSequence?: (payload: Uint8Array) => Promise<void> | void;
+  /**
+   * Create/refresh a window surface on the compositor (no-op when disconnected).
+   * `visible` may be a function, read once the surface is configured, for a
+   * window that can lose the foreground in the meantime.
+   */
+  configureSurface: (surfaceId: string, visible: boolean | (() => boolean), heightMode: WindowHeightMode) => Promise<void>;
   setSurfaceVisible: (surfaceId: string, visible: boolean) => void;
   removeSurface: (surfaceId: string) => void;
   requestShellRender: () => void;
+  submitPixels?: (surfaceId: string, pixels: Uint8Array, width: number, height: number, draws: ArrayBuffer | null) => void;
+  startTextInput?: () => void;
   /** Open or focus the Settings app, optionally selecting a section. */
   openSettings: (section?: string) => void;
   /** Open the phone app's text editor on a string setting (by id). */
   startTextSettingEdit: (settingId: string) => void;
   /** Close the phone text editor opened by startTextSettingEdit. */
   endTextSettingEdit: () => void;
+  /** A key a window was sent and handed back (the "key-unhandled" reply); a KeyEvent. */
+  unhandledKey?: (event: unknown) => void;
 };
 
 /**
  * Owns the Worker for one app and adapts its windows to the shell's window
  * interface: forwards input and lifecycle over postMessage, relays worker
  * requests (yield-focus, new windows, attention flags) back to the shell,
- * and manages compositor surfaces for the app's windows. The worker submits
- * frames straight to the Java compositor, so no pixels cross this boundary.
+ * and manages compositor surfaces for the app's windows. Android workers send
+ * frames straight to Java; iOS workers use surface-frame replies.
  */
 /** A tool-call awaiting its worker reply; also its own leak-safety timeout. */
 type PendingToolCall = {
@@ -213,8 +277,8 @@ const TOOL_CALL_HOST_TIMEOUT_MS = 15_000;
 export class WorkerAppHost {
   private readonly openWindows = new Set<string>();
   private readonly windowIconActivity = new Map<string, IconActivity>();
-  /** Per-window gesture bindings, as last reported (see set-window-gestures). */
-  private readonly windowGestures = new Map<string, { hasAppMenu: boolean; claimsLongPress: boolean }>();
+  /** What each window does with the hold gestures, as last reported (see set-window-gestures). */
+  private readonly windowGestures = new Map<string, { menuOpen: boolean; claimsLongPress: boolean }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private nextCallSerial = 1;
   /**
@@ -225,12 +289,45 @@ export class WorkerAppHost {
    */
   private workerReady = false;
   private readonly queuedMessages: WorkerAppMessage[] = [];
+  private stopping = false;
+  private terminated = false;
+  private shutdownTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly publishedStateKeys = new Set<string>();
 
   constructor(private readonly options: WorkerAppHostOptions) {
     options.worker.onmessage = (event: MessageEvent) => {
       const message = event.data as WorkerAppReply | undefined;
       if (!message) return;
+      if (this.stopping) {
+        if (message.type === "worker-stopped") this.terminate();
+        return;
+      }
       switch (message.type) {
+        case "worker-idle":
+          if (!this.openWindows.size) this.shutdown();
+          break;
+        case "buzzer-sequence":
+          if (this.openWindows.size) {
+            void Promise.resolve(this.options.playBuzzerSequence?.(new Uint8Array(message.payload)))
+              .catch(error => console.warn(`${this.options.appId} buzzer failed: ${error}`));
+          }
+          break;
+        case "navigation-sensors":
+          if (this.openWindows.size) this.options.navigationSensors?.handle(message.request);
+          break;
+        case "open-url":
+          if (this.openWindows.size && /^https?:\/\//i.test(message.url)) this.options.openUrl?.(message.url);
+          break;
+        case "surface-frame": {
+          if (!global.isIOS || !this.options.submitPixels || !this.openWindows.has(message.surfaceId.replace(/^window:/, ""))) break;
+          const { width, height } = message;
+          if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 640 || height > 480) break;
+          const data = NSData.alloc().initWithBase64EncodedStringOptions(message.pixels, 0 as NSDataBase64DecodingOptions);
+          const draws = message.draws ? NSData.alloc().initWithBase64EncodedStringOptions(message.draws, 0 as NSDataBase64DecodingOptions) : null;
+          if (data?.length === width * height) this.options.submitPixels(message.surfaceId, new Uint8Array(interop.bufferFromData(data)), width, height,
+            draws ? interop.bufferFromData(draws) : null);
+          break;
+        }
         case "worker-ready":
           this.workerReady = true;
           for (const queued of this.queuedMessages.splice(0)) {
@@ -242,6 +339,10 @@ export class WorkerAppHost {
           if (shell.foregroundWindow()?.windowId === message.windowId) {
             shell.yieldFocusToSidebar();
           }
+          break;
+        case "key-unhandled":
+          // Stale once focus has moved on: the key was meant for that window.
+          if (shell.isWindowFocused(message.windowId)) this.options.unhandledKey?.(message.event);
           break;
         case "focus-window":
           if (this.openWindows.has(message.windowId)) {
@@ -266,7 +367,11 @@ export class WorkerAppHost {
             iconGlyph: message.iconGlyph,
             focus: message.focus,
             heightMode: message.heightMode,
+            acceptsKeys: message.acceptsKeys,
           });
+          break;
+        case "set-height-mode":
+          this.setWindowHeightMode(message.windowId, message.heightMode);
           break;
         case "set-attention":
           shell.setWindowAttention(message.windowId, message.attention);
@@ -275,7 +380,8 @@ export class WorkerAppHost {
           // Menus only open on the focused window, but re-check foreground:
           // the reply crosses a thread boundary and focus may have moved.
           if (shell.foregroundWindow()?.windowId === message.windowId) {
-            shell.startVoiceInput();
+            if (this.options.startTextInput) this.options.startTextInput();
+            else shell.startVoiceInput();
           }
           break;
         case "close-window-request":
@@ -284,9 +390,9 @@ export class WorkerAppHost {
             this.options.requestShellRender();
           }
           break;
-        case "open-system-menu":
+        case "system-menu-action":
           if (this.openWindows.has(message.windowId)) {
-            shell.openSystemMenu(message.windowId);
+            shell.runSystemMenuAction(message.windowId, message.action);
           }
           break;
         case "set-icon-activity":
@@ -296,10 +402,12 @@ export class WorkerAppHost {
           }
           break;
         case "set-window-gestures":
+          if (!this.openWindows.has(message.windowId)) break;
           this.windowGestures.set(message.windowId, {
-            hasAppMenu: message.hasAppMenu,
+            menuOpen: message.menuOpen,
             claimsLongPress: message.claimsLongPress,
           });
+          if (message.menuOpen) shell.noteContextMenuOpened(message.windowId);
           break;
         case "open-settings":
           this.options.openSettings(message.section);
@@ -323,6 +431,7 @@ export class WorkerAppHost {
           // Titles are informational for now (sidebar shows icons only).
           break;
         case "publish-state":
+          this.publishedStateKeys.add(message.key);
           publishWorkerState(message.key, message.state);
           break;
         case "set-tools":
@@ -346,9 +455,13 @@ export class WorkerAppHost {
           }
           break;
         }
+        case "worker-stopped":
+          // Only meaningful as the reply to shutdown(), handled above.
+          break;
       }
     };
     options.worker.onerror = (error) => {
+      options.navigationSensors?.stop();
       console.error(`worker app ${options.appId} error: ${JSON.stringify(error)}`);
     };
   }
@@ -357,17 +470,43 @@ export class WorkerAppHost {
     return this.openWindows.size;
   }
 
+  private shutdown(): void {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.options.onStopping?.();
+    this.queuedMessages.length = 0;
+    this.options.navigationSensors?.stop();
+    shell.setTrayIcon(this.options.appId, null);
+    for (const key of this.publishedStateKeys) publishWorkerState(key, undefined);
+    this.publishedStateKeys.clear();
+    // The idle reply follows all close-window cleanup. Allow the worker to
+    // release app-wide native subscriptions/sockets before killing its isolate.
+    this.shutdownTimer = setTimeout(() => this.terminate(), 5000);
+    this.options.worker.postMessage({ type: "shutdown" } satisfies WorkerAppMessage);
+  }
+
+  private terminate(): void {
+    if (this.terminated) return;
+    this.terminated = true;
+    if (this.shutdownTimer !== null) clearTimeout(this.shutdownTimer);
+    this.shutdownTimer = null;
+    this.options.worker.terminate();
+  }
+
   /** Open a window of this app and register it with the shell. */
   openWindow(spec: WorkerWindowSpec): ShellWindow {
+    if (this.stopping) throw new Error(`Worker ${this.options.appId} is shutting down`);
+    let closed = false;
     const surfaceId = `window:${spec.windowId}`;
     const heightMode = spec.heightMode ?? "min";
     this.openWindows.add(spec.windowId);
+    let viewport = appViewport(heightMode, this.options.appId);
     this.post({
       type: "open-window",
       windowId: spec.windowId,
       surfaceId,
       title: spec.title,
-      viewport: appViewportSize(heightMode, this.options.appId),
+      viewport,
     });
     const window: ShellWindow = {
       appId: this.options.appId,
@@ -377,14 +516,21 @@ export class WorkerAppHost {
       closeable: true,
       acceptsDirectional: spec.acceptsDirectional,
       heightMode,
-      // These apps can resize their live content without losing route/session state.
-      relayout: this.options.appId === "navigate" || this.options.appId === "terminal"
-        ? () => this.post({ type: "resize-window", windowId: spec.windowId, viewport: appViewportSize(heightMode, this.options.appId) })
-        : undefined,
-      hasAppMenu: () => this.windowGestures.get(spec.windowId)?.hasAppMenu ?? false,
+      // Every app worker resizes its live content in place, keeping its state
+      // (a game in progress, a route): the bottom switcher's height changes
+      // with what it holds, and full-height windows give way to it.
+      relayout: () => {
+        viewport = appViewport(window.heightMode, this.options.appId);
+        this.post({ type: "resize-window", windowId: spec.windowId, viewport });
+      },
+      layoutSize: () => viewport,
+      contextMenuOpen: () => this.windowGestures.get(spec.windowId)?.menuOpen ?? false,
       claimsLongPress: () => this.windowGestures.get(spec.windowId)?.claimsLongPress ?? false,
       close: () => {
+        if (closed) return;
+        closed = true;
         this.openWindows.delete(spec.windowId);
+        if (!this.openWindows.size) this.options.navigationSensors?.stop();
         this.windowGestures.delete(spec.windowId);
         this.windowIconActivity.delete(spec.windowId);
         // Withdraw this window's tools and fail any in-flight calls to it.
@@ -392,6 +538,7 @@ export class WorkerAppHost {
         this.failPendingToolCallsFor(spec.windowId);
         this.post({ type: "close-window", windowId: spec.windowId });
         this.options.removeSurface(surfaceId);
+        if (!this.openWindows.size) this.post({ type: "check-idle" });
       },
       drawIcon: windowIcon(spec.icon, spec.iconLetter, spec.iconGlyph, () => this.windowIconActivity.get(spec.windowId) ?? "idle"),
       handleInput: (event, frameId) => {
@@ -407,9 +554,16 @@ export class WorkerAppHost {
       requestRender: () => {
         this.post({ type: "render", windowId: spec.windowId, focused: shell.isWindowFocused(spec.windowId) });
       },
-      receiveTextInput: (text) => {
-        this.post({ type: "text-input", windowId: spec.windowId, text });
+      receiveTextInput: (text, options) => {
+        this.post({ type: "text-input", windowId: spec.windowId, text, ...(options?.submit === undefined ? {} : { submit: options.submit }) });
       },
+      ...(spec.acceptsKeys
+        ? {
+            handleKeyEvent: (event) => {
+              this.post({ type: "key", windowId: spec.windowId, event, focused: shell.isWindowFocused(spec.windowId) });
+            },
+          }
+        : {}),
       setForeground: (foreground) => {
         this.options.setSurfaceVisible(surfaceId, foreground);
         if (foreground) {
@@ -437,6 +591,7 @@ export class WorkerAppHost {
     void this.options
       .configureSurface(surfaceId, false, heightMode)
       .then(() => {
+        if (closed || this.stopping) return;
         if (spec.focus) {
           shell.focusWindow(spec.windowId);
         }
@@ -446,6 +601,24 @@ export class WorkerAppHost {
         console.error(`surface setup for ${spec.windowId} failed: ${error}`);
       });
     return window;
+  }
+
+  /** The worker asked for another height band (see set-height-mode). */
+  private setWindowHeightMode(windowId: string, heightMode: WindowHeightMode): void {
+    const window = this.openWindows.has(windowId) ? shell.getWindows().find((w) => w.windowId === windowId) : undefined;
+    if (!window) return;
+    window.heightMode = heightMode;
+    // Resize the surface first, so the frame answering resize-window fits it.
+    void this.options
+      .configureSurface(window.surfaceId, () => shell.foregroundWindow()?.windowId === windowId, heightMode)
+      .catch((error) => {
+        console.error(`surface resize for ${windowId} failed: ${error}`);
+      })
+      .then(() => {
+        window.relayout?.();
+        // The chrome (top bar, bottom switcher) follows the foreground's band.
+        this.options.requestShellRender();
+      });
   }
 
   /**
@@ -475,6 +648,7 @@ export class WorkerAppHost {
   }
 
   private post(message: WorkerAppMessage): void {
+    if (this.stopping) return;
     if (!this.workerReady) {
       this.queuedMessages.push(message);
       return;

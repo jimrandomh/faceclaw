@@ -1,6 +1,8 @@
+import { resumeAutoReconnect } from "../g2/reconnect-policy";
+import { finishOnboardingNavigation } from "./onboarding-navigation";
 import { Frame, Observable } from "@nativescript/core";
 
-import { ensureBlePermissions } from "../g2/android-permissions";
+import { ensureBlePermissions } from "../native/ble-permissions";
 import { isValidMacAddress, loadDeviceAddresses } from "../g2/device-addresses";
 import {
   downloadAndExtractEvenHubFonts,
@@ -16,10 +18,40 @@ import {
   type OnboardingFirmwareKind,
 } from "../g2/firmware-compat";
 import { DeviceInfoProbe, DeviceInfoState } from "../native/device-info-probe";
+import { G1Flasher } from "../native/g1-flasher";
+import { saveG1Pair } from "../g1/addresses";
+import { G1ArmScanner } from "../g1/arm-scanner";
+import { G1V0_IMAGE } from "../g1/firmware/g1v0-image";
+import {
+  G1_CASE_DELAY_HINT,
+  G1_CASE_INSTRUCTIONS,
+  G1_INSTALL_NOTICE,
+  g1FirmwareState,
+  g1StateFromAdvertising,
+  type G1FlashResult,
+  type G1Side,
+} from "../g1/flash-plan";
+import { loadPairedGlassesIdentity } from "../g2/device-addresses";
+import { RayNeoFlasher } from "../native/rayneo-flasher";
+import { RAYNEO_FIRMWARE } from "../rayneo/firmware/cfw-patches";
+import {
+  RAYNEO_FLASH_INSTRUCTIONS,
+  rayneoCfwRevision,
+  rayneoFirmwareState,
+  rayneoStockVersion,
+  type RayNeoFirmwareReport,
+  type RayNeoFirmwareState,
+} from "../rayneo/flash-plan";
+import { glassesTypeSetting } from "../ui/dashboard-settings";
 import { setOnboardingCompleted, setPreviewOnlyMode } from "./onboarding-state";
 import { formatErrorMessage } from "../util/format-error";
 
 type CheckPhase = "checking" | "fonts" | "custom" | "flashable" | "newer-validated" | "newer" | "error";
+
+const G1_LOCATE_MS = 30_000;
+const G1_CHECK_CONNECT_MS = 45_000;
+/** Includes the wait for pairing mode, which the wearer may need to find. */
+const IO_CHECK_CONNECT_MS = 90_000;
 
 export class OnboardingFirmwareCheckViewModel extends Observable {
   private _phase: CheckPhase = "checking";
@@ -27,7 +59,9 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
   private _status = "";
   private _busy = true;
 
-  private probeInstance: DeviceInfoProbe | null = null;
+  private generation = 0;
+
+  private probeInstance: { close(): void } | null = null;
 
   constructor() {
     super();
@@ -158,7 +192,8 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
   // --- probe flow ------------------------------------------------------------
 
   private async check(): Promise<void> {
-    if (!global.isAndroid) {
+    const generation = ++this.generation;
+    if (!global.isAndroid && !global.isIOS) {
       this.toError("Firmware checking is only available on Android.");
       return;
     }
@@ -169,6 +204,15 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
 
     try {
       await ensureBlePermissions();
+      if (generation !== this.generation) return;
+      if (glassesTypeSetting.get() === "g1") {
+        await this.checkG1(generation);
+        return;
+      }
+      if (glassesTypeSetting.get() === "rayneo-io") {
+        await this.checkIo(generation);
+        return;
+      }
       const stored = loadDeviceAddresses();
       if (!isValidMacAddress(stored.right)) {
         this.toError("No glasses address is configured. Go back and set the device addresses.");
@@ -181,13 +225,131 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
       probe.onStateChange((state, detail) => this.reportProbeState(state, detail));
 
       const info = await probe.run();
+      if (generation !== this.generation) return;
       this.probeInstance = null;
 
       const { kind, version, extension } = classifyOnboardingFirmware(info);
       this.applyClassification(kind, version, extension);
     } catch (error) {
-      this.probeInstance = null;
+      if (generation !== this.generation) return;
       this.toError(this.formatError(error));
+    }
+  }
+
+  /**
+   * What the arms advertise first, as that needs no connection or pairing. Only firmware from before it advertised its
+   * version (0.5.66) has to be asked.
+   */
+  private async checkG1(generation: number): Promise<void> {
+    this.status = "Listening for your glasses...";
+    const scanner = new G1ArmScanner();
+    this.probeInstance = { close: () => scanner.stop() };
+    const stored = loadDeviceAddresses();
+    const pair = await scanner.waitForPair({ serial: loadPairedGlassesIdentity()?.serial, left: stored.left, right: stored.right }, G1_LOCATE_MS);
+    if (generation !== this.generation) return;
+    this.probeInstance = null;
+    if (!pair) {
+      this.toError(`Couldn't hear both arms of your glasses. ${G1_CASE_INSTRUCTIONS} Make sure no other app or phone is connected to them, then retry.`);
+      return;
+    }
+    saveG1Pair(pair);
+    const advertised = g1StateFromAdvertising(pair, G1V0_IMAGE.version);
+    if (advertised) {
+      if (advertised.state === "current") this.applyClassification("custom", advertised.version, { kind: "none" });
+      else if (advertised.state === "stock") this.showG1Install({ firmware: "stock" });
+      else if (advertised.state === "safe-mode") this.showG1Install({ safeMode: true });
+      else this.showG1Install({ version: advertised.version });
+      return;
+    }
+    const arms: G1FlashResult[] = [];
+    for (const side of ["left", "right"] as G1Side[]) {
+      const flasher = new G1Flasher({ address: pair[side]!.address, side, firmwarePath: "", mode: "probe", connectWindowMs: G1_CHECK_CONNECT_MS });
+      this.probeInstance = flasher;
+      flasher.onState((state) => {
+        if (generation !== this.generation) return;
+        if (state === "pairing") {
+          this.status = `Pairing with the ${side} arm. If your phone asks, accept it. A G1 pairs only in its case, with the lid open. ${G1_CASE_DELAY_HINT}`;
+        } else {
+          this.status = `Checking the ${side} arm...`;
+        }
+      });
+      arms.push(await flasher.run());
+      if (generation !== this.generation) return;
+      this.disposeProbe();
+    }
+    const state = g1FirmwareState(arms, G1V0_IMAGE.version);
+    if (state === "current") this.applyClassification("custom", arms[0]!.version ?? "", { kind: "none" });
+    else this.showG1Install(state === "stock" ? { firmware: "stock" } : state === "safe-mode" ? { safeMode: true } : arms.find((arm) => arm.version) ?? {});
+  }
+
+  private showG1Install(found: G1FlashResult): void {
+    this.busy = false;
+    this.setPhase("flashable");
+    if (found.firmware === "stock") {
+      this.headline = "Ready to Install";
+      this.status = `Your glasses run Even's firmware.\n\n${G1_CASE_INSTRUCTIONS}\n\n${G1_INSTALL_NOTICE}`;
+    } else if (found.safeMode) {
+      this.headline = "Firmware Needs Reinstalling";
+      this.status = `An arm of your glasses is in safe mode: its firmware restarted repeatedly. Installing it again usually fixes this.\n\n${G1_CASE_INSTRUCTIONS}`;
+    } else {
+      this.headline = "Firmware Update Available";
+      this.status = `Your glasses run Faceclaw's firmware ${found.version ?? ""}, and this version of Faceclaw comes with ${G1V0_IMAGE.version}.\n\n${G1_CASE_INSTRUCTIONS}`;
+    }
+  }
+
+  /** One link, one SoC: connect as the session does, read the OS version, and QUERY the custom firmware's link. */
+  private async checkIo(generation: number): Promise<void> {
+    const address = loadDeviceAddresses().right;
+    if (!isValidMacAddress(address)) {
+      this.toError("No glasses address is configured. Go back and pair your RayNeo iO.");
+      return;
+    }
+    const flasher = new RayNeoFlasher({ address, mode: "probe", connectWindowMs: IO_CHECK_CONNECT_MS });
+    this.probeInstance = flasher;
+    flasher.onState((state, detail) => {
+      if (generation !== this.generation) return;
+      if (state === "pairing") this.status = detail;
+      else if (state === "checking") this.status = "Reading the firmware version...";
+    });
+    const report = await flasher.run();
+    if (generation !== this.generation) return;
+    this.disposeProbe();
+    const version = rayneoStockVersion(report.osVersion);
+    const state = rayneoFirmwareState(report, REQUIRED_FACECLAW_FIRMWARE_VERSION, RAYNEO_FIRMWARE.cfwRevision);
+    if (state === "current") {
+      this.applyClassification("custom", version, { kind: "faceclaw", version: report.ident!.faceclawRevision });
+      return;
+    }
+    this.showIoInstall(state, report, version);
+  }
+
+  private showIoInstall(state: RayNeoFirmwareState, report: RayNeoFirmwareReport, version: string): void {
+    this.busy = false;
+    this.setPhase("flashable");
+    const battery = report.battery === null ? "" : report.battery < 50
+      ? ` Their battery is at ${report.battery}%: charge them to at least 50% first.`
+      : ` Their battery is at ${report.battery}%.`;
+    if (state === "stock") {
+      this.headline = "Ready to Install";
+      // 1.0.5.12 → 1.0.4.12 was accepted on hardware: the glasses ask for the version but don't refuse an older one.
+      const older = version && version !== RAYNEO_FIRMWARE.stockVersion
+        ? ` Faceclaw's firmware is built on RayNeo's ${RAYNEO_FIRMWARE.stockVersion}, so installing it also takes your glasses back to ` +
+          `that version; RayNeo's app can update them again if you return to its firmware.`
+        : "";
+      this.status = `Your glasses run RayNeo's firmware${version ? ` ${version}` : ""}.${older}${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else if (state === "update-available") {
+      this.headline = "Firmware Update Available";
+      const installed = rayneoCfwRevision(report.ident!);
+      this.status = `Your glasses run ${installed ? `build ${installed}` : "an earlier build"} of Faceclaw's firmware; this version of ` +
+        `Faceclaw has build ${RAYNEO_FIRMWARE.cfwRevision}.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else if (state === "older-faceclaw") {
+      this.headline = "Firmware Update Available";
+      this.status = `Your glasses run Faceclaw's firmware revision ${report.ident!.faceclawRevision}, and this version of Faceclaw ` +
+        `needs revision ${REQUIRED_FACECLAW_FIRMWARE_VERSION}.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
+    } else {
+      this.headline = "Other Custom Firmware";
+      this.status = `Your glasses run ${report.ident!.name || "other custom firmware"}. Faceclaw needs its own firmware; installing ` +
+        `it replaces that one.${battery}\n\n${RAYNEO_FLASH_INSTRUCTIONS}`;
     }
   }
 
@@ -199,7 +361,7 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
       this.status = `Connecting to ${lens}...`;
     } else if (state === "authenticating") {
       // First-time connections pair here; the OS may show a Bluetooth dialog.
-      this.status = `Pairing with ${lens}... Each lens pairs separately; if Android asks to pair, tap Pair.`;
+      this.status = `Pairing with ${lens}... Each lens pairs separately; if your phone asks to pair, tap Pair.`;
     } else if (state === "querying") {
       this.status = "Reading the firmware version...";
     }
@@ -276,6 +438,7 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
   }
 
   private async extractFontsForCustomFirmware(version: string, extension: FirmwareExtension): Promise<void> {
+    const generation = this.generation;
     this.setPhase("fonts");
     this.headline = "Preparing G2 Fonts";
     this.busy = true;
@@ -283,9 +446,13 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
       "Custom firmware is already installed, but its phone-side fonts are missing. " +
       "Downloading the official firmware to extract them; your glasses will not be reflashed.";
     try {
-      await downloadAndExtractEvenHubFonts((progress) => this.reportFontProgress(progress));
+      await downloadAndExtractEvenHubFonts((progress) => {
+        if (generation === this.generation) this.reportFontProgress(progress);
+      });
+      if (generation !== this.generation) return;
       this.showCustomReady(version, extension, true);
     } catch (error) {
+      if (generation !== this.generation) return;
       this.toError(
         `Custom firmware is installed, but the G2 fonts could not be prepared: ${this.formatError(error)}`,
         "Couldn't Prepare Fonts",
@@ -313,7 +480,7 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
     this.busy = false;
     this.setPhase("custom");
     this.headline = extractedFonts ? "Fonts Ready" : "Custom Firmware Detected";
-    const details = [
+    const details = glassesTypeSetting.get() === "g1" ? [version].filter(Boolean) : [
       extension.kind === "faceclaw" ? `revision ${extension.version}` : "",
       version ? `based on stock ${version}` : "",
     ].filter(Boolean);
@@ -337,13 +504,11 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
   }
 
   private finish(): void {
+    resumeAutoReconnect();
     setPreviewOnlyMode(false);
     setOnboardingCompleted(true);
     this.disposeProbe();
-    Frame.topmost()?.navigate({
-      moduleName: "phone-ui/main-page",
-      clearHistory: true,
-    });
+    finishOnboardingNavigation();
   }
 
   private toError(message: string, headline = "Couldn't Check Firmware"): void {
@@ -365,6 +530,8 @@ export class OnboardingFirmwareCheckViewModel extends Observable {
     this.notifyPropertyChange("secondaryVisibility", this.secondaryVisibility);
     this.notifyPropertyChange("errorActionsVisibility", this.errorActionsVisibility);
   }
+
+  dispose(): void { ++this.generation; this.disposeProbe(); }
 
   private disposeProbe(): void {
     if (this.probeInstance) {

@@ -4,7 +4,6 @@ import { readTextFile, type DirectoryEntry } from "../../native/file-access";
 import { LIST_ROW_TEXT_INSET } from "../../ui/metrics";
 import { MenuLayer, type MenuItem } from "../../ui/menu";
 import { type Layer, type LayerContext } from "../../ui/layers";
-import { appViewportSize } from "../../ui/shell/geometry";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -28,15 +27,7 @@ export const TELEPROMPTER_SURFACE_ID = "window:teleprompter";
 
 const SCRIPT_FILE = /\.(txt|md|markdown|text|log)$/i;
 
-const HOME_LAYOUT = {
-  x: 8,
-  y: 8,
-  width: 272,
-  showBorder: false,
-  minHeight: 0,
-  maxHeight: appViewportSize("min").height - 16,
-  opaque: true,
-};
+const HOME_LAYOUT = { page: true, width: 248 } as const;
 
 export type TeleprompterAppOptions = InProcessAppOptions & {
   /** Hold continuous mic capture while a script is being tracked. */
@@ -52,10 +43,8 @@ export type TeleprompterAppOptions = InProcessAppOptions & {
  * over the home page.
  */
 export function createTeleprompterAppWindow(options: TeleprompterAppOptions): InProcessWindow {
-  // The home menu's items are rebuilt in place whenever the recents change
-  // (MenuLayer reads the array each paint).
-  const homeItems: MenuItem[] = [];
-  const home = new MenuLayer("Teleprompter", homeItems, HOME_LAYOUT);
+  // The home menu's items are replaced (refreshHome) whenever the recents change.
+  const home = new MenuLayer("Teleprompter", [], HOME_LAYOUT);
   let created: InProcessWindow | null = null;
   let notice = "";
 
@@ -142,10 +131,8 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     if (notice) {
       items.push({ label: notice, disabled: true, onSelect: () => {} });
     }
-    homeItems.length = 0;
-    homeItems.push(...items);
     // Land on the most recent script (one click resumes it), else on Browse.
-    home.selectItem(getRecentScripts().length > 0 ? 1 : 0);
+    home.setItems(items, getRecentScripts().length > 0 ? 1 : 0);
   }
 
   refreshHome();

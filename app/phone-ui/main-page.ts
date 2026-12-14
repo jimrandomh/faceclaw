@@ -15,6 +15,7 @@ type MainPageState = {
   model: MainViewModel
   propertyChangeHandler: (args: EventData & { propertyName?: string }) => void
   orientationHandler: () => void
+  detachPreview: () => void
 }
 
 function getPageState(page: Page): MainPageState | undefined {
@@ -32,6 +33,7 @@ function cleanupPage(page: Page): void {
     return
   }
   state.model.off(Observable.propertyChangeEvent, state.propertyChangeHandler)
+  state.detachPreview()
   Application.off(Application.orientationChangedEvent, state.orientationHandler)
   // navigatingTo builds a fresh model each visit; drop the old one's
   // controller/settings subscriptions or every navigation leaks a listener.
@@ -88,14 +90,10 @@ function focusTextEditor(page: Page): void {
   }, 0)
 }
 
-/** The keyboard dialog closed on the glasses (sent, discarded, or screen off). */
-function dismissKeyboardInputKeyboard(page: Page): void {
-  page.getViewById<TextView>('keyboardInputField')?.dismissSoftInput()
-}
-
 /** The keyboard dialog opened: bring up the IME on its field right away. */
 function focusKeyboardInput(page: Page): void {
   setTimeout(() => {
+    if (!getPageState(page)?.model.keyboardInputActive) return
     const textField = page.getViewById<TextView>('keyboardInputField')
     if (textField) {
       applySettingsTextFieldContrast(textField, false)
@@ -130,6 +128,8 @@ export function loaded(args: EventData) {
 
   const state: MainPageState = {
     model,
+    detachPreview: dashboardController.attachPhonePreview(() =>
+      page.isLoaded && !model.displayPreviewMessage && (!isAndroid || !!page.android?.isShown())),
     orientationHandler: () => {
       setTimeout(() => {
         model.refreshLayoutMetrics()
@@ -142,12 +142,8 @@ export function loaded(args: EventData) {
         } else {
           dismissTextEditorKeyboard(page)
         }
-      } else if (propertyArgs.propertyName === 'keyboardInputActive') {
-        if (model.keyboardInputActive) {
-          focusKeyboardInput(page)
-        } else {
-          dismissKeyboardInputKeyboard(page)
-        }
+      } else if (propertyArgs.propertyName === 'keyboardInputActive' && model.keyboardInputActive) {
+        focusKeyboardInput(page)
       }
     },
   }

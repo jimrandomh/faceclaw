@@ -12,6 +12,11 @@ import kotlin.math.abs
 
 /** What the remote's touch surface can report. */
 class TouchpadCallbacks(
+    /**
+     * A finger landed (each first finger down, the second tap of a pair
+     * included), before it is known what the touch will become.
+     */
+    val onPress: () -> Unit,
     val onTap: (position: Offset) -> Unit,
     val onDoubleTap: (position: Offset) -> Unit,
     /** A tap whose immediate second press was held: the G2 tap-then-hold gesture. */
@@ -64,8 +69,10 @@ class PendingTap {
  * One detector for everything the pad does, so a gesture is reported exactly
  * once: tap, double-tap (a second tap inside the double-tap timeout), a hold
  * (reported at the long-press timeout and again on release), tap-then-hold (a
- * second tap held past the long-press timeout), a swipe, and a two-finger tap
- * or swipe. Written as a single awaitEachGesture loop because the stock
+ * second tap held past the long-press timeout, with the same report on
+ * release), a swipe, and a two-finger tap
+ * or swipe; each finger-down is also reported as it lands (a press), before
+ * any of those is known. Written as a single awaitEachGesture loop because the stock
  * detectors would each claim the same finger. A press that pairs with
  * [pendingTap] skips straight to the second-tap handling.
  */
@@ -77,6 +84,7 @@ suspend fun PointerInputScope.detectTouchpadGestures(callbacks: TouchpadCallback
     awaitEachGesture {
         val down = awaitFirstDown()
         down.consume()
+        callbacks.onPress()
         val downTime = down.uptimeMillis
         if (pendingTap.claim(downTime)) {
             secondTap(callbacks, longPressTimeout, down.position, down)
@@ -139,6 +147,7 @@ suspend fun PointerInputScope.detectTouchpadGestures(callbacks: TouchpadCallback
                         if (second == null) {
                             callbacks.onTap(down.position)
                         } else {
+                            callbacks.onPress()
                             secondTap(callbacks, longPressTimeout, down.position, second)
                         }
                     }
@@ -154,7 +163,10 @@ suspend fun PointerInputScope.detectTouchpadGestures(callbacks: TouchpadCallback
 /**
  * The second press of a pair. Released within the long-press timeout it's a
  * double-tap; held past it, the G2 tap-then-hold gesture (reported once at
- * the timeout, movement tolerated, the rest of the hold swallowed).
+ * the timeout, movement tolerated), whose end is reported as a hold's is
+ * (onLongPressEnd), as the glasses do: what the gesture began on the phone
+ * may last until then. The finally clause pairs the two whatever ends the
+ * gesture, as for a plain hold.
  */
 private suspend fun AwaitPointerEventScope.secondTap(
     callbacks: TouchpadCallbacks,
@@ -164,26 +176,30 @@ private suspend fun AwaitPointerEventScope.secondTap(
 ) {
     second.consume()
     var held = false
-    while (true) {
-        val remaining = if (held) {
-            HOLD_POLL_MS
-        } else {
-            longPressTimeout - (System.currentTimeMillis() - wallClockAt(second.uptimeMillis))
-        }
-        val event = withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
-        if (event == null) {
-            if (!held) {
-                held = true
-                callbacks.onShortThenLongPress()
+    try {
+        while (true) {
+            val remaining = if (held) {
+                HOLD_POLL_MS
+            } else {
+                longPressTimeout - (System.currentTimeMillis() - wallClockAt(second.uptimeMillis))
             }
-            continue
+            val event = withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
+            if (event == null) {
+                if (!held) {
+                    held = true
+                    callbacks.onShortThenLongPress()
+                }
+                continue
+            }
+            if (event.changes.any { it.isConsumed }) break
+            for (change in event.changes) change.consume()
+            if (event.changes.none { it.pressed }) {
+                if (!held) callbacks.onDoubleTap(first)
+                break
+            }
         }
-        if (event.changes.any { it.isConsumed }) break
-        for (change in event.changes) change.consume()
-        if (event.changes.none { it.pressed }) {
-            if (!held) callbacks.onDoubleTap(first)
-            break
-        }
+    } finally {
+        if (held) callbacks.onLongPressEnd()
     }
 }
 

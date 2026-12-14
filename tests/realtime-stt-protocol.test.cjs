@@ -98,23 +98,16 @@ test('other session and commit errors still reach the caller', () => {
 // Exercise the client with its native PCM encoder stubbed. The server can
 // finalize B while A is pending, so the live preview already includes B.
 test('failing an earlier segment never commits the next transcript twice', () => {
-  const ts = require('typescript');
-  const fs = require('node:fs');
-  const path = require('node:path');
+  const { loader } = require('./helpers/load-typescript.cjs');
   const { TranscriptModel } = require('../.test-build/app/apps/transcribe/transcript-model.js');
-  const source = fs.readFileSync(path.join(__dirname, '../app/native/openai-stt.ts'), 'utf8');
-  const context = { exports: {}, require: name => {
-    if (name === './cloud-stt') return { CLOUD_STT_SAMPLE_RATE: 16000 };
-    assert.equal(name, './realtime-stt-protocol');
-    return protocol;
-  } };
-  require('node:vm').runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
-  }).outputText, context);
+  const { OpenAiRealtimeSttClient } = loader({}, {
+    './cloud-stt': { CLOUD_STT_SAMPLE_RATE: 16000 },
+    './socket': {},
+  })('app/native/openai-stt.ts');
   for (const completedFirst of [true, false]) {
     const transcript = new TranscriptModel();
     const finals = [];
-    const client = new context.exports.OpenAiRealtimeSttClient({
+    const client = new OpenAiRealtimeSttClient({
       apiKey: '', onTranscript(event) {
         transcript.accept(event);
         if (event.isFinal) finals.push(event.text);

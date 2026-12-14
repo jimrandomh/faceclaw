@@ -1,6 +1,8 @@
 import { streamAnthropicMessage } from "../native/anthropic";
-import { streamLocalQwen } from "../native/llama";
+import { streamHermesChat } from "../native/hermes";
+import { streamLocalModel } from "../native/local-llm";
 import { streamOpenAiResponse } from "../native/openai";
+import { streamOpenAiCompatibleChat } from "../native/openai-chat";
 import type {
   LlmContentBlock,
   LlmMessage,
@@ -24,12 +26,24 @@ const MAX_ITERATIONS = 8;
 /** The on-phone model is slower per step and unreliable on long tool chains. */
 const MAX_ITERATIONS_LOCAL = 4;
 const MAX_TURN_MS = 2 * 60 * 1000;
+/**
+ * Hermes runs whole multi-tool agent tasks in one request, and dropping the
+ * stream interrupts the run on the server, so its cap is only a backstop. A
+ * dead server is caught sooner: Hermes sends keepalives every 10s, and both
+ * transports fail a stream that goes quiet for 180s.
+ */
+const MAX_TURN_MS_HERMES = 20 * 60 * 1000;
 
 export type DirectTurnOptions = {
   provider: AssistantProvider;
   apiKey: string;
   model: string;
   effort?: "low" | "medium" | "high";
+  /** Hermes: the API root, and the server-side session this conversation maps to. */
+  baseUrl?: string;
+  /** Venice-only web search for this interactive turn. */
+  webSearch?: boolean;
+  sessionId?: string;
   system: string;
   /** Owned by the session; this loop appends assistant + tool_result messages. */
   messages: LlmMessage[];
@@ -51,32 +65,38 @@ export class DirectAssistantBackend {
     let cancelled = false;
     let streamHandle: LlmStreamHandle | null = null;
     let priorText = "";
+    let deadline: ReturnType<typeof setTimeout> | null = null;
+    const clearDeadline = () => { if (deadline !== null) clearTimeout(deadline); deadline = null; };
 
     const finishError = (message: string) => {
       if (cancelled) return;
       cancelled = true;
+      clearDeadline(); streamHandle?.cancel(); streamHandle = null;
       options.callbacks.onError(message);
     };
 
     const maxIterations = options.provider === "local" ? MAX_ITERATIONS_LOCAL : MAX_ITERATIONS;
+    const maxTurnMs = options.provider === "hermes" ? MAX_TURN_MS_HERMES : MAX_TURN_MS;
     const runIteration = (iteration: number): void => {
       if (cancelled) return;
       if (iteration >= maxIterations) {
         finishError("Assistant stopped: too many tool steps");
         return;
       }
-      if (Date.now() - startMs > MAX_TURN_MS) {
+      if (Date.now() - startMs > maxTurnMs) {
         finishError("Assistant stopped: turn took too long");
         return;
       }
 
-      const streamOptions: LlmStreamOptions = {
+      const streamOptions: LlmStreamOptions & { webSearch?: boolean } = {
         apiKey: options.apiKey,
         model: options.model,
         system: options.system,
         effort: options.effort,
+        webSearch: options.webSearch,
         messages: options.messages,
-        tools: options.buildTools(),
+        // Hermes runs its own tools; Faceclaw's are not offered to it.
+        tools: options.provider === "hermes" ? [] : options.buildTools(),
         onTextDelta: (delta, textSoFar) => {
           if (cancelled) return;
           options.callbacks.onTextDelta(delta, priorText + textSoFar);
@@ -102,10 +122,11 @@ export class DirectAssistantBackend {
               block.type === "tool_use",
           );
           if (result.stopReason !== "tool_use" || toolUses.length === 0) {
+            clearDeadline();
             options.callbacks.onTurnDone({ stopReason: result.stopReason });
             return;
           }
-          void this.runToolCalls(toolUses, options)
+          void this.runToolCalls(toolUses, options, () => cancelled)
             .then((toolResults) => {
               // Always record the results, even if cancelled mid-flight: an
               // assistant tool_use with no matching tool_result would make the
@@ -124,18 +145,24 @@ export class DirectAssistantBackend {
         },
       };
       streamHandle =
-        options.provider === "openai"
+        options.provider === "hermes"
+          ? streamHermesChat({ ...streamOptions, baseUrl: options.baseUrl ?? "", sessionId: options.sessionId ?? "" })
+          : options.provider === "openai-compatible"
+          ? streamOpenAiCompatibleChat({ ...streamOptions, baseUrl: options.baseUrl ?? "" })
+          : options.provider === "openai"
           ? streamOpenAiResponse(streamOptions)
           : options.provider === "local"
-            ? streamLocalQwen(streamOptions)
+            ? streamLocalModel(streamOptions)
             : streamAnthropicMessage(streamOptions);
     };
 
+    deadline = setTimeout(() => finishError("Assistant stopped: turn took too long"), maxTurnMs);
     runIteration(0);
 
     return {
       cancel: () => {
         cancelled = true;
+        clearDeadline();
         streamHandle?.cancel();
         streamHandle = null;
       },
@@ -145,9 +172,14 @@ export class DirectAssistantBackend {
   private async runToolCalls(
     toolUses: Array<Extract<LlmContentBlock, { type: "tool_use" }>>,
     options: DirectTurnOptions,
+    isCancelled: () => boolean,
   ): Promise<LlmContentBlock[]> {
     const results: LlmContentBlock[] = [];
     for (const toolUse of toolUses) {
+      if (isCancelled()) {
+        results.push({ type: "tool_result", tool_use_id: toolUse.id, content: "Cancelled", is_error: true });
+        continue;
+      }
       const canonicalName = options.resolveToolName(toolUse.name);
       options.callbacks.onToolActivity(canonicalName);
       const result = await options.registry.callTool(canonicalName, toolUse.input);

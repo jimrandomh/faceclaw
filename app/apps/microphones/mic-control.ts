@@ -1,7 +1,6 @@
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
 import { useMicControlSetting } from "../../ui/dashboard-settings";
-import { toJavaBytes } from "../../native/cloud-stt";
-import { toUint8Array } from "../../util/array-util";
+import { addMicStatusListener, micControlSession, sendMicControlRecord } from "../../native/mic-control-link";
 import {
   MIC_LEASE_MS,
   decodeMicStatus,
@@ -13,8 +12,6 @@ import {
   type MicSide,
   type MicStatus,
 } from "./mic-protocol";
-
-declare const com: any;
 
 /**
  * Host-side controller for the CFW mic_control array: sends the same config
@@ -29,15 +26,6 @@ const CONFIG_SETTING_KEY = "microphones.array-config";
 const LEASE_RENEW_MS = Math.floor(MIC_LEASE_MS / 3);
 
 export type MicArrayStatuses = { left: MicStatus | null; right: MicStatus | null };
-
-function activeCommunicator(): any {
-  if (!global.isAndroid) return null;
-  try {
-    return com.faceclaw.app.FaceclawBleCommunicator.getActive();
-  } catch {
-    return null;
-  }
-}
 
 /**
  * True when the "Use microphone control" developer setting is on. With the
@@ -57,7 +45,7 @@ export function loadMicConfig(): MicConfig {
     return {
       ...defaults,
       ...parsed,
-      hostMics: { ...defaults.hostMics, ...(parsed.hostMics ?? {}) },
+      hostMics: { ...defaults.hostMics, ...parsed.hostMics },
     };
   } catch {
     return defaultMicConfig();
@@ -68,12 +56,33 @@ export function saveMicConfig(config: MicConfig): void {
   setStringSetting(CONFIG_SETTING_KEY, JSON.stringify(config));
 }
 
+/**
+ * The configuration a capture of the temples' own microphones arms them
+ * with: `mics` of 2 is one microphone per temple (the front one), 4 is both
+ * of each. The front end and direction detection follow Microphone setup
+ * (the Microphones app), except that both of a temple's microphones only
+ * come through the codec front end. Always raw PCM16 at 16 kHz, which is
+ * what the firmware streams and transcription takes.
+ */
+export function micArrayCaptureConfig(mics: 2 | 4): MicConfig {
+  const base = loadMicConfig();
+  return {
+    ...base,
+    source: mics === 4 ? "codec" : base.source,
+    channelMask: mics === 4 ? 0b11 : 0b01,
+    codec: "raw",
+    format: "pcm16",
+    sampleRateHz: 16_000,
+    armHardware: true,
+  };
+}
+
 class MicArrayController {
   private readonly statusListeners = new Set<(statuses: MicArrayStatuses) => void>();
   private statuses: MicArrayStatuses = { left: null, right: null };
-  // The Java listener proxy must stay referenced or it gets GC'd.
-  private statusProxy: any | null = null;
-  private proxyCommunicator: any | null = null;
+  // Holds the native listener proxy, which must stay referenced or it gets GC'd.
+  private unsubscribeStatus: (() => void) | null = null;
+  private statusSession: unknown = null;
   private leaseTimer: ReturnType<typeof setInterval> | null = null;
   private armed = false;
 
@@ -110,6 +119,7 @@ class MicArrayController {
    * doesn't spend BLE bandwidth.
    */
   apply(config: MicConfig): boolean {
+    if (config.armHardware && !micControlSupported()) return false;
     const leftActive = templeActive(config, "left");
     const rightActive = templeActive(config, "right");
     if (leftActive || rightActive) {
@@ -122,6 +132,17 @@ class MicArrayController {
     this.armed = config.armHardware && (leftActive || rightActive);
     this.syncLeaseTimer();
     return true;
+  }
+
+  /**
+   * Re-send CONFIGURE to one temple whose stream went quiet (a lost write, or
+   * a temple that restarted on its own), leaving the other temple's stream
+   * untouched.
+   */
+  reconfigureTemple(config: MicConfig, side: MicSide): boolean {
+    if (!templeActive(config, side)) return false;
+    if (config.armHardware && !micControlSupported()) return false;
+    return this.send("configure", config, `configure-${side}`, side === "right", side === "left");
   }
 
   query(): boolean {
@@ -146,39 +167,28 @@ class MicArrayController {
     rightTemple = true,
     leftTemple = true,
   ): boolean {
-    const communicator = activeCommunicator();
-    if (!communicator) return false;
-    this.ensureStatusProxy(communicator);
+    const session = micControlSession();
+    if (!session) return false;
     try {
-      const record = encodeMicControl(op, config);
-      communicator.sendFaceclawMicControl(toJavaBytes(record), label, rightTemple, leftTemple);
-      return true;
+      this.ensureStatusListener(session);
+      return sendMicControlRecord(session, encodeMicControl(op, config), label, rightTemple, leftTemple);
     } catch (error) {
       console.warn(`mic control ${label} failed: ${error}`);
       return false;
     }
   }
 
-  private ensureStatusProxy(communicator: any): void {
-    if (this.statusProxy && this.proxyCommunicator === communicator) return;
-    if (this.statusProxy && this.proxyCommunicator) {
-      try {
-        this.proxyCommunicator.removeMicStatusListener(this.statusProxy);
-      } catch {
-        // The old communicator instance may be gone after a reconnect.
-      }
-    }
-    this.statusProxy = new com.faceclaw.app.FaceclawMicStatusListener({
-      onMicStatus: (body: any, arm: string) => {
-        const status = decodeMicStatus(toUint8Array(body));
-        if (!status) return;
-        const side: MicSide = String(arm) === "L" ? "left" : "right";
-        this.statuses = { ...this.statuses, [side]: { ...status, side } };
-        this.statusListeners.forEach((listener) => listener(this.statuses));
-      },
+  private ensureStatusListener(session: unknown): void {
+    if (this.unsubscribeStatus && this.statusSession === session) return;
+    this.unsubscribeStatus?.();
+    this.statusSession = session;
+    this.unsubscribeStatus = addMicStatusListener(session, (body, arm) => {
+      const status = decodeMicStatus(body);
+      if (!status) return;
+      const side: MicSide = arm === "L" ? "left" : "right";
+      this.statuses = { ...this.statuses, [side]: { ...status, side } };
+      this.statusListeners.forEach((listener) => listener(this.statuses));
     });
-    this.proxyCommunicator = communicator;
-    communicator.addMicStatusListener(this.statusProxy);
   }
 
   private syncLeaseTimer(): void {

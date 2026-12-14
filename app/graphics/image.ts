@@ -1,21 +1,44 @@
+import { menuHighlightList } from "./menu-highlight-list";
+import {
+  TOGGLE_KNOB_INSET, TOGGLE_KNOB_RADIUS, TOGGLE_KNOB_SIZE, TOGGLE_SWITCH_HEIGHT, TOGGLE_SWITCH_WIDTH, TOGGLE_TRACK_RADIUS,
+  toggleSwitchList, toggleSwitchLook, type ToggleSwitchAnimation,
+} from "./toggle-switch-list";
+import { encodeDisplayList, dimDisplayList, paintDisplayList, type DisplayList } from "./display-list";
+import type { MenuHighlightAnimation } from "../ui/menu-highlight-motion";
 import { Glyph } from "./bdffont";
 import { wrapText } from "./textwrap";
 
+// For callers that lay a switch out (ui/menu.ts) without importing more than this module.
+export { TOGGLE_SWITCH_HEIGHT, TOGGLE_SWITCH_WIDTH, type ToggleSwitchAnimation } from "./toggle-switch-list";
+
+// This file is also built by tests/tsconfig.json, which has no DOM or Node types.
+declare const console: { warn(message: string): void };
+
 export const G2_LENS_WIDTH = 640;
 export const G2_LENS_HEIGHT = 480;
+/** RayNeo iO screen (per eye) with the Faceclaw firmware: 540x220. */
+export const RAYNEO_IO_WIDTH = 540;
+export const RAYNEO_IO_HEIGHT = 220;
 const DEFAULT_CORNER_RADIUS = 8;
 
-export function imageFromAsciiArt(lines: readonly string[], value = 255): GrayImage {
+/**
+ * Maps ASCII-art characters to gray levels 0-255. Space and "." are 0 unless
+ * the palette overrides them; any other character must have an entry.
+ */
+export type AsciiArtPalette = Readonly<Record<string, number>>;
+
+export function imageFromAsciiArt(lines: readonly string[], palette: AsciiArtPalette): GrayImage {
   const width = Math.max(0, ...lines.map((line) => line.length));
   const image = new GrayImage(width, lines.length, 0);
-  const fill = clampByte(value);
   for (let y = 0; y < lines.length; y++) {
     const line = lines[y]!;
     for (let x = 0; x < line.length; x++) {
-      const pixel = line[x];
-      if (pixel && pixel !== " " && pixel !== ".") {
-        image.pixels[y * width + x] = fill;
+      const pixel = line[x]!;
+      const value = palette[pixel] ?? (pixel === " " || pixel === "." ? 0 : undefined);
+      if (value === undefined) {
+        throw new Error(`imageFromAsciiArt: no palette entry for ${JSON.stringify(pixel)}`);
       }
+      image.pixels[y * width + x] = clampByte(value);
     }
   }
   return image;
@@ -73,6 +96,13 @@ export type PlacedGlyph = {
  * from the moment it is placed.
  */
 export type PlacedImage = {
+  /**
+   * Replayed by the glasses rather than baked into the pixels: a display list, or
+   * (mode) a depth image whose pixels are `source` (see presentation-wire.ts).
+   * `dimUnderneath` (a 0..1 brightness factor, default none) dims everything
+   * drawn before it first: how a floating menu dims the window under it.
+   */
+  presentation?: { displayList?: DisplayList; mode?: "image" | "masked-image"; depth: number; dimUnderneath?: number; occlusions?: readonly { x: number; y: number; width: number; height: number }[] };
   kind: "image";
   source: GrayImage;
   x: number;
@@ -145,10 +175,18 @@ export class GrayImage {
   private memoizedSourceHash: number | null = null;
 
   constructor(width: number, height: number, fill = 0) {
-    this.width = width;
-    this.height = height;
-    this.pixels = new Uint8Array(width * height);
-    this.clear(fill);
+    // A fractional width would put most rows' `y * width + x` between pixels,
+    // silently losing them. TTF text measures fractionally, so this is easy to
+    // hit; the stack is there because the size alone doesn't identify the caller.
+    if (!Number.isInteger(width) || !Number.isInteger(height)) {
+      console.warn(`GrayImage: rounding up non-integer size ${width}x${height}\n${new Error().stack}`);
+    }
+    this.width = Math.ceil(width);
+    this.height = Math.ceil(height);
+    this.pixels = new Uint8Array(this.width * this.height);
+    if (fill !== 0) {
+      this.clear(fill);
+    }
   }
 
   get draws(): readonly DeferredDraw[] {
@@ -270,20 +308,7 @@ export class GrayImage {
     const copyHeight = Math.max(0, (opts.height ?? (source.height - srcY)) | 0);
     const destX = dx | 0;
     const destY = dy | 0;
-
-    for (let row = 0; row < copyHeight; row++) {
-      const sy = srcY + row;
-      const ty = destY + row;
-      if (sy < 0 || sy >= source.height || ty < 0 || ty >= this.height) continue;
-      for (let col = 0; col < copyWidth; col++) {
-        const sx = srcX + col;
-        const tx = destX + col;
-        if (sx < 0 || sx >= source.width || tx < 0 || tx >= this.width) continue;
-        const value = source.pixels[sy * source.width + sx] ?? 0;
-        if (opts.transparentZero && value === 0) continue;
-        this.pixels[ty * this.width + tx] = value;
-      }
-    }
+    this.blitPixels(source, srcX, srcY, copyWidth, copyHeight, destX, destY, !!opts.transparentZero);
 
     // Carry the source's deferred draws along, translated into destination
     // space. Membership in the copied rect is judged by the draw's anchor
@@ -299,6 +324,37 @@ export class GrayImage {
         ) {
           this.drawList.push({ ...placed, x: placed.x + offsetX, y: placed.y + offsetY });
         }
+      }
+    }
+  }
+
+  /** bitBlt's raster copy alone: the source's deferred draws are the caller's to carry. */
+  private blitPixels(source: GrayImage, srcX: number, srcY: number, copyWidth: number, copyHeight: number,
+      destX: number, destY: number, transparentZero: boolean): void {
+    // Clip once, then copy row spans: flattening a frame blits every plane,
+    // and per-pixel bounds checks made that a sizeable share of a paint.
+    const colStart = Math.max(0, -destX);
+    const colEnd = Math.min(copyWidth, source.width - srcX, this.width - destX);
+    const rowStart = Math.max(0, -destY);
+    const rowEnd = Math.min(copyHeight, source.height - srcY, this.height - destY);
+    const span = colEnd - colStart;
+    const src = source.pixels;
+    const dst = this.pixels;
+    // A blit within one image copies pixel by pixel, forwards, as it always has.
+    const bulk = !transparentZero && source !== this;
+    // No columns in range means no rows to copy.
+    const rowLimit = span > 0 ? rowEnd : rowStart;
+    for (let row = rowStart; row < rowLimit; row++) {
+      const from = (srcY + row) * source.width + srcX + colStart;
+      const to = (destY + row) * this.width + destX + colStart;
+      if (bulk) {
+        dst.set(src.subarray(from, from + span), to);
+        continue;
+      }
+      for (let i = 0; i < span; i++) {
+        const value = src[from + i]!;
+        if (transparentZero && value === 0) continue;
+        dst[to + i] = value;
       }
     }
   }
@@ -391,6 +447,9 @@ export class GrayImage {
         hash = mixInt(hash, placed.source.width);
         hash = mixInt(hash, placed.source.height);
         hash = mixInt(hash, placed.source.sourceContentHash32());
+        if (placed.presentation) { const p = placed.presentation; for (const value of [p.depth, p.mode === "image" ? 1 : p.mode === "masked-image" ? 2 : 0, Math.round((p.dimUnderneath ?? 1) * 256)]) hash = mixInt(hash, value);
+          if (p.displayList) hash = mixInt(hash, bytesHash32(encodeDisplayList({ displayList: p.displayList, x: 0, y: 0, width: placed.source.width, height: placed.source.height, depth: p.depth }, p.displayList.timeline?.startedAt ?? 0)));
+        }
       } else {
         hash = mixInt(hash, 0xf17e);
         hash = mixInt(hash, placed.font.atlasTag);
@@ -406,28 +465,9 @@ export class GrayImage {
     return hash >>> 0;
   }
 
-  /**
-   * FNV-1a over the raster pixels. Four bytes at a time where alignment
-   * allows: this runs on every frame's fingerprint, over the whole screen, on
-   * the thread that is about to hand the frame to the transport.
-   */
+  /** Hash of the raster pixels; see bytesHash32. */
   private pixelsHash32(): number {
-    const pixels = this.pixels;
-    let hash = 2166136261;
-    let i = 0;
-    if ((pixels.byteOffset & 3) === 0) {
-      const words = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >>> 2);
-      for (let w = 0; w < words.length; w++) {
-        hash ^= words[w]!;
-        hash = Math.imul(hash, 16777619);
-      }
-      i = words.length << 2;
-    }
-    for (; i < pixels.length; i++) {
-      hash ^= pixels[i]!;
-      hash = Math.imul(hash, 16777619);
-    }
-    return hash >>> 0;
+    return bytesHash32(this.pixels);
   }
 
   /**
@@ -502,6 +542,78 @@ export class GrayImage {
   }
 
   /**
+   * A menu's selection box over the already-drawn row at (x, y), retained for
+   * glasses-side composition so moving the selection (and its slide from the
+   * previous row) changes only the root list, not the pixels or any resource.
+   */
+  drawMenuHighlight(x: number, y: number, width: number, height: number, background: number, border: number, radius = 8, animation?: MenuHighlightAnimation): void {
+    this.drawDisplayList(menuHighlightList(width, height, background, border, radius, animation), x, y, width, height);
+  }
+
+  /**
+   * A toggle switch with its top-left corner at (x, y), TOGGLE_SWITCH_WIDTH by
+   * TOGGLE_SWITCH_HEIGHT, on or off; `selected` says its row is the selected
+   * one. With an animation, the glasses play the flip to that state over the
+   * painted switch (see toggleSwitchList).
+   */
+  drawToggleSwitch(x: number, y: number, on: boolean, selected: boolean, animation?: ToggleSwitchAnimation): void {
+    const left = x | 0, top = y | 0;
+    const look = toggleSwitchLook(on, selected);
+    this.fillRoundedRect(left, top, TOGGLE_SWITCH_WIDTH, TOGGLE_SWITCH_HEIGHT, look.fill, TOGGLE_TRACK_RADIUS);
+    this.drawRoundedRect(left, top, TOGGLE_SWITCH_WIDTH, TOGGLE_SWITCH_HEIGHT, look.outline, TOGGLE_TRACK_RADIUS);
+    this.fillRoundedRect(left + look.knobX, top + TOGGLE_KNOB_INSET, TOGGLE_KNOB_SIZE, TOGGLE_KNOB_SIZE, look.knob, TOGGLE_KNOB_RADIUS);
+    if (animation) {
+      this.drawDisplayList(toggleSwitchList(on, selected, animation), left, top, TOGGLE_SWITCH_WIDTH, TOGGLE_SWITCH_HEIGHT);
+    }
+  }
+
+  /**
+   * Paint this image's glyph and image draws onto a gray8 buffer at (dx, dy),
+   * inside `clip`, the way the glasses replay them from a display list (see
+   * DrawOp.DRAWS): glyphs firmware-exact, images skipping pixels whose 4-bit
+   * level is 0. Raster pixels and other draw kinds are not painted.
+   */
+  paintReplayDraws(pixels: Uint8Array, width: number, height: number, dx: number, dy: number,
+      clip: { x: number; y: number; width: number; height: number }): void {
+    const left = Math.max(0, clip.x), top = Math.max(0, clip.y);
+    const right = Math.min(width, clip.x + clip.width), bottom = Math.min(height, clip.y + clip.height);
+    const sink: PixelSink = {
+      setPixel: (x, y, value) => {
+        if (x >= left && y >= top && x < right && y < bottom) pixels[y * width + x] = clampByte(value);
+      },
+    };
+    for (const placed of this.drawList) {
+      if (placed.kind === "glyph") {
+        rasterizeGlyph(sink, placed.font, placed.glyph, placed.x + dx, placed.y + dy, placed.value);
+      } else if (placed.kind === "image" && !placed.presentation) {
+        const source = placed.source;
+        for (let y = 0; y < source.height; y++) for (let x = 0; x < source.width; x++) {
+          const level = grayToNibble(source.pixels[y * source.width + x]!);
+          if (level) sink.setPixel(placed.x + dx + x, placed.y + dy + y, level * 16);
+        }
+      }
+    }
+  }
+
+  /** Submit a retained list alongside this frame; coordinates are relative to x/y. */
+  drawDisplayList(displayList: DisplayList, x: number, y: number, width: number, height: number, depth = 0): void {
+    this.drawList.push({ kind: "image", source: new GrayImage(width, height), x, y,
+      presentation: { depth, displayList } });
+  }
+
+  /** Replay an image at stereo depth. Masked images preserve intentional gray8 black (1). */
+  drawDepthImage(source: GrayImage, x: number, y: number, depth: number, masked = false): void {
+    this.drawList.push({ kind: "image", source: source.withDrawsBaked(), x, y,
+      presentation: { mode: masked ? "masked-image" : "image", depth } });
+  }
+
+  copyPresentationsInto(target: GrayImage, dx: number, dy: number): void {
+    for (const placed of this.drawList) if (placed.kind === "image" && placed.presentation) {
+      target.drawList.push({ ...placed, x: placed.x + dx, y: placed.y + dy });
+    }
+  }
+
+  /**
    * Bake this image's deferred draws into its own pixels and clear the list.
    * Used where later raster must be able to cover earlier draws within the
    * same image (e.g. the EvenHub compositor's image-over-text z-order).
@@ -513,11 +625,31 @@ export class GrayImage {
       if (placed.kind === "glyph") {
         rasterizeGlyph(this, placed.font, placed.glyph, placed.x, placed.y, placed.value);
       } else if (placed.kind === "image") {
-        this.bitBlt(placed.source, placed.x, placed.y, { transparentZero: true });
+        if (placed.presentation) { const one = new GrayImage(this.width, this.height); one.drawList.push(placed); one.bakeDrawsInto(this, 0, 0); }
+        else this.bitBlt(placed.source, placed.x, placed.y, { transparentZero: true });
       } else {
         placed.font.bakeFwTextRun(this, placed, 0, 0);
       }
     }
+  }
+
+  /**
+   * bakeDeferredDrawsInPlace, but only for the draws whose ink may fall inside
+   * `rect`; the rest stay deferred. For covering part of the image with later
+   * raster (the EvenHub compositor painting an image container over text)
+   * without giving up the deferred wire path for everything else.
+   */
+  bakeDeferredDrawsWithin(rect: { x: number; y: number; width: number; height: number }): void {
+    if (!this.drawList.length) return;
+    const covered = (b: { x: number; y: number; width: number; height: number } | null) =>
+      !b || (b.x < rect.x + rect.width && rect.x < b.x + b.width && b.y < rect.y + rect.height && rect.y < b.y + b.height);
+    const bake: DeferredDraw[] = [];
+    const keep: DeferredDraw[] = [];
+    for (const placed of this.drawList) (covered(placedDrawBounds(placed)) ? bake : keep).push(placed);
+    if (!bake.length) return;
+    this.drawList.splice(0, this.drawList.length, ...bake);
+    this.bakeDeferredDrawsInPlace();
+    this.drawList.push(...keep);
   }
 
   /**
@@ -534,7 +666,7 @@ export class GrayImage {
     const copy = new GrayImage(this.width, this.height, 0);
     copy.pixels.set(this.pixels);
     for (const placed of this.drawList) {
-      if (placed.kind === "image") {
+      if (placed.kind === "image" && !placed.presentation) {
         copy.bitBlt(placed.source, placed.x, placed.y, { transparentZero: true });
       }
     }
@@ -544,7 +676,10 @@ export class GrayImage {
       if (value !== 0) pixels[i] = dimValue(value, scale);
     }
     for (const placed of this.drawList) {
-      if (placed.kind !== "image") {
+      if (placed.kind === "image" && placed.presentation) {
+        const p = placed.presentation;
+        copy.drawList.push({ ...placed, source: placed.source.dimmed(factor), presentation: { ...p, displayList: p.displayList && dimDisplayList(p.displayList, factor) } });
+      } else if (placed.kind !== "image") {
         copy.drawList.push({ ...placed, value: dimValue(placed.value, scale) });
       }
     }
@@ -556,11 +691,11 @@ export class GrayImage {
    * Returns this image unchanged when there are none, otherwise a baked copy
    * with an empty draw list.
    */
-  withDrawsBaked(): GrayImage {
+  withDrawsBaked(presentations = true): GrayImage {
     if (!this.drawList.length) return this;
     const baked = new GrayImage(this.width, this.height, 0);
     baked.pixels.set(this.pixels);
-    this.bakeDrawsInto(baked, 0, 0);
+    this.bakeDrawsInto(baked, 0, 0, presentations);
     return baked;
   }
 
@@ -569,21 +704,30 @@ export class GrayImage {
    * draws carried over as deferred draws (translated), so firmware-text runs
    * and cached glyphs stay on their cheap wire paths instead of being baked
    * to raster. The composed-in draws render above target's earlier raster,
-   * matching the usual draw-above-own-raster rule.
+   * matching the usual draw-above-own-raster rule. Unlike bitBlt, every draw
+   * is carried, including ones anchored outside this image.
    */
   composeInto(target: GrayImage, dx: number, dy: number): void {
-    target.bitBlt(this, dx, dy);
+    target.blitPixels(this, 0, 0, this.width, this.height, dx | 0, dy | 0, false);
     for (const placed of this.drawList) {
       target.drawList.push({ ...placed, x: placed.x + dx, y: placed.y + dy });
     }
   }
 
   /** Rasterize this image's deferred draws into target, translated by (dx, dy). */
-  bakeDrawsInto(target: GrayImage, dx: number, dy: number): void {
+  bakeDrawsInto(target: GrayImage, dx: number, dy: number, presentations = true): void {
     for (const placed of this.drawList) {
       if (placed.kind === "glyph") {
         rasterizeGlyph(target, placed.font, placed.glyph, placed.x + dx, placed.y + dy, placed.value);
       } else if (placed.kind === "image") {
+        if (placed.presentation) {
+          if (!presentations) continue;
+          if (placed.presentation.displayList) {
+            paintDisplayList(target.pixels, target.pixels.slice(), target.width, target.height,
+              { displayList: placed.presentation.displayList, x: placed.x + dx, y: placed.y + dy, width: placed.source.width, height: placed.source.height, depth: placed.presentation.depth });
+            continue;
+          }
+        }
         target.bitBlt(placed.source, placed.x + dx, placed.y + dy, { transparentZero: true });
       } else {
         placed.font.bakeFwTextRun(target, placed, dx, dy);
@@ -601,9 +745,85 @@ export function grayToNibble(value: number): number {
   return value <= 0 ? 0 : Math.min(15, (value + 8) >> 4);
 }
 
+/** The brightest 4bpp display level. */
+const MAX_NIBBLE = 15;
+
+/** Gray8 value per display level: grayToNibble(level * GRAY_PER_NIBBLE) === level. */
+const GRAY_PER_NIBBLE = 16;
+
+/**
+ * The darkest opaque gray8 value: it packs to level 0 (black), but unlike 0
+ * it is not the color key that bitBlt's transparentZero and masked images skip.
+ */
+const COLOR_KEY_BLACK = 1;
+
+/**
+ * The 4bpp level for an antialiased coverage byte (0..255 = 0..100% of the
+ * pixel inked). The lenses' levels are roughly linear in emitted light, so the
+ * level is simply proportional to coverage. grayToNibble would treat 240 as
+ * full and put every partial level about 6% high.
+ */
+export function coverageToNibble(coverage: number): number {
+  return coverage <= 0 ? 0 : Math.min(MAX_NIBBLE, Math.round((coverage * MAX_NIBBLE) / 255));
+}
+
+/** The gray8 value that packs (grayToNibble) to exactly the given display level. */
+export function nibbleToGray(level: number): number {
+  return level * GRAY_PER_NIBBLE;
+}
+
+/** Where rasterizeGlyph writes: an image, or a clipped buffer (paintReplayDraws). */
+type PixelSink = { setPixel(x: number, y: number, value: number): void };
+
+/** A deferred draw's ink rectangle, or null when it can't be bounded (treat as anywhere). */
+function placedDrawBounds(placed: DeferredDraw): { x: number; y: number; width: number; height: number } | null {
+  if (placed.kind === "glyph") {
+    const { glyph } = placed;
+    return {
+      x: placed.x + glyph.bbxX,
+      y: placed.y + placed.font.ascent - (glyph.bbxHeight + glyph.bbxY),
+      width: glyph.bbxWidth,
+      height: glyph.bbxHeight,
+    };
+  }
+  if (placed.kind === "image") {
+    return placed.presentation ? null : { x: placed.x, y: placed.y, width: placed.source.width, height: placed.source.height };
+  }
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const member of placed.glyphs) {
+    if (!member.ink) continue;
+    const wire = placed.font.fwGlyphWireData(member.cp);
+    if (!wire) return null;
+    const x = placed.x + member.dx + wire.ofsX;
+    const y = placed.y + wire.inkTop;
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + wire.boxW);
+    bottom = Math.max(bottom, y + wire.boxH);
+  }
+  return right < left ? { x: placed.x, y: placed.y, width: 0, height: 0 } : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/**
+ * The gray8 value an antialiased glyph pixel of coverage `nibble` (1..15)
+ * bakes to, drawn in `value` whose level is `top4`. Firmware-exact: the CFW
+ * draws cached glyphs through a LUT mapping source nibble n to n*top/15
+ * (integer), skipping only n == 0. Writing 16*level makes the composite
+ * quantize (grayToNibble) back to exactly that level, so the texture-cache
+ * planner's pixel checks, and the screen after an on-glasses draw, match the
+ * bake bit-for-bit. A faint pixel whose level rounds to 0 is still drawn, as
+ * the firmware does, in black: the color-key black, since gray 0 would make it
+ * a transparent hole (and split a masked image's opaque spans at each one).
+ * Ink of value 0 stays 0.
+ */
+export function glyphShade(nibble: number, top4: number, value: number): number {
+  const level = Math.floor((nibble * top4) / MAX_NIBBLE);
+  return level ? level * GRAY_PER_NIBBLE : value === 0 ? 0 : COLOR_KEY_BLACK;
+}
+
 /** Bake one glyph into an image's pixel buffer (y is the top of the line). */
 function rasterizeGlyph(
-  target: GrayImage,
+  target: PixelSink,
   font: GlyphFont,
   glyph: Glyph,
   x: number,
@@ -614,19 +834,13 @@ function rasterizeGlyph(
   const top = baselineY - (glyph.bbxHeight + glyph.bbxY);
   const left = x + glyph.bbxX;
   if (glyph.coverage) {
-    // Firmware-exact AA shading (see EvenHubFont.drawGlyph): the CFW draws
-    // cached glyphs through a LUT mapping source nibble n to n*top/15
-    // (integer), skipping only n == 0. Writing 16*level makes the composite
-    // quantize (grayToNibble) back to exactly that level, so the
-    // texture-cache planner's pixel checks — and the shadow after an
-    // on-glasses mode-14 draw — match this bake bit-for-bit.
     const top4 = grayToNibble(value);
     for (let row = 0; row < glyph.bbxHeight; row++) {
       const rowStart = row * glyph.bbxWidth;
       for (let col = 0; col < glyph.bbxWidth; col++) {
         const nibble = glyph.coverage[rowStart + col]!;
         if (nibble === 0) continue;
-        target.setPixel(left + col, top + row, Math.floor((nibble * top4) / 15) * 16);
+        target.setPixel(left + col, top + row, glyphShade(nibble, top4, value));
       }
     }
     return;
@@ -645,7 +859,7 @@ function rasterizeGlyph(
 
 /** Scale a visible (non-zero) brightness, never below 1 (the color-key black). */
 function dimValue(value: number, scale: number): number {
-  return Math.max(1, Math.round(value * scale));
+  return Math.max(COLOR_KEY_BLACK, Math.round(value * scale));
 }
 
 function clampByte(value: number): number {
@@ -653,6 +867,29 @@ function clampByte(value: number): number {
 }
 
 /** Fold a 32-bit int into an FNV-style running hash. */
+/**
+ * FNV-1a over bytes. Four bytes at a time where alignment allows: this runs on
+ * every frame's fingerprint, over the whole screen, on the thread that is
+ * about to hand the frame to the transport.
+ */
+function bytesHash32(bytes: Uint8Array): number {
+  let hash = 2166136261;
+  let i = 0;
+  if ((bytes.byteOffset & 3) === 0) {
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 2);
+    for (let w = 0; w < words.length; w++) {
+      hash ^= words[w]!;
+      hash = Math.imul(hash, 16777619);
+    }
+    i = words.length << 2;
+  }
+  for (; i < bytes.length; i++) {
+    hash ^= bytes[i]!;
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 function mixInt(hash: number, value: number): number {
   hash ^= value | 0;
   return Math.imul(hash, 16777619);

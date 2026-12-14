@@ -1,6 +1,7 @@
-import { Frame, Observable } from "@nativescript/core";
+import { finishOnboardingNavigation } from "./onboarding-navigation";
+import { Frame } from "@nativescript/core";
 
-import { ensureBlePermissions } from "../g2/android-permissions";
+import { ensureBlePermissions } from "../native/ble-permissions";
 import {
   isValidMacAddress,
   loadDeviceAddresses,
@@ -20,6 +21,7 @@ import {
   FlashPromptState,
 } from "../native/flash-prompt-communicator";
 import { resumeAutoReconnect, suppressAutoReconnect } from "../g2/reconnect-policy";
+import { FlashDetailsViewModel } from "./flash-details-view-model";
 import { setOnboardingCompleted, setPreviewOnlyMode } from "./onboarding-state";
 import { formatErrorMessage } from "../util/format-error";
 
@@ -31,14 +33,13 @@ export type FlashMode = "install" | "uninstall";
 // start when either arm is below this so a flat battery can't interrupt it.
 const MIN_FLASH_BATTERY_PERCENT = 30;
 
-export class OnboardingFlashViewModel extends Observable {
+export class OnboardingFlashViewModel extends FlashDetailsViewModel {
   private readonly mode: FlashMode;
   private readonly fromOnboarding: boolean;
 
   private _phase: FlashPhase = "intro";
   private _headline = "Flash Custom Firmware";
   private _status = "";
-  private _log = "";
   private _busy = false;
   private _progress = 0;
 
@@ -46,12 +47,15 @@ export class OnboardingFlashViewModel extends Observable {
   private addresses: { right: string; left: string } | null = null;
   private firmwarePath = "";
 
+  private disposed = false;
+  private promptGeneration = 0;
+
   private prompt: FlashPromptCommunicator | null = null;
   private promptUnsubscribers: Array<() => void> = [];
   private promptBattery: FlashPromptBattery | null = null;
   private flasher: FirmwareFlasher | null = null;
   private flasherUnsubscribers: Array<() => void> = [];
-  private retryAction: () => void = () => this.beginPrompt();
+  private retryAction: () => void | Promise<void> = () => this.beginPrompt();
 
   constructor(options?: { mode?: FlashMode; fromOnboarding?: boolean; autoStart?: boolean }) {
     super();
@@ -113,22 +117,6 @@ export class OnboardingFlashViewModel extends Observable {
       this._status = value;
       this.notifyPropertyChange("status", value);
     }
-  }
-
-  get log(): string {
-    return this._log;
-  }
-
-  set log(value: string) {
-    if (this._log !== value) {
-      this._log = value;
-      this.notifyPropertyChange("log", value);
-      this.notifyPropertyChange("logVisibility", this.logVisibility);
-    }
-  }
-
-  get logVisibility(): "visible" | "collapse" {
-    return this._log ? "visible" : "collapse";
   }
 
   get busy(): boolean {
@@ -207,7 +195,7 @@ export class OnboardingFlashViewModel extends Observable {
         this.finish();
         return;
       case "error":
-        this.retryAction();
+        void this.retryAction();
         return;
       default:
         return;
@@ -228,28 +216,33 @@ export class OnboardingFlashViewModel extends Observable {
   // --- prompt flow -----------------------------------------------------------
 
   /**
-   * Connect to both arms, authenticate (this is where any Android pairing
+   * Connect to both arms, authenticate (this is where any system pairing
    * prompts appear), show the Yes/No confirmation on the lens, then read the
    * battery. With `skipPrompt` (retrying after a low-battery refusal, when
    * the user has already confirmed) the on-glasses confirmation is skipped
    * and only the battery is re-checked.
    */
   private async beginPrompt(options?: { skipPrompt?: boolean }): Promise<void> {
+    if (this.disposed) return;
+    const generation = ++this.promptGeneration;
     const skipPrompt = Boolean(options?.skipPrompt);
-    if (!global.isAndroid) {
+    if (!global.isAndroid && !global.isIOS) {
       this.toError("Flashing is only available on Android.", () => this.beginPrompt(options));
       return;
     }
     this.setPhase("prompt");
     this.headline = skipPrompt ? "Checking Battery" : "Confirm On Your Glasses";
-    this.log = "";
+    this.clearLog();
+    this.setProgressDetail("");
     this.busy = true;
     this.promptBattery = null;
     this.status = "Preparing to connect. Make sure your glasses are on and the Even app is disconnected.";
 
     try {
       await ensureBlePermissions();
+      if (this.disposed || generation !== this.promptGeneration) return;
       const addresses = await this.resolveAddresses();
+      if (this.disposed || generation !== this.promptGeneration) return;
       if (!addresses) {
         this.busy = false;
         this.toError(
@@ -265,6 +258,7 @@ export class OnboardingFlashViewModel extends Observable {
         : "Connecting to your glasses. Watch the lens for a Yes/No prompt.";
       this.startCommunicator(addresses, skipPrompt);
     } catch (error) {
+      if (this.disposed || generation !== this.promptGeneration) return;
       this.busy = false;
       this.toError(this.formatError(error), () => this.beginPrompt(options));
     }
@@ -293,7 +287,7 @@ export class OnboardingFlashViewModel extends Observable {
         break;
       case "connected":
         this.status =
-          "Connected. Pairing with both lenses — if Android asks to pair, accept it (once per lens)." +
+          "Connected. Pairing with both lenses — if your phone asks to pair, accept it (once per lens)." +
           (skipPrompt ? "" : " Then watch the lens for the confirmation.");
         break;
       case "battery":
@@ -368,6 +362,7 @@ export class OnboardingFlashViewModel extends Observable {
   }
 
   private cancelPrompt(): void {
+    ++this.promptGeneration;
     this.status = "Cancelling...";
     try {
       this.prompt?.cancel();
@@ -390,11 +385,13 @@ export class OnboardingFlashViewModel extends Observable {
     try {
       const build = this.mode === "uninstall" ? buildStockFirmware : buildCustomFirmware;
       const result = await build((progress) => this.reportBuildProgress(progress));
+      if (this.disposed) return;
       this.firmwarePath = result.path;
       this.appendLog(`${this.noun} prepared and verified (${result.bytes.toLocaleString()} bytes), saved to ${result.path}`);
       // The user already said Yes on the lens; no second confirmation here.
       this.startFlashing();
     } catch (error) {
+      if (this.disposed) return;
       this.busy = false;
       const message =
         error instanceof FirmwareBuildError ? error.message : this.formatError(error);
@@ -403,6 +400,7 @@ export class OnboardingFlashViewModel extends Observable {
   }
 
   private reportBuildProgress(progress: FirmwareProgress): void {
+    if (this.disposed) return;
     switch (progress.phase) {
       case "downloading":
         this.status = "Downloading the stock firmware from Even's CDN...";
@@ -430,6 +428,7 @@ export class OnboardingFlashViewModel extends Observable {
   // --- flashing flow ---------------------------------------------------------
 
   private startFlashing(): void {
+    if (this.disposed) return;
     if (!this.addresses || !this.firmwarePath) {
       this.toError("Missing glasses addresses or firmware; start over.", () => this.beginPrompt());
       return;
@@ -438,6 +437,7 @@ export class OnboardingFlashViewModel extends Observable {
     this.headline = "Flashing Firmware";
     this.busy = true;
     this.progress = 0;
+    this.setProgressDetail("");
     this.status =
       "Starting. Keep both lenses powered on and nearby — each lens takes a few minutes, " +
       "and the glasses will reboot when each lens finishes. Do not close the app during flashing.";
@@ -481,9 +481,13 @@ export class OnboardingFlashViewModel extends Observable {
     // plus several small ones, so per-component steps move wildly unevenly.
     const withinLens = progress.bytesTotal > 0 ? Math.min(1, progress.bytesSent / progress.bytesTotal) : 0;
     this.progress = ((lensIndex + withinLens) / 2) * 100;
-    this.status =
-      `Flashing ${progress.lens} lens — part ${progress.componentIndex}/${progress.componentCount}, ` +
-      `block ${progress.blockIndex}/${progress.blockCount}. Keep the glasses on and nearby.`;
+    // The block counter changes several times a second, so it lives behind Show Details; the line everyone sees
+    // only changes with the lens.
+    this.status = `Flashing the ${progress.lens} lens. Keep the glasses on and nearby.`;
+    this.setProgressDetail(
+      `${progress.lens === "right" ? "Right" : "Left"} lens: part ${progress.componentIndex}/${progress.componentCount}, ` +
+      `block ${progress.blockIndex}/${progress.blockCount}`,
+    );
   }
 
   private handleFlashComplete(success: boolean, detail: string): void {
@@ -498,6 +502,7 @@ export class OnboardingFlashViewModel extends Observable {
         resumeAutoReconnect();
       }
       this.progress = 100;
+      this.setProgressDetail("");
       this.setPhase("flashed");
       this.headline = "All Done";
       this.status =
@@ -537,10 +542,7 @@ export class OnboardingFlashViewModel extends Observable {
     }
     this.disposePrompt();
     this.disposeFlasher();
-    Frame.topmost()?.navigate({
-      moduleName: "phone-ui/main-page",
-      clearHistory: true,
-    });
+    finishOnboardingNavigation();
   }
 
   private leave(): void {
@@ -551,13 +553,14 @@ export class OnboardingFlashViewModel extends Observable {
       frame.goBack();
       return;
     }
+    if (!this.fromOnboarding) { finishOnboardingNavigation(); return; }
     frame?.navigate({
       moduleName: this.fromOnboarding ? "phone-ui/onboarding-page" : "phone-ui/main-page",
       clearHistory: true,
     });
   }
 
-  private toError(message: string, retry: () => void, headline = "Something Went Wrong"): void {
+  private toError(message: string, retry: () => void | Promise<void>, headline = "Something Went Wrong"): void {
     this.retryAction = retry;
     this.status = message;
     this.setPhase("error");
@@ -576,9 +579,9 @@ export class OnboardingFlashViewModel extends Observable {
     this.notifyPropertyChange("progressVisibility", this.progressVisibility);
   }
 
-  private appendLog(line: string): void {
-    const stamp = new Date().toISOString().slice(11, 19);
-    this.log = this._log ? `${this._log}\n[${stamp}] ${line}` : `[${stamp}] ${line}`;
+  dispose(): void {
+    this.disposed = true; ++this.promptGeneration;
+    this.discovery.stopScan(); this.disposePrompt(); this.disposeFlasher();
   }
 
   private disposePrompt(): void {

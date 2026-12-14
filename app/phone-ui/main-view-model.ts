@@ -1,46 +1,40 @@
+import { RemoteControlsViewModel } from './remote-controls-view-model';
+import { KeyboardInputViewModel } from './keyboard-input-view-model';
+import { BleBandwidthMeter } from "./ble-bandwidth-meter";
 import {
   Application,
   Dialogs,
   Frame,
   ImageSource,
-  Observable,
   Screen,
   SwipeDirection,
   type GestureEventData,
+  type TextField,
   type SwipeGestureEventData,
   type TouchGestureEventData,
   type View,
 } from "@nativescript/core";
 import { dashboardController, type MirrorTouchKind } from "../g2/dashboard-controller";
 import {
-  brightnessSetting,
-  DISPLAY_MODE_VALUES,
-  displayModeLabel,
-  displayModeSetting,
   mirrorTouchSetting,
   onAnySettingChanged,
   showBleBandwidthSetting,
-  type BrightnessSetting,
-  type DisplayModeSetting,
 } from "../ui/dashboard-settings";
 import { sampleBleTraffic } from "../native/ble-traffic";
 import { isValidMacAddress, loadDeviceAddresses } from "../g2/device-addresses";
 import { isAutoReconnectSuppressed, resumeAutoReconnect } from "../g2/reconnect-policy";
 import { isPreviewOnlyMode } from "./onboarding-state";
 import { formatErrorMessage } from "../util/format-error";
-import { G2_LENS_HEIGHT, G2_LENS_WIDTH } from "../graphics/image";
+import { screenHeight, screenWidth } from "../ui/shell/geometry";
 
-const LENS_ASPECT_RATIO = G2_LENS_WIDTH / G2_LENS_HEIGHT;
+/** The paired glasses' screen aspect (4:3 on the G2, 27:11 on the RayNeo iO). */
+function lensAspectRatio(): number {
+  return screenWidth() / screenHeight();
+}
 
 type LayoutOrientation = "portrait" | "landscape";
 
-type ControlsTab = "settings" | "watch" | "ring";
-
-// Survives navigation round-trips (a fresh view model is built per visit) but
-// not process restarts.
-let lastControlsTab: ControlsTab = "watch";
-
-export class MainViewModel extends Observable {
+export class MainViewModel extends RemoteControlsViewModel {
   private _status = "Disconnected.";
   private _displayPreview: ImageSource | null = null;
   private _displayPreviewMessage = "";
@@ -61,8 +55,6 @@ export class MainViewModel extends Observable {
   private _activeTextEditorToggleValue = false;
   private _activeTextEditorToggleVisible = false;
   private _keyboardInputActive = false;
-  private _keyboardInputTargets: ReadonlyArray<{ id: string; label: string }> = [];
-  private _keyboardInputText = "";
   private _evenAppConflictMessage = "";
   private _evenAppConflictWarningVisible = false;
   private _firmwareWarningMessage = "";
@@ -82,6 +74,7 @@ export class MainViewModel extends Observable {
 
   constructor() {
     super();
+    this.showEvenHubPhoneUi = (windowId) => dashboardController.showEvenHubPhoneUi(windowId);
     this.attach();
   }
 
@@ -111,8 +104,8 @@ export class MainViewModel extends Observable {
       this.activeTextEditorToggleLabel = snapshot.activeTextEditorToggleLabel;
       this.activeTextEditorToggleValue = snapshot.activeTextEditorToggleValue;
       this.activeTextEditorToggleVisible = snapshot.activeTextEditorToggleVisible;
-      // Targets before active: the panel's buttons are labelled when it appears.
-      this.keyboardInputTargets = snapshot.keyboardInputTargets;
+      // Session before active: the panel is filled in when it appears.
+      this.keyboardInputModel.setSession(dashboardController.keyboardInputSession);
       this.keyboardInputActive = snapshot.keyboardInputActive;
       this.evenAppConflictMessage = snapshot.evenAppConflictMessage;
       this.evenAppConflictWarningVisible = snapshot.evenAppConflictWarningVisible;
@@ -122,11 +115,14 @@ export class MainViewModel extends Observable {
       this.batteryOptimizationWarningVisible = snapshot.batteryOptimizationWarningVisible;
       this.fontsMissingWarningVisible = snapshot.fontsMissingWarningVisible;
       this.alarmReliabilityMessage = snapshot.alarmReliabilityMessage;
+      this.evenHubPhoneUi = snapshot.evenHubPhoneUi;
       this.refreshPadFocusLine();
     }));
-    // Brightness / display mode can change from the glasses' Settings app too.
+    // The input style can change from the glasses' Settings app too, and the
+    // subscription delivers no snapshot of its own: catch up on a re-attach.
+    this.refreshInputStyle();
     this.unsubscribers.push(onAnySettingChanged(() => {
-      this.refreshDisplayControls();
+      this.refreshInputStyle();
       this.syncBleBandwidthPolling();
     }));
     this.syncBleBandwidthPolling();
@@ -236,7 +232,7 @@ export class MainViewModel extends Observable {
   }
 
   get displayPreviewHeight(): number {
-    return Screen.mainScreen.widthDIPs / LENS_ASPECT_RATIO;
+    return Screen.mainScreen.widthDIPs / lensAspectRatio();
   }
 
   get landscapeDisplayPreviewWidth(): number {
@@ -252,8 +248,8 @@ export class MainViewModel extends Observable {
     // and controls, and updates for rotation, split-screen, and the keyboard.
     const { width, height } = args.object.getActualSize();
     if (width <= 0 || height <= 0) return;
-    const previewHeight = Math.min(height, width / LENS_ASPECT_RATIO);
-    const previewWidth = previewHeight * LENS_ASPECT_RATIO;
+    const previewHeight = Math.min(height, width / lensAspectRatio());
+    const previewWidth = previewHeight * lensAspectRatio();
     if (previewWidth === this._landscapePreviewWidth && previewHeight === this._landscapePreviewHeight) return;
     this._landscapePreviewWidth = previewWidth;
     this._landscapePreviewHeight = previewHeight;
@@ -328,7 +324,7 @@ export class MainViewModel extends Observable {
       this.notifyPropertyChange("activeTextSettingId", value);
       this.notifyPropertyChange("textSettingEditorVisibility", this.textSettingEditorVisibility);
       this.notifyPropertyChange("isTextSettingEditorActive", this.isTextSettingEditorActive);
-      // Keyboard-input mode: the tabbed controls make way for the editor.
+      // Keyboard-input mode: the controls make way for the editor.
       this.notifyPropertyChange("controlsVisibility", this.controlsVisibility);
     }
   }
@@ -499,13 +495,17 @@ export class MainViewModel extends Observable {
     return this.isTextSettingEditorActive ? "visible" : "collapse";
   }
 
-  // ---- keyboard-input panel (the keyboard button beside the mic button) ----
+  // ---- keyboard-input panel (the keyboard button under the mirror) ----
   //
-  // The dialog lives on the glasses (ui/shell/keyboard-input.ts); this panel
-  // is the phone's end of it: the text field the IME types into and a send
-  // button per destination. The field's text is the panel's own state, never
-  // echoed back from the controller (see setActiveTextSettingValue for why);
-  // it is cleared whenever a dialog opens or closes.
+  // The dialog lives on the glasses (ui/shell/keyboard-input.ts); the panel
+  // is the phone's end of it, bound to keyboardInputModel (shared with iOS).
+  // Its text is the panel's own state, never echoed back from the controller
+  // (see setActiveTextSettingValue for why). Once cleared on close, typing
+  // into the still-focused field opens a new dialog just like the button.
+
+  readonly keyboardInputModel = new KeyboardInputViewModel(() => {
+    if (!this.isTextSettingEditorActive) this.onKeyboardTap();
+  });
 
   get keyboardInputActive(): boolean {
     return this._keyboardInputActive;
@@ -514,76 +514,12 @@ export class MainViewModel extends Observable {
   set keyboardInputActive(value: boolean) {
     if (this._keyboardInputActive === value) return;
     this._keyboardInputActive = value;
-    this.keyboardInputText = "";
     this.notifyPropertyChange("keyboardInputActive", value);
-    this.notifyPropertyChange("keyboardInputVisibility", this.keyboardInputVisibility);
     this.notifyPropertyChange("controlsVisibility", this.controlsVisibility);
-  }
-
-  get keyboardInputVisibility(): "visible" | "collapse" {
-    return this._keyboardInputActive ? "visible" : "collapse";
-  }
-
-  get keyboardInputText(): string {
-    return this._keyboardInputText;
-  }
-
-  set keyboardInputText(value: string) {
-    if (this._keyboardInputText === value) return;
-    this._keyboardInputText = value;
-    this.notifyPropertyChange("keyboardInputText", value);
-  }
-
-  set keyboardInputTargets(value: ReadonlyArray<{ id: string; label: string }>) {
-    this._keyboardInputTargets = value;
-    this.notifyPropertyChange("keyboardInputPrimaryTargetLabel", this.keyboardInputPrimaryTargetLabel);
-    this.notifyPropertyChange("keyboardInputPrimaryTargetVisibility", this.keyboardInputPrimaryTargetVisibility);
-    this.notifyPropertyChange("keyboardInputSecondaryTargetLabel", this.keyboardInputSecondaryTargetLabel);
-    this.notifyPropertyChange("keyboardInputSecondaryTargetVisibility", this.keyboardInputSecondaryTargetVisibility);
-  }
-
-  // The glasses menu has at most two destinations (assistant, app), so the
-  // panel has a fixed pair of buttons rather than a repeater.
-  get keyboardInputPrimaryTargetLabel(): string {
-    return this._keyboardInputTargets[0]?.label ?? "";
-  }
-
-  get keyboardInputPrimaryTargetVisibility(): "visible" | "collapse" {
-    return this._keyboardInputTargets[0] ? "visible" : "collapse";
-  }
-
-  get keyboardInputSecondaryTargetLabel(): string {
-    return this._keyboardInputTargets[1]?.label ?? "";
-  }
-
-  get keyboardInputSecondaryTargetVisibility(): "visible" | "collapse" {
-    return this._keyboardInputTargets[1] ? "visible" : "collapse";
   }
 
   onKeyboardTap(): void {
     dashboardController.startKeyboardInput();
-  }
-
-  onKeyboardInputTextChange(args: { value?: string; object?: { text?: string } }): void {
-    const text = args.object?.text ?? args.value ?? "";
-    // Track the draft so closing the dialog emits a clear even when the
-    // binding hasn't updated the model. Avoid echoing edits into the IME.
-    this._keyboardInputText = text;
-    dashboardController.setKeyboardInputText(text);
-  }
-
-  onKeyboardInputPrimarySendTap(): void {
-    const target = this._keyboardInputTargets[0];
-    if (target) dashboardController.sendKeyboardInput(target.id);
-  }
-
-  onKeyboardInputSecondarySendTap(): void {
-    const target = this._keyboardInputTargets[1];
-    if (target) dashboardController.sendKeyboardInput(target.id);
-  }
-
-  onKeyboardInputDiscardTap(): void {
-    dashboardController.discardKeyboardInput();
   }
 
   get evenAppConflictMessage(): string {
@@ -724,6 +660,14 @@ export class MainViewModel extends Observable {
    * auto-reconnect suppression right away.
    */
   async onPrepareFontsTap(): Promise<void> {
+    await this.openFirmwareCheck();
+  }
+
+  async onCheckFirmwareTap(): Promise<void> {
+    await this.openFirmwareCheck();
+  }
+
+  private async openFirmwareCheck(): Promise<void> {
     this.setWarningsModalVisible(false);
     if (this.phase === "connected" || this.phase === "charging" || this.phase === "connecting") {
       try {
@@ -949,8 +893,9 @@ export class MainViewModel extends Observable {
   }
 
   private async openFlashPage(mode: "install" | "uninstall"): Promise<void> {
-    // The flasher needs the glasses to itself, so drop the main connection first.
-    if (this.phase === "connected" || this.phase === "charging") {
+    // The flasher needs the glasses to itself, so drop the main connection first. That includes a session
+    // still retrying: an install brings arms back at the addresses it is dialling.
+    if (this.phase === "connected" || this.phase === "charging" || this.phase === "connecting") {
       try {
         await dashboardController.disconnect();
       } catch {
@@ -999,6 +944,26 @@ export class MainViewModel extends Observable {
     dashboardController.finishActiveTextSettingEdit();
   }
 
+  /** The editor's Submit button: the same as the done key on the last field. */
+  onTextSettingSubmitTap(args: { object?: View }): void {
+    // Commit both fields' actual text, in case a final keystroke's textChange
+    // hadn't landed yet (as the return-press handlers do).
+    const page = args?.object?.page;
+    const primaryText = page?.getViewById<TextField>("settingsTextField")?.text;
+    if (typeof primaryText === "string") {
+      dashboardController.setActiveTextSettingValue(primaryText, this.activeTextSettingId ?? undefined);
+    }
+    const secondaryText = page?.getViewById<TextField>("secondarySettingsTextField")?.text;
+    if (this.hasSecondaryTextSetting && typeof secondaryText === "string") {
+      dashboardController.setActiveTextSettingValue(secondaryText, this.secondaryTextSettingId ?? undefined);
+    }
+    dashboardController.finishActiveTextSettingEdit();
+  }
+
+  onTextSettingCancelTap(): void {
+    dashboardController.cancelActiveTextSettingEdit();
+  }
+
   onTextSettingToggleChange(args: { value?: boolean; object?: { checked?: boolean } }): void {
     dashboardController.setActiveTextEditorToggleValue(
       args.object?.checked ?? args.value ?? false,
@@ -1022,6 +987,9 @@ export class MainViewModel extends Observable {
   // and the finger-up sends the release, so a hold really holds (the
   // Glanceboard stays up until the finger lifts). The firmware sends the
   // same release after a tap-then-hold, so that pair gets one too.
+  //
+  // Every finger-down (the second tap of a pair included) first sends a
+  // ring-press, as the ring does before it knows what the touch will become.
 
   private ringPadDoubleTapPending = false;
   private ringPadHeld = false;
@@ -1042,6 +1010,10 @@ export class MainViewModel extends Observable {
   }
 
   async onRingPadTouch(args: TouchGestureEventData): Promise<void> {
+    if (args.action === "down" && args.getPointerCount() === 1) {
+      await dashboardController.injectSyntheticRingInput("ring-press");
+      return;
+    }
     if (args.action !== "up" && args.action !== "cancel") return;
     const pending = this.ringPadDoubleTapPending;
     this.ringPadDoubleTapPending = false;
@@ -1071,7 +1043,8 @@ export class MainViewModel extends Observable {
   // ---- the phone's own controller: touchpad, d-pad, mirror touch ----
   //
   // Everything here is the watch scheme (origin "watch"): spatial swipes,
-  // tap = select, double-tap / two fingers = back, hold = menu. The ring row
+  // tap = select, double-tap / two fingers = back, hold = long press, tap
+  // then hold = context menu (a hold on the mirror too). The ring pad
   // above stays on the ring's own scheme.
 
   private padTwoFingerDown = false;
@@ -1080,13 +1053,9 @@ export class MainViewModel extends Observable {
   private padDoubleTapPending = false;
   private padHeld = false;
 
-  /** What the next gesture lands on, as the watch pad shows it. */
-  get padFocusLine(): string {
-    return dashboardController.glassesDisplayLabel();
-  }
-
+  /** Re-read what the watch pad shows; the shell doesn't announce a gesture moving the foreground. */
   private refreshPadFocusLine(): void {
-    this.notifyPropertyChange("padFocusLine", this.padFocusLine);
+    this.setPadStatus(dashboardController.glassesPadStatus());
   }
 
   async onPadTap(): Promise<void> {
@@ -1113,11 +1082,15 @@ export class MainViewModel extends Observable {
     this.refreshPadFocusLine();
   }
 
-  /** Two fingers down and up without moving: back (the watch's two-finger tap). */
+  /**
+   * The first finger down sends a ring-press, as the watch pad does. Two
+   * fingers down and up without moving: back (the watch's two-finger tap).
+   */
   async onPadTouch(args: TouchGestureEventData): Promise<void> {
     const count = args.getPointerCount();
     if (args.action === "down" || args.action === "move") {
       if (count >= 2) this.padTwoFingerDown = true;
+      else if (args.action === "down") await dashboardController.injectSyntheticRingInput("ring-press", "watch");
       return;
     }
     if (args.action === "up" || args.action === "cancel") {
@@ -1186,143 +1159,25 @@ export class MainViewModel extends Observable {
     return this.mirrorGesture(swipeKind(args.direction), args);
   }
 
-  // ---- the tabbed controls area below the mirror ----
+  // ---- the controls area below the mirror ----
   //
-  // Three tabs: Settings (screen size + brightness), Watch (the simulated
-  // watch face), Ring (simulated R1 inputs). The whole area collapses while a
-  // text setting is being edited so the editor gets the space instead.
-
-  private _controlsTab: ControlsTab = lastControlsTab;
+  // The button bar and the touchpad (remote-controls.xml). The whole area
+  // collapses while a text setting is being edited or the keyboard dialog is
+  // up, so the editor gets the space instead.
 
   get controlsVisibility(): "visible" | "collapse" {
     return this.isTextSettingEditorActive || this._keyboardInputActive ? "collapse" : "visible";
   }
 
-  get settingsTabVisibility(): "visible" | "collapse" {
-    return this._controlsTab === "settings" ? "visible" : "collapse";
-  }
-
-  get watchTabVisibility(): "visible" | "collapse" {
-    return this._controlsTab === "watch" ? "visible" : "collapse";
-  }
-
-  get ringTabVisibility(): "visible" | "collapse" {
-    return this._controlsTab === "ring" ? "visible" : "collapse";
-  }
-
-  get settingsTabClass(): string {
-    return this._controlsTab === "settings" ? "tab-button tab-button-selected" : "tab-button";
-  }
-
-  get watchTabClass(): string {
-    return this._controlsTab === "watch" ? "tab-button tab-button-selected" : "tab-button";
-  }
-
-  get ringTabClass(): string {
-    return this._controlsTab === "ring" ? "tab-button tab-button-selected" : "tab-button";
-  }
-
-  onSettingsTabTap(): void {
-    this.setControlsTab("settings");
-  }
-
-  onWatchTabTap(): void {
-    this.setControlsTab("watch");
-  }
-
-  onRingTabTap(): void {
-    this.setControlsTab("ring");
-  }
-
-  private setControlsTab(tab: ControlsTab): void {
-    if (this._controlsTab === tab) return;
-    this._controlsTab = tab;
-    // Remembered across navigations (module-level) so the page comes back on
-    // the tab it left on; deliberately not persisted to disk.
-    lastControlsTab = tab;
-    this.notifyPropertyChange("settingsTabVisibility", this.settingsTabVisibility);
-    this.notifyPropertyChange("watchTabVisibility", this.watchTabVisibility);
-    this.notifyPropertyChange("ringTabVisibility", this.ringTabVisibility);
-    this.notifyPropertyChange("settingsTabClass", this.settingsTabClass);
-    this.notifyPropertyChange("watchTabClass", this.watchTabClass);
-    this.notifyPropertyChange("ringTabClass", this.ringTabClass);
-  }
-
-  // ---- display mode and brightness, on the Settings tab ----
-
-  get displayModeLabel(): string {
-    return displayModeLabel(displayModeSetting.get()) + " ▾";
-  }
-
-  async onDisplayModeTap(): Promise<void> {
-    const current = displayModeSetting.get();
-    const options = DISPLAY_MODE_VALUES.map((value) => displayModeLabel(value) + (value === current ? "  ✓" : ""));
-    const picked = await Dialogs.action({ title: "Display mode", cancelButtonText: "Cancel", actions: options });
-    const index = options.indexOf(picked);
-    if (index < 0) return;
-    const value = DISPLAY_MODE_VALUES[index] as DisplayModeSetting;
-    if (value !== current) displayModeSetting.set(value);
-    this.notifyPropertyChange("displayModeLabel", this.displayModeLabel);
-  }
-
-  get brightnessAuto(): boolean {
-    return brightnessSetting.get() === "auto";
-  }
-
-  get brightnessSliderEnabled(): boolean {
-    return !this.brightnessAuto;
-  }
-
-  /** The slider's position; while Auto, the last manual level (or 50). */
-  get brightnessPercent(): number {
-    const value = brightnessSetting.get();
-    if (value === "auto") return this.lastManualBrightness;
-    const numeric = parseInt(value, 10);
-    return Number.isFinite(numeric) ? numeric : 50;
-  }
-
-  private lastManualBrightness = 50;
-
-  onBrightnessChange(args: { value?: number; object?: { value?: number } }): void {
-    if (this.brightnessAuto) return;
-    const raw = typeof args.value === "number" ? args.value : Number(args.object?.value ?? NaN);
-    if (!Number.isFinite(raw)) return;
-    // The setting only has every tenth level; snap to the nearest.
-    const level = Math.min(100, Math.max(0, Math.round(raw / 10) * 10));
-    this.lastManualBrightness = level;
-    const value = String(level) as BrightnessSetting;
-    if (brightnessSetting.get() !== value) brightnessSetting.set(value);
-  }
-
-  onBrightnessAutoChange(args: { value?: boolean; object?: { checked?: boolean } }): void {
-    const on = typeof args.value === "boolean" ? args.value : Boolean(args.object?.checked);
-    if (on) {
-      if (brightnessSetting.get() !== "auto") {
-        this.lastManualBrightness = this.brightnessPercent;
-        brightnessSetting.set("auto");
-      }
-    } else if (brightnessSetting.get() === "auto") {
-      brightnessSetting.set(String(this.lastManualBrightness) as BrightnessSetting);
-    }
-    this.refreshDisplayControls();
-  }
-
-  private refreshDisplayControls(): void {
-    this.notifyPropertyChange("brightnessAuto", this.brightnessAuto);
-    this.notifyPropertyChange("brightnessSliderEnabled", this.brightnessSliderEnabled);
-    this.notifyPropertyChange("brightnessPercent", this.brightnessPercent);
-    this.notifyPropertyChange("displayModeLabel", this.displayModeLabel);
-  }
-
   // ---- BLE bandwidth indicator (Settings > Developer > Show BLE bandwidth usage) ----
   //
   // A running total of outbound BLE messages/bytes, overlaid at the bottom of
-  // the page on every tab. Polled from the Java-side counters while enabled.
+  // the page. Polled from the Java-side counters while enabled.
 
   private _bleBandwidthLabel = "";
   private bleBandwidthTimer: ReturnType<typeof setInterval> | null = null;
   // Recent counter samples, one per poll tick, for the windowed rates.
-  private bleRateHistory: Array<{ atMs: number; bytes: number; frames: number }> = [];
+  private readonly bleBandwidthMeter = new BleBandwidthMeter();
 
   get bleBandwidthVisibility(): "visible" | "collapse" {
     return showBleBandwidthSetting.get() ? "visible" : "collapse";
@@ -1351,29 +1206,13 @@ export class MainViewModel extends Observable {
       this.bleBandwidthTimer = null;
     }
     // Don't let a later re-enable compute a rate across the disabled gap.
-    this.bleRateHistory = [];
+    this.bleBandwidthMeter.reset();
   }
 
   private refreshBleBandwidth(): void {
     let label: string;
     try {
-      const sample = sampleBleTraffic();
-      const atMs = Date.now();
-      this.bleRateHistory.push({ atMs, bytes: sample.bytes, frames: sample.frames });
-      while (this.bleRateHistory.length > 0 && this.bleRateHistory[0]!.atMs < atMs - BLE_RATE_WINDOW_MS) {
-        this.bleRateHistory.shift();
-      }
-      label = `BLE sent: ${formatCount(sample.messages)} messages, ${formatCount(sample.bytes)} bytes`;
-      const oldest = this.bleRateHistory[0]!;
-      const elapsedSec = (atMs - oldest.atMs) / 1000;
-      if (elapsedSec > 0) {
-        const byteDelta = sample.bytes - oldest.bytes;
-        const frameDelta = sample.frames - oldest.frames;
-        label += ` · ${formatByteRate(byteDelta / elapsedSec)}, ${(frameDelta / elapsedSec).toFixed(1)} fps`;
-        if (frameDelta > 0) {
-          label += `, ${formatCount(byteDelta / frameDelta)} B/frame`;
-        }
-      }
+      label = this.bleBandwidthMeter.sample(sampleBleTraffic(), Date.now());
     } catch (error) {
       label = `BLE sent: ${this.formatError(error)}`;
     }
@@ -1394,20 +1233,6 @@ export class MainViewModel extends Observable {
   private formatError(error: unknown): string {
     return formatErrorMessage(error, 240);
   }
-}
-
-/** 1234567 -> "1,234,567"; kept exact rather than rounded so growth is visible at a glance. */
-function formatCount(value: number): string {
-  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-/** How far back the BLE bandwidth indicator's rates look. */
-const BLE_RATE_WINDOW_MS = 5000;
-
-function formatByteRate(bytesPerSec: number): string {
-  if (bytesPerSec >= 1e6) return (bytesPerSec / 1e6).toFixed(2) + " MB/s";
-  if (bytesPerSec >= 1e3) return (bytesPerSec / 1e3).toFixed(1) + " kB/s";
-  return Math.round(bytesPerSec) + " B/s";
 }
 
 /** NativeScript swipe direction -> the watch-scheme directional gesture. */

@@ -17,20 +17,23 @@
  * fall back to raster (the planner needs a non-negative origin), which is
  * small and rare.
  *
- * Controls (a watch swipe in either direction is the primary flap):
- * swipe-up, swipe-down, click, or scroll-up flaps; double-click pauses;
+ * Controls: a touch-down on the ring or watch pad (ring-press) flaps
+ * immediately; a click, a watch swipe in either direction or a crown turn
+ * without one flaps too. Double-click pauses;
  * tap-then-hold opens the window menu. Ready / paused / game over: click or
  * a swipe starts or resumes, double-click yields focus. Losing input focus
- * mid-flight (a shell overlay such as the system menu or a notification,
+ * mid-flight (a shell overlay such as a notification or the voice dialog,
  * focus to the sidebar) pauses, as does backgrounding or screen-off.
  */
 import "@nativescript/core/globals";
+import { finishWorkerShutdown } from "../../ui/shell/worker-lifecycle";
 import { GrayImage } from "../../graphics/image";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../../graphics/plane";
 import { prepareFrameDraws } from "../../graphics/glyph-wire";
 import { getFont } from "../../graphics/bdffont";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import * as frameTimings from "../../native/frame-timings";
+import { playWorkerBuzzerSequence } from "../../native/worker-buzzer";
 import { getActiveDisplay } from "../../native/active-display";
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
 import { buildSoundSequencePayload, type Step } from "../../ui/sound-effects";
@@ -38,11 +41,13 @@ import { loadSoundEnabled, saveSoundEnabled } from "../../ui/sound-setting";
 import { type MenuItem } from "../../ui/menu";
 import { WindowMenu } from "../../ui/window-menu";
 import type { WorkerAppMessage, WorkerAppReply } from "../../ui/shell/worker-window";
+import type { Viewport } from "../../ui/viewport";
 import {
   directionalFallback,
   GESTURE_CLICK,
   GESTURE_DOUBLE_CLICK,
   type InputEvent,
+  PressTracker,
 } from "../../ui/gestures";
 import { clamp } from "../../util/numeric-util";
 import {
@@ -64,7 +69,6 @@ import {
 } from "./flappy-sprites";
 
 declare const global: any;
-declare const com: any;
 
 const largeFont = getFont("terminus32");
 const mediumFont = getFont("terminus24");
@@ -91,6 +95,12 @@ const PHYSICS_DT = 1 / 60;
 const RENDER_TICK_MS = 30;
 /** Physics steps per wing frame while flying. */
 const WING_STEPS_PER_FRAME = 6;
+
+// --- HUD (pixels below the top line's y) --------------------------------------
+/** The title: a shorter font than the score's, centered on the same line. */
+const HUD_TITLE_DROP = 4;
+/** The best score, under the title. */
+const HUD_BEST_DROP = 34;
 
 const SFX_FLAP: Step[] = [{ freq: 880, duty: 40, ms: 20 }, { freq: 1175, duty: 40, ms: 25 }];
 const SFX_SCORE: Step[] = [{ freq: 1568, duty: 40, ms: 40 }, { freq: 2093, duty: 40, ms: 60 }];
@@ -132,6 +142,13 @@ type FlappyWindow = {
   title: string;
   viewportWidth: number;
   viewportHeight: number;
+  /**
+   * The viewport as the shell last sent it: besides the size above, what each
+   * edge touches and the padding suggested there. The playfield fills the
+   * window whatever its edges touch; only the HUD's top line keeps the
+   * padding (see paintHud).
+   */
+  viewport: Viewport;
   foreground: boolean;
   /** Whether this window is the shell's input target (pushed with each message). */
   focused: boolean;
@@ -152,6 +169,8 @@ type FlappyWindow = {
   lastMinorSfxAtMs: number;
   soundOn: boolean;
   lastSubmittedFingerprint: string;
+  /** Which gestures already flapped on their ring-press. */
+  presses: PressTracker;
 };
 
 const windows = new Map<string, FlappyWindow>();
@@ -180,6 +199,12 @@ post({ type: "worker-ready" });
 global.onmessage = (event: { data: WorkerAppMessage }) => {
   const message = event.data;
   switch (message.type) {
+    case "check-idle":
+      post({ type: "worker-idle" });
+      break;
+    case "shutdown":
+      finishWorkerShutdown();
+      break;
     case "open-window": {
       const window: FlappyWindow = {
         windowId: message.windowId,
@@ -187,6 +212,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         title: message.title,
         viewportWidth: message.viewport.width,
         viewportHeight: message.viewport.height,
+        viewport: message.viewport,
         foreground: false,
         focused: false,
         menu: null,
@@ -203,6 +229,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         lastMinorSfxAtMs: 0,
         soundOn: loadSoundEnabled("flappy"),
         lastSubmittedFingerprint: "",
+        presses: new PressTracker(),
       };
       resetGame(window);
       windows.set(message.windowId, window);
@@ -213,7 +240,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       if (!window) break;
       window.viewportWidth = message.viewport.width;
       window.viewportHeight = message.viewport.height;
-      window.menu?.resize({ width: window.viewportWidth, height: window.viewportHeight });
+      window.viewport = message.viewport;
+      window.menu?.resize(message.viewport);
       if (window.foreground) renderAndSubmit(window, 0);
       break;
     }
@@ -258,8 +286,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
     case "input-focus": {
       const window = windows.get(message.windowId);
       if (!window) break;
-      // Anything that takes input away (the system menu, a notification
-      // modal, the voice dialog, focus back to the sidebar) pauses the
+      // Anything that takes input away (a notification modal, the voice
+      // dialog, focus back to the sidebar) pauses the
       // flight; a death tumble is allowed to finish.
       if (!message.focused && window.phase === "playing") {
         window.phase = "paused";
@@ -274,6 +302,11 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         if (!screenOn && window.phase === "playing") window.phase = "paused";
         syncTickTimer(window);
       }
+      break;
+    case "navigation-sensors":
+    case "text-input":
+    case "key":
+    case "tool-call":
       break;
   }
 };
@@ -311,7 +344,7 @@ function saveHighScore(window: FlappyWindow): void {
 
 /**
  * Fire a buzzer effect. Non-blocking: the firmware's sequencer plays the
- * steps on its own timer, and the Java call is safe from the worker thread.
+ * steps on its own timer; the platform bridge routes it from the worker.
  * Minor (frequent) effects are dropped when they'd arrive within the
  * rate-limit gap; newsworthy ones always play.
  */
@@ -321,9 +354,7 @@ function playSfx(window: FlappyWindow, steps: Step[], minor = false): void {
   if (minor && now - window.lastMinorSfxAtMs < MINOR_SFX_MIN_GAP_MS) return;
   if (minor) window.lastMinorSfxAtMs = now;
   try {
-    const communicator = com.faceclaw.app.FaceclawBleCommunicator.getActive();
-    if (!communicator) return;
-    communicator.playBuzzerSequence(buildSoundSequencePayload(steps).buffer);
+    playWorkerBuzzerSequence(buildSoundSequencePayload(steps));
   } catch (error) {
     console.warn(`flappy sfx failed: ${error}`);
   }
@@ -358,7 +389,7 @@ function windowMenu(window: FlappyWindow): WindowMenu {
       post,
       title: () => window.title,
       items: () => windowMenuItems(window),
-      size: { width: window.viewportWidth, height: window.viewportHeight },
+      size: window.viewport,
       paintBase: () => paintContent(window),
       isFocused: () => window.focused,
     });
@@ -369,11 +400,12 @@ function windowMenu(window: FlappyWindow): WindowMenu {
 // --- Input ------------------------------------------------------------------
 
 function handleInput(window: FlappyWindow, event: InputEvent, frameId: number): void {
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  const followsPress = window.presses.followsPress(event);
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
-    window.menu
-      .handleInput(directionalFallback(event))
+    void window.menu
+      .handleInput(event)
       .catch((error) => console.error(`flappy menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;
@@ -393,7 +425,7 @@ function handleInput(window: FlappyWindow, event: InputEvent, frameId: number): 
   switch (window.phase) {
     case "ready":
     case "playing":
-      handleFlightInput(window, event, frameId);
+      handleFlightInput(window, event, frameId, followsPress);
       break;
     case "dying":
       // Let the tumble finish; a flap mashed during it must not restart.
@@ -405,16 +437,24 @@ function handleInput(window: FlappyWindow, event: InputEvent, frameId: number): 
   }
 }
 
-/** Input while ready or flying: the flap gestures, plus pause. */
-function handleFlightInput(window: FlappyWindow, event: InputEvent, frameId: number): void {
+/**
+ * Input while ready or flying: the flap gestures, plus pause. `followsPress`
+ * marks a gesture whose touch-down already flapped (see PressTracker).
+ */
+function handleFlightInput(window: FlappyWindow, event: InputEvent, frameId: number, followsPress: boolean): void {
   switch (event.type) {
+    case "ring-press":
+      flap(window);
+      break;
     // Either swipe direction flaps: on the watch the flap is a reflex, and
     // which way the thumb went shouldn't matter.
     case "swipe-up":
     case "swipe-down":
     case "click":
+      if (!followsPress) flap(window);
+      break;
     case "scroll-up":
-      flap(window);
+      if (event.source === "watch" && !followsPress) flap(window);
       break;
     case "double-click":
       if (window.phase === "playing") {
@@ -689,16 +729,20 @@ function birdWingFrame(window: FlappyWindow): number {
 
 function paintHud(image: GrayImage, window: FlappyWindow): void {
   const width = window.viewportWidth;
+  // The top line (the score, or the title before the first flap) is the
+  // only thing here placed from a window edge: it keeps the padding
+  // suggested for the top, and the best score hangs under it.
+  const top = window.viewport.padding.top;
   if (window.phase !== "ready") {
-    drawCenteredIn(image, largeFont, 0, width, 10, String(window.score), 245);
+    drawCenteredIn(image, largeFont, 0, width, top, String(window.score), 245);
   }
   switch (window.phase) {
     case "ready":
-      drawCenteredIn(image, mediumFont, 0, width, 14, "FLAPPY", 245);
+      drawCenteredIn(image, mediumFont, 0, width, top + HUD_TITLE_DROP, "FLAPPY", 245);
       if (window.highScore > 0) {
-        drawCenteredIn(image, smallFont, 0, width, 44, `best ${window.highScore}`, 150);
+        drawCenteredIn(image, smallFont, 0, width, top + HUD_BEST_DROP, `best ${window.highScore}`, 150);
       }
-      drawCenteredIn(image, smallFont, 0, width, groundTop(window) - 26, `swipe / ${GESTURE_CLICK} flap`, 150);
+      drawCenteredIn(image, smallFont, 0, width, groundTop(window) - 26, "Touch ring / swipe to flap", 150);
       break;
     case "paused":
       paintDialog(image, window, "PAUSED", [`${GESTURE_CLICK} resume`, `${GESTURE_DOUBLE_CLICK} leave`]);
@@ -708,6 +752,9 @@ function paintHud(image: GrayImage, window: FlappyWindow): void {
         `score ${window.score}   best ${window.highScore}`,
         `${GESTURE_CLICK} new game   ${GESTURE_DOUBLE_CLICK} leave`,
       ]);
+      break;
+    case "playing":
+    case "dying":
       break;
   }
 }
@@ -757,17 +804,19 @@ function renderAndSubmit(window: FlappyWindow, inputFrameId: number): void {
     }
     const { image, draws } = frameTimings.span(frameId, "flatten", () => flattenPlanesWithDraws(planes));
     const buffer = frameTimings.span(frameId, "to8bpp", () => image.to8bppBuffer());
-    communicator.submitSurfaceFrame(
-      buffer.buffer,
-      window.surfaceId,
-      0,
-      0,
-      image.width,
-      image.height,
-      fingerprint,
-      paintMs,
-      frameId,
-      frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws)),
+    frameTimings.span(frameId, "submitSurfaceFrame", () =>
+      communicator.submitSurfaceFrame(
+        buffer.buffer,
+        window.surfaceId,
+        0,
+        0,
+        image.width,
+        image.height,
+        fingerprint,
+        paintMs,
+        frameId,
+        frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws)),
+      )
     );
     window.lastSubmittedFingerprint = fingerprint;
   } catch (error) {

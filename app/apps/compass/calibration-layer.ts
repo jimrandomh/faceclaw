@@ -13,21 +13,21 @@ import { wrapText } from "../../graphics/textwrap";
 import { type InputEvent } from "../../ui/gestures";
 import { type Layer, type LayerContext } from "../../ui/layers";
 import { lineStep } from "../../ui/metrics";
+import { isRayNeoIoConfigured } from "../../graphics/screen-size";
 import { screenCenterInViewportX } from "../../ui/shell/geometry";
 import { formatOffset, getCompassOffset, markCompassCalibrated, setCompassOffset } from "./calibration";
 import { resolveHeading, type NorthReference } from "./heading";
 
-const INSTRUCTIONS_PREAMBLE =
-  "This compass uses the magnetometer in the right arm of the glasses; depending how it rests on your head, "
-  + "it may be slightly off. To calibrate, look at a distant object or down a street where you know the ";
+/** Where the magnetometer is: a G2's is in its right arm; a RayNeo iO's place in the frame isn't known. */
+function instructionsPreamble(): string {
+  const place = isRayNeoIoConfigured() ? "the glasses" : "the right arm of the glasses";
+  return `This compass uses the magnetometer in ${place}; depending how it rests on your head, `
+    + "it may be slightly off. To calibrate, look at a distant object or down a street where you know the ";
+}
 const INSTRUCTIONS_BY_FRAME: Record<NorthReference, string> = {
   true: "true compass heading (as shown on a map), then adjust the calibration offset below",
   magnetic: "magnetic compass heading (as read by another compass), then adjust the calibration offset below",
 };
-
-/** Margins around the instruction paragraph. */
-const TEXT_PADDING_X = 16;
-const TEXT_PADDING_TOP = 10;
 
 export class CompassCalibrationLayer implements Layer {
   constructor(
@@ -36,7 +36,7 @@ export class CompassCalibrationLayer implements Layer {
   ) {}
 
   paint(ctx: LayerContext): GrayImage {
-    const { width, height } = ctx.stack.getBaseSize();
+    const { width, height, padding } = ctx.stack.getBaseSize();
     const image = new GrayImage(width, height, 0);
     const small = getDefaultSmallFont();
     const medium = getDefaultMediumFont();
@@ -47,14 +47,17 @@ export class CompassCalibrationLayer implements Layer {
     // Before the first reading there is no frame to name yet; the true-mode
     // wording is the default and the readout will correct it once data arrives.
     const frame = resolved?.frame ?? "true";
-    const lines = wrapText(small, INSTRUCTIONS_PREAMBLE + INSTRUCTIONS_BY_FRAME[frame], width - TEXT_PADDING_X * 2);
+    // The instructions fill the width inside the padding suggested for the
+    // window's edges, from the top's down.
+    const lines = wrapText(small, instructionsPreamble() + INSTRUCTIONS_BY_FRAME[frame], Math.max(0, width - padding.left - padding.right));
     for (let i = 0; i < lines.length; i++) {
-      image.drawText(small, TEXT_PADDING_X, TEXT_PADDING_TOP + i * smallStep, lines[i]!, 190);
+      image.drawText(small, padding.left, padding.top + i * smallStep, lines[i]!, 190);
     }
-    const textBottom = TEXT_PADDING_TOP + lines.length * smallStep;
+    const textBottom = padding.top + lines.length * smallStep;
 
-    // Readouts along the bottom: dim label over a bright value, in thirds.
-    const valueTop = height - medium.lineHeight;
+    // Readouts along the bottom, above its padding: dim label over a bright
+    // value, in equal columns.
+    const valueTop = height - padding.bottom - medium.lineHeight;
     const labelTop = valueTop - small.lineHeight;
     const columns: Array<[string, string]> = [
       ["Raw", raw === null ? "--°" : `${Math.round(raw)}°`],
@@ -80,7 +83,7 @@ export class CompassCalibrationLayer implements Layer {
 
     // The crosshair marks where the wearer is looking, so its horizontal
     // position must be the true centre of the display, not of the app
-    // viewport the sidebar has pushed to the right. Vertically it just sits in
+    // viewport a side strip has pushed off centre. Vertically it just sits in
     // the free space between the instructions and the readouts; the window
     // band's own placement on screen is the wearer's Display setting and
     // doesn't affect the heading being aimed.

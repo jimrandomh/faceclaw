@@ -4,18 +4,22 @@ import { refineDictation, type AnthropicStreamHandle } from "../../native/anthro
 import { anthropicApiKeySetting } from "../dashboard-settings";
 import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, gestureHints, type InputEvent } from "../gestures";
 import { Layer, type LayerActions, type LayerContext } from "../layers";
-import { paintInputDialog } from "./input-dialog";
-// After the mic stops, the provider's final transcript can trail in (cloud
-// commit round-trip); wait this long for it before refining with what we have.
+import { type Menu } from "../menu-core";
+import { createInputDialogMenu, paintInputDialog, type InputDialogRow } from "./input-dialog";
+// After native recognition finishes, a cloud final can still trail in.
 const FOLLOWUP_FINALIZE_TIMEOUT_MS = 1200;
+/** The capture hint while the press that started this utterance is still held. */
+const HELD_PRESS_HINT = "Release when done";
 
 /**
- * The dialog's lifecycle. "capturing" is the first utterance (push-to-talk or
- * click-to-finish); "menu" is the send / Continue / Discard menu; "continuing"
- * records a follow-up utterance (always click-to-finish); "refining" streams
- * the LLM-merged text, then returns to "menu".
+ * "capturing" records the first utterance. From the send / Continue / Discard
+ * menu, "continuing" records a follow-up (click-to-finish or hold to talk).
+ * "refining" streams the merged text, then returns to "menu".
  */
 type VoicePhase = "capturing" | "menu" | "continuing" | "refining";
+
+/** A menu row; dim rows still take clicks, and onSelect decides what they do. */
+type VoiceMenuRow = InputDialogRow & { onSelect: () => void };
 
 /**
  * A destination the captured text can be sent to. The shell supplies these per
@@ -42,6 +46,17 @@ export type VoiceInputLayerOptions = {
   finishOnClick?: boolean;
   /** Wakeword flow: mic starts immediately and ends on detected silence. */
   handsFree?: boolean;
+  /**
+   * Opened by a press that is still held (a wake gesture listening until
+   * release): letting go ends the utterance. A click does too, in case the
+   * release never arrives.
+   */
+  heldPress?: boolean;
+  /**
+   * Whether a long-press release ends the utterance (default true). False
+   * for a dialog a held press opened without listening until its release.
+   */
+  releaseEndsCapture?: boolean;
   /** Skip the menu: on capture end, send straight to the default target. */
   autoSend?: boolean;
 };
@@ -50,10 +65,10 @@ export type VoiceInputLayerOptions = {
  * Push-to-talk voice dialog, drawn on top of whatever is already on screen.
  * The mic runs while the button is held (long-press); releasing it stops the
  * mic and shows a Send / Continue / Discard menu. Send delivers the transcript
- * to the foreground window (e.g. the terminal); Discard (or double-click)
- * closes. Continue records another utterance — extra content or a spoken edit
- * ("change X to Y", "insert ... after ...") — and merges it into the message
- * with an LLM, landing back on the same menu.
+ * to the foreground window (e.g. the terminal). Discard or double-click closes
+ * the dialog. Selecting Continue or holding anywhere in the menu records more
+ * content or a spoken edit ("change X to Y"). An LLM merges it into the
+ * message before the menu reappears.
  *
  * When opened from a menu instead of a held button (finishOnClick), there is
  * no release event to end the capture, so a single click stops the mic.
@@ -61,6 +76,10 @@ export type VoiceInputLayerOptions = {
  * When opened by the "Hey Even" wakeword (handsFree), there is likewise no
  * button involved: the mic starts immediately and stops when the speaker does,
  * via endpoint detection on the decoded PCM. A click still ends it early.
+ *
+ * A wake gesture set to voice input (Settings > Gestures) opens it in
+ * whichever of those ways its Listen until setting names: a press still held
+ * (heldPress), endpoint detection, or a click.
  */
 export class VoiceInputLayer implements Layer {
   private phase: VoicePhase = "capturing";
@@ -76,12 +95,19 @@ export class VoiceInputLayer implements Layer {
   // Snapshot of the message when Continue starts, so a failed or cancelled
   // continuation can fall back to it.
   private baseText = "";
+  /** A hold in the menu ends on release regardless of how the dialog opened. */
+  private continuationHeld = false;
   /** Whether the mic is running (capture bookkeeping, not UI state). */
   private capturing = false;
   /** Continuation stopped; waiting for the trailing final transcript. */
   private followupFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingFollowup = false;
+  private stoppingCapture = false;
+  private stopGeneration = 0;
+  private acceptingTranscript = true;
   private refineHandle: AnthropicStreamHandle | null = null;
-  private menuIndex = 0;
+  /** The send / Continue / Discard menu; its rows are rebuilt on every paint and input. */
+  private readonly menu: Menu<VoiceMenuRow>;
   /** Auto-send (wakeword skip-confirmation) is waiting to fire. */
   private pendingAutoSend = false;
   private autoSendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -96,6 +122,8 @@ export class VoiceInputLayer implements Layer {
   private readonly defaultTargetIndex: number;
   private readonly finishOnClick: boolean;
   private readonly handsFree: boolean;
+  private readonly heldPress: boolean;
+  private readonly releaseEndsCapture: boolean;
   private readonly autoSend: boolean;
 
   constructor(options: VoiceInputLayerOptions) {
@@ -105,10 +133,12 @@ export class VoiceInputLayer implements Layer {
     this.sendTargets = options.sendTargets;
     this.finishOnClick = options.finishOnClick ?? false;
     this.handsFree = options.handsFree ?? false;
+    this.heldPress = options.heldPress ?? false;
+    this.releaseEndsCapture = options.releaseEndsCapture ?? true;
     this.autoSend = options.autoSend ?? false;
     const defaultIndex = options.defaultTargetIndex ?? 0;
     this.defaultTargetIndex = Math.min(Math.max(0, defaultIndex), Math.max(0, this.sendTargets.length - 1));
-    this.menuIndex = this.defaultTargetIndex;
+    this.menu = createInputDialogMenu(this.menuRows(), this.defaultTargetIndex);
   }
 
   startCapture(): void {
@@ -122,9 +152,9 @@ export class VoiceInputLayer implements Layer {
       this.detail = state.detail;
       this.actions.requestRender();
     });
-    if (this.handsFree) {
-      // No button is held, so the mic has to stop itself. endCapture() is
-      // idempotent, and a click still ends the utterance early.
+    if (this.handsFree || global.isIOS) {
+      // Endpointing or the recognizer ending its session can finish capture.
+      // endCapture() is idempotent, including after a manual button release.
       this.unsubscribeSpeechEnd = voiceControlBridge.onSpeechEnd(() => {
         if (this.phase === "capturing") {
           this.endCapture();
@@ -140,10 +170,16 @@ export class VoiceInputLayer implements Layer {
    * Whether a single click ends the utterance. True when there is no held
    * button to release: opened from the overlay menu (finishOnClick), or
    * hands-free from the wakeword — where it also lets the user cut the
-   * silence-detection wait short.
+   * silence-detection wait short. And under a held press, whose release may
+   * get lost on the way.
    */
   private get clickEndsCapture(): boolean {
-    return this.finishOnClick || this.handsFree;
+    return this.finishOnClick || this.handsFree || this.heldPress;
+  }
+
+  /** A long-press was released: it ends the utterance unless this dialog is not listening for it. */
+  pressReleased(): void {
+    if (this.phase === "continuing" ? this.continuationHeld : this.releaseEndsCapture) this.endCapture();
   }
 
   /** Button released (or click when clickEndsCapture): stop the mic. */
@@ -155,19 +191,46 @@ export class VoiceInputLayer implements Layer {
     }
     this.capturing = false;
     this.phase = "menu";
-    void this.actions.stopVoiceCapture();
     if (this.autoSend && this.sendTargets.length) {
       // Skip-confirmation (wakeword): send to the default target as soon as the
       // transcript finalizes, or after a short wait for the trailing final.
       this.pendingAutoSend = true;
       this.status = "Sending...";
-      this.autoSendTimer = setTimeout(() => this.performAutoSend(), FOLLOWUP_FINALIZE_TIMEOUT_MS);
     } else if (this.status.endsWith("...")) {
       // A progress status ("Starting microphone...", "Listening...") gives
       // way to the menu prompt; an error (ending in ".") stays visible.
       this.status = "Send, continue, or discard?";
     }
+    this.stopCapture(() => {
+      if (this.pendingAutoSend) {
+        this.autoSendTimer = setTimeout(() => this.performAutoSend(), FOLLOWUP_FINALIZE_TIMEOUT_MS);
+      }
+    });
     this.actions.requestRender();
+  }
+
+  /** Native stop can outlast its synchronous join while Whisper is decoding. */
+  private stopCapture(onStopped: () => void): void {
+    const generation = ++this.stopGeneration;
+    this.stoppingCapture = true;
+    const afterStop = () => {
+      if (generation !== this.stopGeneration) return;
+      this.stoppingCapture = false;
+      onStopped();
+      this.actions.requestRender();
+    };
+    const stopped = this.actions.stopVoiceCapture();
+    if (!stopped) {
+      afterStop();
+      return;
+    }
+    void stopped.then(afterStop, (error) => {
+      if (generation !== this.stopGeneration) return;
+      this.stoppingCapture = false;
+      this.pendingAutoSend = false;
+      this.acceptingTranscript = false;
+      this.backToMenu(this.phase === "continuing" ? this.baseText : this.displayText(), String(error));
+    });
   }
 
   /** Fire the queued skip-confirmation send (or fall back to the menu). */
@@ -190,28 +253,32 @@ export class VoiceInputLayer implements Layer {
     }
   }
 
+  private get continuationStatus(): "ready" | "busy" | "needs-key" {
+    if (!anthropicApiKeySetting.get().trim()) return "needs-key";
+    return this.stoppingCapture || this.pendingAutoSend ? "busy" : "ready";
+  }
+
   /** The menu rows: one per send target, then Continue, then Discard. */
-  private menuRows(): Array<{ label: string; dim: boolean; onSelect: () => void }> {
+  private menuRows(): VoiceMenuRow[] {
     const text = this.displayText().trim();
-    const hasText = text.length > 0;
-    const hasLlmKey = anthropicApiKeySetting.get().trim().length > 0;
-    const rows: Array<{ label: string; dim: boolean; onSelect: () => void }> = [];
+    const hasText = text.length > 0 && !this.stoppingCapture;
+    const continuation = this.continuationStatus;
+    const rows: VoiceMenuRow[] = [];
     for (const target of this.sendTargets) {
       rows.push({
         label: target.label,
         dim: !hasText,
         onSelect: () => {
+          if (this.stoppingCapture) return;
           this.dismiss();
           if (hasText) target.onSend(text);
         },
       });
     }
     rows.push({
-      label: hasLlmKey ? "Continue" : "Continue (Needs LLM API key)",
-      dim: !hasLlmKey,
-      onSelect: () => {
-        if (hasLlmKey) this.startContinuation();
-      },
+      label: continuation === "needs-key" ? "Continue (Needs LLM API key)" : "Continue (or hold)",
+      dim: continuation !== "ready",
+      onSelect: () => this.startContinuation(false),
     });
     rows.push({ label: "Discard", dim: false, onSelect: () => this.dismiss() });
     return rows;
@@ -220,12 +287,12 @@ export class VoiceInputLayer implements Layer {
   paint(_ctx: LayerContext, paintBelow: () => GrayImage): GrayImage {
     const image = paintBelow();
     const inMenu = this.phase === "menu";
+    if (inMenu) this.menu.setItems(this.menuRows());
     paintInputDialog(image, {
       title: this.capturing && this.listening ? "Voice ●" : "Voice",
-      status: this.status,
+      status: this.stoppingCapture ? "Finishing transcription..." : this.status,
       text: this.displayText() || this.placeholderText(),
-      rows: inMenu ? this.menuRows() : [],
-      selectedRow: this.menuIndex,
+      menu: inMenu ? this.menu : null,
       hint: inMenu ? undefined : this.hintText(),
     });
     return image;
@@ -259,21 +326,19 @@ export class VoiceInputLayer implements Layer {
   }
 
   private handleMenuInput(event: InputEvent): void {
-    const rowCount = this.menuRows().length;
+    this.menu.setItems(this.menuRows());
     switch (event.type) {
       case "scroll-up":
-        this.menuIndex = (this.menuIndex + rowCount - 1) % rowCount;
-        this.actions.requestRender();
-        return;
       case "scroll-down":
-        this.menuIndex = (this.menuIndex + 1) % rowCount;
+        void this.menu.handleInput(event);
         this.actions.requestRender();
         return;
-      case "click": {
-        const row = this.menuRows()[this.menuIndex];
-        row?.onSelect();
+      case "click":
+        this.menu.selectedItem?.onSelect();
         return;
-      }
+      case "long-press":
+        this.startContinuation(true);
+        return;
       case "double-click":
         this.dismiss();
         return;
@@ -282,8 +347,11 @@ export class VoiceInputLayer implements Layer {
     }
   }
 
-  /** Continue selected: keep the message aside and record a follow-up. */
-  private startContinuation(): void {
+  /** Keep the message aside and record a follow-up. */
+  private startContinuation(held: boolean): void {
+    if (this.continuationStatus !== "ready") return;
+    this.continuationHeld = held;
+    this.acceptingTranscript = true;
     this.baseText = this.displayText().trim();
     this.finalizedText = "";
     this.liveText = "";
@@ -294,19 +362,22 @@ export class VoiceInputLayer implements Layer {
     this.actions.requestRender();
   }
 
-  /** Follow-up tap: stop the mic, then refine once the transcript finalizes. */
+  /** Stop the mic, then refine once the follow-up transcript finalizes. */
   private endContinuationCapture(): void {
     if (!this.capturing) return;
     this.capturing = false;
-    void this.actions.stopVoiceCapture();
-    this.status = "Refining...";
+    this.pendingFollowup = true;
+    this.status = "Finishing transcription...";
+    this.stopCapture(() => {
+      if (this.pendingFollowup) {
+        this.followupFinalizeTimer = setTimeout(() => this.beginRefine(), FOLLOWUP_FINALIZE_TIMEOUT_MS);
+      }
+    });
     this.actions.requestRender();
-    // The provider's committed transcript arrives shortly after stop; refine
-    // when it does, or after a timeout with whatever partials we have.
-    this.followupFinalizeTimer = setTimeout(() => this.beginRefine(), FOLLOWUP_FINALIZE_TIMEOUT_MS);
   }
 
   private beginRefine(): void {
+    this.pendingFollowup = false;
     if (this.followupFinalizeTimer !== null) {
       clearTimeout(this.followupFinalizeTimer);
       this.followupFinalizeTimer = null;
@@ -343,9 +414,10 @@ export class VoiceInputLayer implements Layer {
 
   /** Abort a continuation (mic or LLM stage) and restore the prior message. */
   private cancelContinuation(status: string): void {
+    this.acceptingTranscript = false;
     if (this.capturing) {
       this.capturing = false;
-      void this.actions.stopVoiceCapture();
+      this.stopCapture(() => {});
     }
     this.refineHandle?.cancel();
     this.refineHandle = null;
@@ -353,6 +425,7 @@ export class VoiceInputLayer implements Layer {
   }
 
   private backToMenu(text: string, status: string): void {
+    this.pendingFollowup = false;
     if (this.followupFinalizeTimer !== null) {
       clearTimeout(this.followupFinalizeTimer);
       this.followupFinalizeTimer = null;
@@ -360,12 +433,15 @@ export class VoiceInputLayer implements Layer {
     this.finalizedText = text;
     this.liveText = "";
     this.phase = "menu";
-    this.menuIndex = 0;
+    this.menu.select(0);
     this.status = status;
     this.actions.requestRender();
   }
 
   onRemoved(): void {
+    ++this.stopGeneration;
+    this.acceptingTranscript = false;
+    this.pendingFollowup = false;
     this.unsubscribeTranscript?.();
     this.unsubscribeTranscript = null;
     this.unsubscribeStatus?.();
@@ -387,6 +463,7 @@ export class VoiceInputLayer implements Layer {
       this.capturing = false;
       void this.actions.stopVoiceCapture();
     }
+    if (global.isIOS) voiceControlBridge.cancelPushToTalk();
     this.onClosed();
   }
 
@@ -414,10 +491,13 @@ export class VoiceInputLayer implements Layer {
   private hintText(): string {
     switch (this.phase) {
       case "capturing":
+        if (this.heldPress) return HELD_PRESS_HINT;
         return this.clickEndsCapture
           ? gestureHints([[GESTURE_CLICK, "done"], [GESTURE_DOUBLE_CLICK, "close"]])
           : `${GESTURE_DOUBLE_CLICK} close`;
       case "continuing":
+        if (!this.capturing) return `${GESTURE_DOUBLE_CLICK} cancel`;
+        if (this.continuationHeld) return HELD_PRESS_HINT;
         return gestureHints([[GESTURE_CLICK, "done"], [GESTURE_DOUBLE_CLICK, "cancel"]]);
       case "refining":
       default:
@@ -428,14 +508,14 @@ export class VoiceInputLayer implements Layer {
   private onTranscript(event: VoiceTranscriptEvent): void {
     // The refine stream owns the text buffers once it starts; a transcript
     // that trails in after that point is stale.
-    if (this.phase === "refining") return;
+    if (!this.acceptingTranscript || this.phase === "refining") return;
     if (event.isFinal) {
       const finalText = event.text.trim() || this.liveText.trim();
       if (finalText) {
         this.finalizedText = this.finalizedText ? `${this.finalizedText} ${finalText}` : finalText;
       }
       this.liveText = "";
-      if (this.phase === "continuing" && this.followupFinalizeTimer !== null) {
+      if (this.phase === "continuing" && this.pendingFollowup) {
         // The follow-up finalized; no need to keep waiting.
         this.beginRefine();
         return;

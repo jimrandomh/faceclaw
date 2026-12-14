@@ -1,0 +1,20 @@
+module FaceclawGraphics {
+  header "FaceclawGraphics.h"
+  header "FaceclawFontRenderer.h"
+  header "FaceclawSocket.h"
+  header "FaceclawSsh.h"
+  header "FaceclawLc3Decoder.h"
+  header "FaceclawSpeech.h"
+  header "FaceclawLocation.h"
+  header "FaceclawCalendar.h"
+  header "FaceclawAppleMusic.h"
+  header "FaceclawConfigPort.h"
+  header "FaceclawEvenHubWebView.h"
+  header "FaceclawCrypto.h"
+  header "FaceclawQrScanner.h"
+  header "FaceclawLoopbackRedirect.h"
+  header "FaceclawWebSignIn.h"
+  header "FaceclawResourceUsage.h"
+  header "FaceclawWatchBridge.h"
+  export *
+}

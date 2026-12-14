@@ -1,16 +1,18 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { wrapText } from "../../graphics/textwrap";
-import { clamp } from "../../util/numeric-util";
 import { InputEvent } from "../gestures";
 import { Layer, LayerContext, PaintBelow } from "../layers";
-import { drawSelectionHighlight, isMenuItemDisabled, MenuItem, MenuLayer, openModalMenu } from "../menu";
+import { isMenuItemDisabled, MenuItem, MenuLayer, openModalMenu } from "../menu";
+import { Menu } from "../menu-core";
 import { LIST_ROW_TEXT_INSET, lineStep, listRowHeight } from "../metrics";
 import { shell } from "../shell/shell";
+import type { Viewport } from "../viewport";
 
 /**
  * One left-column entry. `items` are the right-column rows (reusing the shared
- * MenuItem builders). `renderDetail`, when set, draws custom informational
+ * MenuItem builders); it may be a getter for rows that come and go with other
+ * settings, since the panel re-reads it on every paint. `renderDetail`, when set, draws custom informational
  * content (e.g. About) at the top of the pane and returns the pixel height it
  * consumed; the row list renders below it. Returning nothing claims the whole
  * pane (an info-only section).
@@ -26,11 +28,28 @@ export type SettingsSection = {
     height: number;
     ctx: LayerContext;
   }) => number | void;
+  /**
+   * Leave the section out of the list while this returns true. Re-read on
+   * every paint and input, for a section that only applies with some other
+   * setting (the paired glasses' type): the Settings window outlives changes
+   * to those.
+   */
+  hidden?: () => boolean;
 };
 
-const PAD = 8;
 const LEFT_W = 150;
+/** Between the left column's rows and the divider, and between the divider and the right column's content. */
+const DIVIDER_GAP_LEFT = 8;
+const DIVIDER_GAP_RIGHT = 14;
+/** How far a right-column row's selection box overhangs the column's content on the left. */
+const RIGHT_ROW_OVERHANG = 2;
+/** Gap between a row's selection box and the next row. */
+const ROW_GAP = 2;
+/** Horizontal inset of row text (and custom row content) from its selection box. */
+const ROW_TEXT_X = 10;
 const MAX_DESCRIPTION_LINES = 3;
+/** Rows a section's list keeps beside its detail while focus is in it (see detailCrowdsList). */
+const MIN_LIST_ROWS = 3;
 // A throwaway menu to satisfy MenuItem.onSelect's second parameter; the
 // settings items never use it (they act via ctx only).
 const NO_MENU = new MenuLayer(null, []);
@@ -45,101 +64,146 @@ export class SettingsPanelLayer implements Layer {
   // Watch swipes map onto the two columns: right goes into a section's
   // items, left comes back out (and out to the sidebar from the left column).
   readonly acceptsDirectional = true;
-  private leftIndex = 0;
-  private rightIndex = 0;
   private focus: "left" | "right" = "left";
-  private leftScroll = 0;
-  private rightScroll = 0;
+  private readonly leftMenu: Menu<SettingsSection>;
+  /** The highlighted section's items; unselected while focus is in the left column (a preview). */
+  private readonly rightMenu: Menu<MenuItem>;
+  /** The context of the paint in progress, handed to item render callbacks. */
+  private paintCtx: LayerContext | null = null;
 
-  constructor(private readonly sections: SettingsSection[]) {}
+  constructor(private readonly sections: SettingsSection[]) {
+    this.leftMenu = new Menu<SettingsSection>({
+      items: sections.filter((section) => !section.hidden?.()),
+      wrap: true,
+      rowGap: ROW_GAP,
+      highlight: { radius: 6 },
+      getHeight: () => listRowHeight(getDefaultSmallFont()),
+      draw: ({ image, item, x, y, selected }) => {
+        image.drawText(getDefaultSmallFont(), x + ROW_TEXT_X, y + LIST_ROW_TEXT_INSET, item.label, selected ? 255 : 200);
+      },
+    });
+    this.rightMenu = new Menu<MenuItem>({
+      items: this.section().items,
+      selectedIndex: null,
+      wrap: true,
+      rowGap: ROW_GAP,
+      highlight: { radius: 6 },
+      getHeight: () => listRowHeight(getDefaultSmallFont()),
+      // A heading (menuHeadingItem) labels the rows under it; the highlight skips it.
+      isSelectable: (item) => !item.heading,
+      draw: ({ image, item, x, y, width, height, selected }) => {
+        const disabled = isMenuItemDisabled(item);
+        if (item.render) {
+          item.render({
+            image,
+            x: x + ROW_TEXT_X,
+            y,
+            width: width - ROW_TEXT_X - 8,
+            height: height - 1,
+            selected,
+            disabled,
+            text: item.label,
+            ctx: this.paintCtx!,
+          });
+        } else {
+          image.drawText(getDefaultSmallFont(), x + ROW_TEXT_X, y + LIST_ROW_TEXT_INSET, item.label,
+            disabled ? 70 : selected ? 255 : 200);
+        }
+      },
+    });
+  }
 
   private section(): SettingsSection {
-    return this.sections[clamp(this.leftIndex, 0, this.sections.length - 1)]!;
+    return this.leftMenu.selectedItem ?? this.sections[0]!;
+  }
+
+  /**
+   * Bring the left column in line with which sections are hidden now. The
+   * highlight stays on its section; if that one just went away it moves to
+   * the list's start, with focus back in the left column.
+   */
+  private syncSections(): void {
+    const visible = this.sections.filter((section) => !section.hidden?.());
+    const shown = this.leftMenu.items;
+    if (visible.length === shown.length && visible.every((section, index) => section === shown[index])) return;
+    const selected = this.leftMenu.selectedItem;
+    const index = selected ? visible.indexOf(selected) : -1;
+    this.leftMenu.setItems(visible, Math.max(0, index));
+    if (index < 0) {
+      this.focus = "left";
+      this.resetRight();
+    }
   }
 
   /** Select a left-column section by label (deep link, e.g. from an app's menu). */
   focusSection(label: string): void {
-    const index = this.sections.findIndex((section) => section.label === label);
+    this.syncSections();
+    const index = this.leftMenu.items.findIndex((section) => section.label === label);
     if (index < 0) return;
-    this.leftIndex = index;
+    this.leftMenu.select(index);
     this.focus = "left";
     this.resetRight();
   }
 
+  /**
+   * Bring both columns in line with what the sections offer now: which are
+   * hidden, and the highlighted one's rows (re-read, since they may come and
+   * go with other state). Returns those rows.
+   */
+  private syncItems(): MenuItem[] {
+    this.syncSections();
+    const items = this.section().items;
+    this.rightMenu.setItems(items);
+    return items;
+  }
+
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const viewport = ctx.stack.getBaseSize();
+    const { width, height, padding } = viewport;
     const image = new GrayImage(width, height, 0);
     const appFocused = ctx.stack.isFocused();
-
-    this.leftIndex = clamp(this.leftIndex, 0, this.sections.length - 1);
+    const rightItems = this.syncItems();
     const section = this.section();
-    const rightItems = section.items;
-    this.rightIndex = clamp(this.rightIndex, 0, Math.max(0, rightItems.length - 1));
 
-    const rowH = listRowHeight(font);
-    const top = PAD;
-    const listBottom = height - PAD;
+    // Fixed content keeps the padding suggested for the window's edges. The
+    // two lists scroll, so they run to the top and bottom edges themselves,
+    // with that padding inside them (before the first row, after the last).
+    const { top, bottom: listBottom, divX, rightX, rightW } = panelColumns(viewport);
 
     // Left column: section labels.
-    const leftRows = Math.max(1, ((listBottom - top) / rowH) | 0);
-    this.leftScroll = clampScroll(this.leftIndex, this.leftScroll, leftRows, this.sections.length);
-    for (let i = this.leftScroll; i < Math.min(this.sections.length, this.leftScroll + leftRows); i++) {
-      const rowY = top + (i - this.leftScroll) * rowH;
-      const selected = i === this.leftIndex;
-      if (selected) {
-        drawSelectionHighlight(image, PAD - 2, rowY, LEFT_W, rowH - 2, appFocused && this.focus === "left", 6);
-      }
-      image.drawText(font, PAD + 8, rowY + LIST_ROW_TEXT_INSET, this.sections[i]!.label, selected ? 255 : 200);
-    }
+    this.leftMenu.paint(image, { x: padding.left, y: 0, width: LEFT_W, height, padTop: padding.top, padBottom: padding.bottom },
+      appFocused && this.focus === "left");
 
     // Column divider (a light rule, not a full border).
-    const divX = PAD + LEFT_W + 6;
     image.drawLine(divX, top, divX, listBottom, 40);
 
     // Right column: the highlighted section's contents.
-    const rightX = divX + 14;
-    const rightW = width - rightX - PAD;
     let rightTop = top;
-    if (section.renderDetail) {
+    if (section.renderDetail && !this.detailCrowdsList(section, ctx, font, { x: rightX, y: top, width: rightW, height: listBottom - top })) {
       const used = section.renderDetail({ image, x: rightX, y: top, width: rightW, height: listBottom - top, ctx });
       rightTop = typeof used === "number" ? Math.min(top + used, listBottom) : listBottom;
     }
     if (rightItems.length && rightTop < listBottom) {
       // Once focus is in the right column, the selected item's extended
       // description (when it has one) is drawn over the bottom of the pane by
-      // the companion SettingsDescriptionOverlayLayer. The row list keeps the
-      // full column height — rows the description band covers are drawn and
-      // partially occluded by the overlay's plane — but the scroll clamp uses
-      // the shrunk height so the selected row always stays clear of it.
-      const descriptionH = this.descriptionHeight(font, rightW);
-      const clampRows = Math.max(1, ((listBottom - descriptionH - rightTop) / rowH) | 0);
-      const rightRows = Math.max(1, ((listBottom - rightTop) / rowH) | 0);
-      this.rightScroll = clampScroll(this.rightIndex, this.rightScroll, clampRows, rightItems.length);
-      for (let i = this.rightScroll; i < Math.min(rightItems.length, this.rightScroll + rightRows); i++) {
-        const item = rightItems[i]!;
-        const rowY = rightTop + (i - this.rightScroll) * rowH;
-        // A selection only appears once focus is in the right column; before
-        // that the pane is a preview of what tapping would open.
-        const selected = this.focus === "right" && i === this.rightIndex;
-        const disabled = isMenuItemDisabled(item);
-        if (selected) {
-          drawSelectionHighlight(image, rightX - 2, rowY, rightW + 2, rowH - 2, appFocused, 6);
-        }
-        if (item.render) {
-          item.render({
-            image,
-            x: rightX + 8,
-            y: rowY,
-            width: rightW - 16,
-            height: rowH - 3,
-            selected,
-            disabled,
-            text: item.label,
-            ctx,
-          });
-        } else {
-          image.drawText(font, rightX + 8, rowY + LIST_ROW_TEXT_INSET, item.label, disabled ? 70 : selected ? 255 : 200);
+      // the companion SettingsDescriptionOverlayLayer. The list stops above
+      // that band, so the selected row always stays clear of it. Under a
+      // detail, and above that band, the list ends short of the window's
+      // edge, where it needs no padding of its own.
+      const description = this.descriptionHeight(font, rightW);
+      const fromEdge = rightTop === top;
+      const listTop = fromEdge ? 0 : rightTop;
+      const listEnd = description ? listBottom - description : height;
+      if (listEnd > rightTop) {
+        this.paintCtx = ctx;
+        try {
+          this.rightMenu.paint(image, {
+            x: rightX - RIGHT_ROW_OVERHANG, y: listTop, width: rightW + RIGHT_ROW_OVERHANG, height: listEnd - listTop,
+            padTop: fromEdge ? padding.top : 0, padBottom: description ? 0 : padding.bottom,
+          }, appFocused);
+        } finally {
+          this.paintCtx = null;
         }
       }
     }
@@ -147,11 +211,32 @@ export class SettingsPanelLayer implements Layer {
     return image;
   }
 
+  /**
+   * Whether the section's detail (About's blurb, the watch status) would
+   * leave its rows less than MIN_LIST_ROWS while focus is in them, as on a
+   * short screen (the RayNeo iO's): the list then takes the whole pane, the
+   * detail staying in the preview. Measured by drawing the detail on a
+   * scratch image.
+   */
+  private detailCrowdsList(
+    section: SettingsSection,
+    ctx: LayerContext,
+    font: UiFont,
+    pane: { x: number; y: number; width: number; height: number },
+  ): boolean {
+    if (this.focus !== "right" || !section.items.length || !section.renderDetail) return false;
+    const scratch = new GrayImage(pane.x + pane.width, pane.y + pane.height, 0);
+    const used = section.renderDetail({ image: scratch, ...pane, ctx });
+    if (typeof used !== "number") return false;
+    const rows = Math.min(MIN_LIST_ROWS, section.items.length);
+    const room = pane.height - used - this.descriptionHeight(font, pane.width);
+    return room < rows * (listRowHeight(font) + ROW_GAP);
+  }
+
   /** The selected item's wrapped help text, or [] when none applies. */
   private descriptionLines(font: UiFont, rightW: number): string[] {
     if (this.focus !== "right") return [];
-    const items = this.section().items;
-    const item = items[clamp(this.rightIndex, 0, Math.max(0, items.length - 1))];
+    const item = this.rightMenu.selectedItem;
     if (!item?.description) return [];
     return wrapText(font, item.description, rightW - 4).slice(0, MAX_DESCRIPTION_LINES);
   }
@@ -164,16 +249,16 @@ export class SettingsPanelLayer implements Layer {
   /**
    * Draw the selected item's help text band (separator + text on an opaque
    * background) at the bottom of the right column. Called by the companion
-   * overlay layer with the overlay's own canvas: as a separate plane its
-   * raster covers the row list's glyphs, so it can partially occlude a row —
-   * which raster drawn into the panel's own image cannot do.
+   * overlay layer with the overlay's own canvas, so the band stays above
+   * whatever the panel paints (including a section's detail content).
    */
   paintDescriptionOverlay(image: GrayImage, ctx: LayerContext): void {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
-    const listBottom = height - PAD;
-    const rightX = PAD + LEFT_W + 6 + 14;
-    const rightW = width - rightX - PAD;
+    const { bottom: listBottom, rightX, rightW } = panelColumns(ctx.stack.getBaseSize());
+    // The overlay paints before the panel under it, so this is the frame's
+    // first look at the rows: without it, a row that came or went by itself
+    // (no input) would leave the previous selection's text here.
+    this.syncItems();
     const lines = this.descriptionLines(font, rightW);
     if (!lines.length) return;
     const top = listBottom - (lines.length * lineStep(font) + 10);
@@ -186,18 +271,16 @@ export class SettingsPanelLayer implements Layer {
   }
 
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
+    this.syncSections();
+    const scroll = scrollEventFor(event);
     if (this.focus === "left") {
+      if (scroll) {
+        const before = this.leftMenu.selectedIndex;
+        await this.leftMenu.handleInput(scroll);
+        if (this.leftMenu.selectedIndex !== before) this.resetRight();
+        return;
+      }
       switch (event.type) {
-        case "scroll-up":
-        case "swipe-up":
-          this.leftIndex = (this.leftIndex + this.sections.length - 1) % this.sections.length;
-          this.resetRight();
-          return;
-        case "scroll-down":
-        case "swipe-down":
-          this.leftIndex = (this.leftIndex + 1) % this.sections.length;
-          this.resetRight();
-          return;
         case "click":
         case "swipe-right":
           // Only enter sections that have something interactive on the right.
@@ -215,36 +298,53 @@ export class SettingsPanelLayer implements Layer {
       }
     }
 
-    const items = this.section().items;
+    if (scroll) {
+      await this.rightMenu.handleInput(scroll);
+      return;
+    }
     switch (event.type) {
-      case "scroll-up":
-      case "swipe-up":
-        if (items.length) this.rightIndex = (this.rightIndex + items.length - 1) % items.length;
-        return;
-      case "scroll-down":
-      case "swipe-down":
-        if (items.length) this.rightIndex = (this.rightIndex + 1) % items.length;
-        return;
       case "click":
-      case "swipe-right":
-        if (items.length) {
-          const item = items[clamp(this.rightIndex, 0, items.length - 1)]!;
-          if (!isMenuItemDisabled(item)) await item.onSelect(ctx, NO_MENU);
-        }
+      case "swipe-right": {
+        const item = this.rightMenu.selectedItem;
+        if (item && !isMenuItemDisabled(item)) await item.onSelect(ctx, NO_MENU);
         return;
+      }
       case "double-click":
       case "swipe-left":
+        // Back to a preview: the right column keeps its scroll but shows no selection.
         this.focus = "left";
+        this.rightMenu.select(null);
         return;
       default:
         return;
     }
   }
 
+  /** Show the highlighted section's items from the top, selected on the first only when focus is there. */
   private resetRight(): void {
-    this.rightIndex = 0;
-    this.rightScroll = 0;
+    this.rightMenu.setItems(this.section().items, this.focus === "right" ? 0 : null);
+    this.rightMenu.scrollTop = 0;
   }
+}
+
+/**
+ * The panel's fixed geometry in a viewport: the rows fixed content spans
+ * (inside the padding suggested for the top and bottom edges), the divider's
+ * x, and the right column's content span. The left column's rows start at
+ * the left edge's padding; the right column ends at the right edge's.
+ */
+function panelColumns(viewport: Viewport): { top: number; bottom: number; divX: number; rightX: number; rightW: number } {
+  const { width, height, padding } = viewport;
+  const divX = padding.left + LEFT_W + DIVIDER_GAP_LEFT;
+  const rightX = divX + DIVIDER_GAP_RIGHT;
+  return { top: padding.top, bottom: height - padding.bottom, divX, rightX, rightW: width - rightX - padding.right };
+}
+
+/** Scroll and watch swipe-up/down both move a column's selection. */
+function scrollEventFor(event: InputEvent): InputEvent | null {
+  if (event.type === "scroll-up" || event.type === "swipe-up") return { ...event, type: "scroll-up" } as InputEvent;
+  if (event.type === "scroll-down" || event.type === "swipe-down") return { ...event, type: "scroll-down" } as InputEvent;
+  return null;
 }
 
 /**
@@ -275,13 +375,4 @@ export class SettingsDescriptionOverlayLayer implements Layer {
  */
 export function openSettingsSubMenu(ctx: LayerContext, title: string, items: MenuItem[]): void {
   openModalMenu(ctx, title, items);
-}
-
-function clampScroll(selected: number, scroll: number, visible: number, count: number): number {
-  if (selected < scroll) {
-    scroll = selected;
-  } else if (selected >= scroll + visible) {
-    scroll = selected - visible + 1;
-  }
-  return clamp(scroll, 0, Math.max(0, count - visible));
 }

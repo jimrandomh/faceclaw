@@ -6,25 +6,30 @@
  *
  * Glasses-first: launching does NOT take over the phone screen. The phone
  * stays on the Faceclaw dashboard; an app's phone UI is shown on demand
- * (window menu -> "Show phone UI"), overlaying the dashboard, and the Back
- * button returns to it. Apps are kept alive until explicitly closed (no memory
- * eviction yet).
+ * (window menu -> "Show phone UI", or the app-icon button in the bar under the
+ * phone's mirror while the app is foreground on the glasses), overlaying the
+ * dashboard, and the Back button or the overlay's close button returns to it.
+ * Apps are kept alive until explicitly closed (no memory eviction yet).
  */
-import { Application } from "@nativescript/core";
+import { Application, type ImageSource } from "@nativescript/core";
 import { type AppContext } from "../app-definition";
 import {
   appFilesDirPath,
   deletePathRecursively,
-  readBinaryFile,
-  writeBinaryFile,
 } from "../../native/file-access";
-import { parseEhpk, parseManifest, utf8Decode, type EvenHubManifest } from "./ehpk";
+import { type EvenHubManifest } from "./ehpk";
+import { unpackRuntime } from "./unpack-runtime";
 import { type EvenHubPermission } from "./permissions";
 import { EvenHubSession } from "./session";
 import { createEvenHubWindow } from "./evenhub-window";
+import { liveDeviceStatusSource } from "./device-status-source";
 import { createEvenHubWebView, type EvenHubWebView } from "./webview";
+import { closeEvenHubCard } from "./widget/card-window";
 import { shell } from "../../ui/shell/shell";
+import { GrayImage } from "../../graphics/image";
+import { grayImageToWhiteIconSource } from "../../native/gray-image-preview";
 import {
+  readEvenHubPackageManifest,
   installedEvenHubAppId,
   installedEvenHubPackagePath,
   type InstalledEvenHubApp,
@@ -36,12 +41,31 @@ type RunningApp = {
   packageId: string;
   session: EvenHubSession;
   webView: EvenHubWebView;
+  /** The app's icon for the phone's button bar, rendered on first use. */
+  phoneIcon?: ImageSource | null;
 };
+
+/** The button under the phone's mirror that opens the foreground app's phone UI. */
+export type PhoneUiButton = { windowId: string; title: string; icon: ImageSource | null };
+
+/** Pixel size the button's icon is rendered at (~21dp at xxhdpi; shown at 20dp). */
+const PHONE_ICON_SIZE = 63;
 
 const running = new Map<string, RunningApp>();
 let nextSerial = 1;
 let phoneShownWindowId: string | null = null;
 let backHandlerRegistered = false;
+const phoneShownListeners = new Set<() => void>();
+
+/** Called whenever an app's phone UI is shown or hidden. Returns an unsubscribe. */
+export function onPhoneShownChanged(listener: () => void): () => void {
+  phoneShownListeners.add(listener);
+  return () => phoneShownListeners.delete(listener);
+}
+
+function notifyPhoneShownChanged(): void {
+  for (const listener of phoneShownListeners) listener();
+}
 
 /** Intercept Android Back while an app's phone UI is overlaying the dashboard. */
 function ensureBackHandler(): void {
@@ -64,18 +88,6 @@ export async function launchPackage(
   ehpkPath: string,
   options: { appId?: string; singleton?: boolean } = {},
 ): Promise<void> {
-  const data = readBinaryFile(ehpkPath);
-  if (!data) {
-    ctx.appendLog(`evenhub: could not read ${ehpkPath}`);
-    return;
-  }
-  const archive = parseEhpk(data);
-  const appJson = archive.files.get("app.json");
-  if (!appJson) {
-    ctx.appendLog("evenhub: package has no app.json");
-    return;
-  }
-  const manifest = parseManifest(utf8Decode(appJson));
   const appId = options.appId ?? "evenhub";
   if (options.singleton) {
     const existing = Array.from(running.values()).find((app) => app.appId === appId);
@@ -86,18 +98,19 @@ export async function launchPackage(
     }
   }
 
-  // Unpack fresh into app-private storage, keyed by package id.
+  const manifest = readEvenHubPackageManifest(ehpkPath);
+  if (!manifest) throw new Error('Could not read the EHPK manifest.');
+  // Unpack off the iOS UI thread; reserve a unique directory before awaiting.
   const safeId = manifest.packageId.replace(/[^A-Za-z0-9._-]/g, "_");
-  const baseDir = `${appFilesDirPath()}/evenhub-apps/${safeId}`;
-  deletePathRecursively(baseDir);
-  for (const [name, content] of Array.from(archive.files)) {
-    if (!writeBinaryFile(`${baseDir}/${name}`, content)) {
-      ctx.appendLog(`evenhub: failed to write ${name}`);
-      return;
-    }
-  }
-
-  await startApp(ctx, manifest, `${baseDir}/dist`, "", appId);
+  if (!safeId || safeId === '.' || safeId === '..') throw new Error('Invalid EHPK package ID');
+  const baseDir = `${appFilesDirPath()}/evenhub-apps/${safeId}${global.isIOS ? `-${Date.now()}-${nextSerial++}` : ''}`;
+  const started = Date.now();
+  ctx.appendLog(`evenhub: unpacking ${manifest.name}`);
+  try {
+    const loadedManifest = await unpackRuntime(ehpkPath, baseDir);
+    ctx.appendLog(`evenhub: unpacked ${loadedManifest.name} in ${Date.now() - started} ms`);
+    await startApp(ctx, loadedManifest, `${baseDir}/dist`, "", appId, global.isIOS ? () => deletePathRecursively(baseDir) : undefined);
+  } catch (error) { deletePathRecursively(baseDir); throw error; }
 }
 
 /**
@@ -111,9 +124,11 @@ async function startApp(
   distDir: string,
   remoteUrl: string,
   appId: string,
+  cleanup?: () => void,
 ): Promise<void> {
   const windowId = `evenhub:app:${nextSerial++}`;
-  const session = new EvenHubSession(manifest, distDir, ctx.appendLog, remoteUrl);
+  const session = new EvenHubSession(manifest, distDir, ctx.appendLog, remoteUrl,
+    payload => ctx.actions.playBuzzerSequence(payload), liveDeviceStatusSource);
   const webView = createEvenHubWebView(session);
   session.attachWebView({
     evaluateJs: webView.evaluateJs,
@@ -121,8 +136,10 @@ async function startApp(
       if (phoneShownWindowId === windowId) {
         webView.hideOnPhone();
         phoneShownWindowId = null;
+        notifyPhoneShownChanged();
       }
       webView.destroy();
+      cleanup?.();
       running.delete(windowId);
     },
   });
@@ -130,9 +147,11 @@ async function startApp(
   ensureBackHandler();
   ctx.appendLog(`evenhub: launching ${manifest.name} ${manifest.version} (${manifest.packageId})`);
 
-  await ctx.launchInProcessApp(windowId, `window:${windowId}`, (options) =>
-    createEvenHubWindow(windowId, appId, session, options, () => showOnPhone(windowId)),
-  );
+  try {
+    await ctx.launchInProcessApp(windowId, `window:${windowId}`, (options) =>
+      createEvenHubWindow(windowId, appId, session, options, () => showOnPhone(windowId), () => ctx.requestShellRender()),
+    );
+  } catch (error) { session.close(); throw error; }
 }
 
 /**
@@ -198,27 +217,49 @@ export function launchInstalledPackage(ctx: AppContext, app: InstalledEvenHubApp
   });
 }
 
-/** Close every running instance before an installed package is removed. */
+/** Close every running instance, and the card's window, before an installed package is removed or replaced. */
 export function closeRunningPackage(packageId: string): void {
   const windowIds = Array.from(running.values())
     .filter((app) => app.packageId === packageId)
     .map((app) => app.windowId);
   for (const windowId of windowIds) shell.closeWindow(windowId);
+  closeEvenHubCard(packageId);
 }
 
 /** Overlay one app's phone UI over the dashboard (from its window menu). */
 export function showOnPhone(windowId: string): void {
   const app = running.get(windowId);
   if (!app) return;
-  app.webView.showOnPhone();
+  if (phoneShownWindowId && phoneShownWindowId !== windowId) hidePhone();
+  app.webView.showOnPhone(hidePhone);
   phoneShownWindowId = windowId;
+  notifyPhoneShownChanged();
 }
 
-/** Return the phone to the dashboard (Back, or the shown app closing). */
+/** Return the phone to the dashboard (Back, the close button, or the shown app closing). */
 export function hidePhone(): void {
   if (!phoneShownWindowId) return;
   running.get(phoneShownWindowId)?.webView.hideOnPhone();
   phoneShownWindowId = null;
+  notifyPhoneShownChanged();
+}
+
+/**
+ * The foreground glasses window, when it is an EvenHub app whose phone UI
+ * isn't showing: the bar under the phone's mirror then offers a button to show it.
+ */
+export function phoneUiButton(): PhoneUiButton | null {
+  const window = shell.foregroundWindow();
+  const app = window ? running.get(window.windowId) : undefined;
+  if (!window || !app || phoneShownWindowId === app.windowId) return null;
+  if (app.phoneIcon === undefined) {
+    // The same artwork as the glasses sidebar (installed icon, else the
+    // generic package icon), drawn white; the button's stylesheet tints it.
+    const image = new GrayImage(PHONE_ICON_SIZE, PHONE_ICON_SIZE, 0);
+    window.drawIcon(image, 0, 0, PHONE_ICON_SIZE);
+    app.phoneIcon = grayImageToWhiteIconSource(image);
+  }
+  return { windowId: app.windowId, title: window.title, icon: app.phoneIcon };
 }
 
 export function runningAppCount(): number {

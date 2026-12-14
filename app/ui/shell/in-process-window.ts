@@ -5,10 +5,10 @@ import { beginRenderPass, endRenderPass } from "../../util/render-freshness";
 import { InputEvent } from "../gestures";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../layers";
 import { type MenuItem } from "../menu";
-import { WindowMenuLayer } from "../window-menu";
+import { ContextMenuLayer, isWindowMenuLayer } from "../window-menu";
 import { windowIcon } from "./chrome-layer";
 import { type IconName } from "../../graphics/icons";
-import { appViewportSize, type WindowHeightMode } from "./geometry";
+import { appViewport, setAppImmersive, type WindowHeightMode } from "./geometry";
 import { shell, type ShellWindow } from "./shell";
 
 /**
@@ -30,20 +30,30 @@ export type InProcessWindowOptions = {
   closeable: boolean;
   /** Window height: the standard 288px band ("min", default) or full screen ("max"). */
   heightMode?: WindowHeightMode;
+  /** Open immersive: the whole panel, without the status bar (see geometry.ts isImmersive). */
+  immersive?: boolean;
   /**
-   * The window's tap-then-hold context menu: app-specific entries only (the
-   * shared Focus app switcher / Voice input / Close window entries live in
-   * the shell's system menu, on long-press). Called at open time, so the
-   * items can reflect current app state. Omitted or empty means the window
-   * has no menu of its own, and tap-then-hold opens the system menu instead.
+   * The window's own entries in the context menu (tap-then-hold), which
+   * shows them beside the System column every window shares. Called at open
+   * time, so the items can reflect current app state. Omitted or empty
+   * means the window has none, and the menu shows the System column alone.
    */
   menuItems?: () => MenuItem[];
-  /** Dedicated chat gestures: click menu, hold microphone, tap-hold system menu. */
+  /**
+   * Dedicated chat gestures: the window takes long-press for its microphone
+   * (held to talk), and a click on its base layer opens the context menu too.
+   */
   holdToTalk?: boolean;
   isVoiceCapturing?: () => boolean;
-  onSystemMenuOpened?: () => void;
-  onAppMenuOpened?: () => void;
+  /** The context menu is about to open over the window. */
+  onContextMenuOpened?: () => void;
   setScreenOn?: ShellWindow["setScreenOn"];
+  /** See ShellWindow.keepsScreenOn. */
+  keepsScreenOn?: ShellWindow["keepsScreenOn"];
+  /** See ShellWindow.restoresApp. */
+  restoresApp?: boolean;
+  /** The window came to or left the foreground (after its surface visibility follows). */
+  onForegroundChanged?: (foreground: boolean) => void;
   /** Shared actions; requestRender is rebound to this window's render. */
   actions: LayerActions;
   /**
@@ -69,6 +79,12 @@ export type InProcessWindow = {
   requestRender: () => void;
   /** Change the window's height band at runtime (resizes the viewport + surface). */
   setHeightMode: (mode: WindowHeightMode) => void;
+  /**
+   * Enter or leave immersive mode at runtime (resizes the viewport +
+   * surface). It is per app (geometry.ts isImmersive), so an app with several
+   * windows switches them all.
+   */
+  setImmersive: (immersive: boolean) => void;
 };
 
 /** The controller-provided plumbing common to every in-process app window. */
@@ -98,10 +114,12 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
   // Handed to app code as a bare callback, so it takes no arguments.
   const requestRender = () => renderInNewFrame(0);
   let heightMode = options.heightMode ?? "min";
+  setAppImmersive(options.appId, options.immersive ?? false);
+  const viewportSize = () => appViewport(heightMode, options.appId);
   const stack = new LayerStack(
     options.baseLayer,
     { ...options.actions, requestRender },
-    appViewportSize(heightMode),
+    viewportSize(),
     () => shell.isWindowFocused(options.windowId),
   );
 
@@ -136,19 +154,20 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     }
   }
 
-  const appMenuItems = () => options.menuItems?.() ?? [];
+  /** Whether the context menu, or a menu opened from it, is the layer input reaches. */
+  const menuOnTop = () => stack.topMatches(isWindowMenuLayer);
 
-  // The window's tap-then-hold menu: the app's own entries, or the shell's
-  // system menu when it has none (so both gestures land on the same menu).
-  const openWindowMenu = () => {
-    if (stack.topMatches((layer) => layer instanceof WindowMenuLayer)) return;
-    const items = appMenuItems();
-    if (!items.length) {
-      shell.openSystemMenu(options.windowId);
-      return;
-    }
-    options.onAppMenuOpened?.();
-    stack.push(new WindowMenuLayer(options.title, items, options.holdToTalk));
+  // The context menu: the app's own entries beside the System column, whose
+  // picked entry the shell performs.
+  const openContextMenu = () => {
+    options.onContextMenuOpened?.();
+    stack.push(new ContextMenuLayer(
+      options.title,
+      options.menuItems?.() ?? [],
+      shell.systemMenuEntries(options.windowId),
+      (action) => shell.runSystemMenuAction(options.windowId, action),
+    ));
+    shell.noteContextMenuOpened(options.windowId);
   };
 
   const window: ShellWindow = {
@@ -160,13 +179,17 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     // The window's own LayerStack decides per layer whether a swipe is
     // directional or falls back to click / double-click.
     acceptsDirectional: true,
-    holdToTalk: options.holdToTalk,
+    // A chat window's hold is its microphone's.
+    claimsLongPress: options.holdToTalk ? () => true : undefined,
+    contextMenuOpen: menuOnTop,
     isVoiceCapturing: options.isVoiceCapturing,
+    keepsScreenOn: options.keepsScreenOn,
+    restoresApp: options.restoresApp,
     setScreenOn: options.setScreenOn,
     heightMode,
-    hasAppMenu: () => appMenuItems().length > 0,
     close: () => {
       closed = true;
+      setAppImmersive(options.appId, false);
       // Fire onRemoved for any pushed layers so they release resources (e.g. a
       // demo that enabled a hardware stream) even when closed from within.
       stack.clearToBase();
@@ -175,23 +198,23 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     },
     drawIcon: options.drawIcon ?? windowIcon(options.icon, options.iconLetter),
     handleInput: async (event, frameId) => {
-      // The shell opened its system menu over this window; close our own
-      // context menu so the two never stack. Never forwarded to app layers.
+      // The shell drew the System entries over this window itself (it took
+      // the window not to be answering): close our own context menu (and
+      // any menus open from it) so the two never stack. Never forwarded to
+      // app layers.
       if (event.type === "system-menu-opened") {
-        options.onSystemMenuOpened?.();
-        if (stack.popIfTop((layer) => layer instanceof WindowMenuLayer)) {
-          requestRender();
-        }
+        let closedMenu = false;
+        while (stack.popIfTop(isWindowMenuLayer)) closedMenu = true;
+        if (closedMenu) requestRender();
         return;
       }
-      // The default tap-then-hold response: the window menu (or the system
-      // menu in its place). Handled here (not per-layer) so it works over
-      // submenus and app content alike. A plain long-press never arrives:
-      // the shell keeps it for the system menu (no in-process window claims
-      // it).
-      if ((!options.holdToTalk && event.type === "short-then-long-press") ||
+      // Tap-then-hold opens the context menu. Handled here (not per-layer)
+      // so it works over whatever the app is showing. With the menu (or one
+      // opened from it) already up, the gesture is the menu's own: it moves
+      // between the context menu's columns, as a long-press then does.
+      if ((event.type === "short-then-long-press" && !menuOnTop()) ||
           (options.holdToTalk && event.type === "click" && stack.isAtBase())) {
-        openWindowMenu();
+        openContextMenu();
         await render(frameId);
         return;
       }
@@ -205,10 +228,11 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     },
     requestRender,
     relayout: () => {
-      stack.setBaseSize(appViewportSize(heightMode));
+      stack.setBaseSize(viewportSize());
       options.reconfigureSurface?.(heightMode);
       requestRender();
     },
+    layoutSize: () => stack.getBaseSize(),
     hitTest: async (x, y) => {
       const handled = await stack.hitTest(x, y);
       if (handled) requestRender();
@@ -218,17 +242,24 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     onFocus: options.onFocus,
     setForeground: (foreground) => {
       options.setSurfaceVisible(foreground);
+      options.onForegroundChanged?.(foreground);
     },
+  };
+  const resize = () => {
+    stack.setBaseSize(viewportSize());
+    options.reconfigureSurface?.(heightMode);
+    requestRender();
   };
   const setHeightMode = (mode: WindowHeightMode) => {
     if (heightMode === mode) return;
     heightMode = mode;
     window.heightMode = mode;
-    stack.setBaseSize(appViewportSize(mode));
-    options.reconfigureSurface?.(mode);
-    requestRender();
+    resize();
   };
-  return { window, stack, requestRender, setHeightMode };
+  const setImmersive = (immersive: boolean) => {
+    if (!closed && setAppImmersive(options.appId, immersive)) resize();
+  };
+  return { window, stack, requestRender, setHeightMode, setImmersive };
 }
 
 /**

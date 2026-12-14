@@ -2,8 +2,8 @@ import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage } from "../../graphics/image";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { type InputEvent } from "../../ui/gestures";
-import { drawSelectionHighlight } from "../../ui/menu";
-import { tightRowHeight } from "../../ui/metrics";
+import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
+import { centeredTextY, tightRowHeight } from "../../ui/metrics";
 import {
   cancelBandwidthBenchmark,
   getBandwidthBenchmarkStatus,
@@ -14,6 +14,9 @@ import {
 const MESSAGE_SIZES = [250, 500, 1000, 2000, 3800];
 const WINDOW_SIZES = [1, 2, 3, 4, 6];
 const LINK_MODES = ["Current", "Request HIGH", "Request 2M", "HIGH + 2M"];
+// CoreBluetooth has no connection-priority or PHY request API (iOS's
+// prepareBenchmarkLink is a no-op), so iOS always runs on the current link.
+const LINK_REQUESTS_SUPPORTED = !global.isIOS;
 const DURATION_MS = 15_000;
 // After painting the "running" screen, wait for that frame to reach the
 // glasses before the benchmark blocks normal image sends — otherwise the
@@ -24,11 +27,15 @@ const POLL_INTERVAL_MS = 500;
 // timeout drain + slack).
 const POLL_DEADLINE_MS = DURATION_MS + 15_000;
 
-const HEADER_HEIGHT = 30;
-const LIST_X = 20;
-const VALUE_X = 150;
+/** The title band: the rows and the run's text start this far below the top edge's padding. */
+const HEADER_HEIGHT = 22;
+/** Horizontal inset of a row's text from its highlight box; the title and the text under the rows line up with it. */
+const ROW_TEXT_INSET = 6;
+/** A row's value column, from its label's left edge. */
+const VALUE_OFFSET_X = 130;
 
 type Phase = "config" | "arming" | "running" | "done";
+type ConfigRow = "size" | "window" | "link" | "start";
 
 /**
  * BLE bandwidth benchmark: pick a message size and pipeline window, stream
@@ -38,7 +45,14 @@ type Phase = "config" | "arming" | "running" | "done";
  */
 export class BandwidthBenchmarkLayer implements Layer {
   private phase: Phase = "config";
-  private selectedRow = 0; // size, window, link preference, start
+  private readonly menu = new Menu<ConfigRow>({
+    items: LINK_REQUESTS_SUPPORTED ? ["size", "window", "link", "start"] : ["size", "window", "start"],
+    wrap: false,
+    rowGap: 1,
+    highlight: { radius: 4 },
+    getHeight: () => tightRowHeight(getDefaultSmallFont()) + 4,
+    draw: (args) => this.drawRow(args),
+  });
   private sizeIndex = 2;
   private windowIndex = 2;
   private linkModeIndex = 0;
@@ -115,47 +129,43 @@ export class BandwidthBenchmarkLayer implements Layer {
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
-    const { width, height } = ctx.stack.getBaseSize();
+    const { width, height, padding } = ctx.stack.getBaseSize();
     const image = new GrayImage(width, height, 0);
+    // The rows' highlight boxes span the window inside the padding suggested
+    // for its side edges, and the title sits at the top edge's; the page's
+    // text shares the rows' text column.
+    const textX = padding.left + ROW_TEXT_INSET;
+    const bodyTop = padding.top + HEADER_HEIGHT;
 
-    image.drawText(font, 20, 8, "BLE bandwidth", 220);
+    image.drawText(font, textX, padding.top, "BLE bandwidth", 220);
 
     if (this.phase === "arming" || this.phase === "running") {
-      image.drawText(font, LIST_X, HEADER_HEIGHT + 8, "Running: streaming no-op packets for 15 s...", 200);
+      image.drawText(font, textX, bodyTop + 8, "Running: streaming no-op packets for 15 s...", 200);
       image.drawText(
         font,
-        LIST_X,
-        HEADER_HEIGHT + 30,
-        `${MESSAGE_SIZES[this.sizeIndex]} B, window ${WINDOW_SIZES[this.windowIndex]}, ${LINK_MODES[this.linkModeIndex]}`,
+        textX,
+        bodyTop + 30,
+        `${MESSAGE_SIZES[this.sizeIndex]} B, window ${WINDOW_SIZES[this.windowIndex]}`
+          + (LINK_REQUESTS_SUPPORTED ? `, ${LINK_MODES[this.linkModeIndex]}` : ""),
         150,
       );
-      image.drawText(font, LIST_X, HEADER_HEIGHT + 52, "Display updates pause until the run finishes.", 110);
+      image.drawText(font, textX, bodyTop + 52, "Display updates pause until the run finishes.", 110);
       return image;
     }
 
+    // The rows all fit their box, so it is a fixed block under the title
+    // rather than a scroller that would run to the window's bottom edge.
     const rowH = tightRowHeight(font) + 4;
-    const rows: Array<[string, string]> = [
-      ["Message size", `${MESSAGE_SIZES[this.sizeIndex]} B`],
-      ["Window size", `${WINDOW_SIZES[this.windowIndex]}`],
-      ["Link request", LINK_MODES[this.linkModeIndex]!],
-      [this.phase === "done" ? "Run again" : "Start", ""],
-    ];
-    for (let index = 0; index < rows.length; index++) {
-      const [label, value] = rows[index]!;
-      const y = HEADER_HEIGHT + index * rowH;
-      const selected = index === this.selectedRow;
-      if (selected) {
-        drawSelectionHighlight(image, LIST_X - 6, y - 1, width - 2 * LIST_X + 12, rowH - 1, ctx.stack.isFocused(), 4);
-      }
-      image.drawText(font, LIST_X, y + 2, label, selected ? 255 : 200);
-      if (value) {
-        image.drawText(font, VALUE_X, y + 2, value, selected ? 235 : 160);
-      }
-    }
+    const rowCount = this.menu.items.length;
+    this.menu.paint(
+      image,
+      { x: padding.left, y: bodyTop - 1, width: Math.max(0, width - padding.left - padding.right), height: rowCount * rowH },
+      ctx.stack.isFocused(),
+    );
 
-    let y = HEADER_HEIGHT + rows.length * rowH + 10;
+    let y = bodyTop + rowCount * rowH + 10;
     if (this.error) {
-      image.drawText(font, LIST_X, y, this.error, 180);
+      image.drawText(font, textX, y, this.error, 180);
     } else if (this.result) {
       const r = this.result;
       const seconds = r.elapsedMs / 1000;
@@ -165,15 +175,34 @@ export class BandwidthBenchmarkLayer implements Layer {
         `Throughput: ${(payloadRate / 1024).toFixed(2)} KB/s payload (${(wireRate / 1024).toFixed(2)} KB/s wire)`,
         `Messages: ${r.messagesAcked}/${r.messagesSent} acked, ${r.timeouts} timeouts`,
         `Elapsed: ${seconds.toFixed(1)} s` + (r.aborted ? "  (aborted early)" : ""),
-        `Link request: ${LINK_MODES[r.linkMode] ?? "Current"}`,
       ];
+      if (LINK_REQUESTS_SUPPORTED) {
+        const phy = r.leftPhy || r.rightPhy ? `; PHY L ${r.leftPhy ?? "?"}, R ${r.rightPhy ?? "?"}` : "";
+        lines.push(`Link request: ${LINK_MODES[r.linkMode] ?? "Current"}${phy}`);
+      }
       for (const line of lines) {
-        image.drawText(font, LIST_X, y, line, 190);
+        // A window too short for every line (the RayNeo iO's) shows the first ones.
+        if (y + font.lineHeight > height) break;
+        image.drawText(font, textX, y, line, 190);
         y += 20;
       }
     }
 
     return image;
+  }
+
+  private drawRow({ image, item, x, y, height, selected }: MenuDrawArgs<ConfigRow>): void {
+    const font = getDefaultSmallFont();
+    const [label, value]: [string, string] =
+      item === "size" ? ["Message size", `${MESSAGE_SIZES[this.sizeIndex]} B`]
+      : item === "window" ? ["Window size", `${WINDOW_SIZES[this.windowIndex]}`]
+      : item === "link" ? ["Link request", LINK_MODES[this.linkModeIndex]!]
+      : [this.phase === "done" ? "Run again" : "Start", ""];
+    const textY = centeredTextY(font, y, height);
+    image.drawText(font, x + ROW_TEXT_INSET, textY, label, selected ? 255 : 200);
+    if (value) {
+      image.drawText(font, x + ROW_TEXT_INSET + VALUE_OFFSET_X, textY, value, selected ? 235 : 160);
+    }
   }
 
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
@@ -186,22 +215,22 @@ export class BandwidthBenchmarkLayer implements Layer {
     }
     switch (event.type) {
       case "scroll-up":
-        this.selectedRow = Math.max(0, this.selectedRow - 1);
-        return;
       case "scroll-down":
-        this.selectedRow = Math.min(3, this.selectedRow + 1);
+        await this.menu.handleInput(event);
         return;
-      case "click":
-        if (this.selectedRow === 0) {
+      case "click": {
+        const row = this.menu.selectedItem;
+        if (row === "size") {
           this.sizeIndex = (this.sizeIndex + 1) % MESSAGE_SIZES.length;
-        } else if (this.selectedRow === 1) {
+        } else if (row === "window") {
           this.windowIndex = (this.windowIndex + 1) % WINDOW_SIZES.length;
-        } else if (this.selectedRow === 2) {
+        } else if (row === "link") {
           this.linkModeIndex = (this.linkModeIndex + 1) % LINK_MODES.length;
-        } else {
+        } else if (row === "start") {
           this.startRun();
         }
         return;
+      }
       case "double-click":
         ctx.stack.pop();
         return;

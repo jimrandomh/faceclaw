@@ -8,7 +8,11 @@ import { appViewportRect, SHELL_OPAQUE_BLACK } from "./geometry";
 
 const DIALOG_WIDTH = 272;
 const BAR_WIDTH = 12;
+/** The bar's height where the window has room (the G2's); it shrinks to fit a shorter one, down to MIN_BAR_HEIGHT. */
 const BAR_HEIGHT = 100;
+const MIN_BAR_HEIGHT = 24;
+/** Clear space kept above and below the dialog in the window. */
+const MARGIN_Y = 4;
 
 /** Manual brightness changes apply immediately so the wearer can judge the level. */
 export class BrightnessPickerLayer implements Layer {
@@ -22,11 +26,13 @@ export class BrightnessPickerLayer implements Layer {
     const image = paintBelow();
     const font = getDefaultSmallFont();
     const viewport = appViewportRect("min");
-    const height = BAR_HEIGHT + 3 * font.lineHeight + 56;
+    const chrome = 3 * font.lineHeight + 56;
+    const barHeight = clamp(viewport.height - 2 * MARGIN_Y - chrome, MIN_BAR_HEIGHT, BAR_HEIGHT);
+    const height = barHeight + chrome;
     const left = viewport.x + Math.round((viewport.width - DIALOG_WIDTH) / 2);
     const top = viewport.y + Math.round((viewport.height - height) / 2);
-    image.fillRoundedRect(left, top, DIALOG_WIDTH, height, SHELL_OPAQUE_BLACK, 8);
-    image.drawRoundedRect(left, top, DIALOG_WIDTH, height, 110, 8);
+    image.fillRect(left, top, DIALOG_WIDTH, height, SHELL_OPAQUE_BLACK);
+    image.drawRect(left, top, DIALOG_WIDTH, height, 110);
 
     const centeredText = (text: string, y: number, value: number) => {
       image.drawText(font, left + Math.round((DIALOG_WIDTH - font.measureText(text)) / 2), y, text, value);
@@ -35,14 +41,14 @@ export class BrightnessPickerLayer implements Layer {
     const barX = left + Math.round((DIALOG_WIDTH - BAR_WIDTH) / 2);
     const barY = top + font.lineHeight + 24;
     const level = brightnessSettingToLevel(brightnessSetting.get());
-    image.drawRect(barX - 2, barY - 2, BAR_WIDTH + 4, BAR_HEIGHT + 4, 150);
-    const filledHeight = Math.round(BAR_HEIGHT * (level ?? 0) / 100);
-    image.fillRect(barX, barY + BAR_HEIGHT - filledHeight, BAR_WIDTH, filledHeight, 255);
-    image.drawText(font, barX + BAR_WIDTH + 12, barY + Math.round((BAR_HEIGHT - font.lineHeight) / 2),
+    image.drawRect(barX - 2, barY - 2, BAR_WIDTH + 4, barHeight + 4, 150);
+    const filledHeight = Math.round(barHeight * (level ?? 0) / 100);
+    image.fillRect(barX, barY + barHeight - filledHeight, BAR_WIDTH, filledHeight, 255);
+    image.drawText(font, barX + BAR_WIDTH + 12, barY + Math.round((barHeight - font.lineHeight) / 2),
       level === null ? "Auto" : `${level}%`, 235);
-    centeredText(gestureHints([[GESTURE_SCROLL, "adjust"]]), barY + BAR_HEIGHT + 12, 150);
+    centeredText(gestureHints([[GESTURE_SCROLL, "adjust"]]), barY + barHeight + 12, 150);
     centeredText(gestureHints([[`${GESTURE_CLICK} / ${GESTURE_DOUBLE_CLICK}`, "confirm"]]),
-      barY + BAR_HEIGHT + font.lineHeight + 16, 150);
+      barY + barHeight + font.lineHeight + 16, 150);
     return image;
   }
 
@@ -53,13 +59,15 @@ export class BrightnessPickerLayer implements Layer {
         const level = brightnessSettingToLevel(brightnessSetting.get());
         // Respect Auto if it was enabled on the phone while this dialog was open.
         if (level === null) return;
-        const next = clamp(level + (event.type === "scroll-up" ? 10 : -10), 0, 100);
+        const next = clamp((level === 2 ? 0 : level) + (event.type === "scroll-up" ? 10 : -10), 2, 100);
         if (next !== level) brightnessSetting.set(String(next) as BrightnessSetting);
         return;
       }
       case "click":
       case "double-click":
         ctx.stack.pop();
+        return;
+      default:
         return;
     }
   }

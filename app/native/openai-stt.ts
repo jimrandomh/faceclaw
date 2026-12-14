@@ -1,4 +1,5 @@
 import { CLOUD_STT_SAMPLE_RATE, CloudSttClient, CloudSttOptions, encodeBase64 } from "./cloud-stt";
+import { openSocket, type SocketConnection, type SocketHeader } from "./socket";
 import {
   classifyRealtimeError,
   OPENAI_REALTIME_MODEL,
@@ -6,8 +7,6 @@ import {
   openAiSessionUpdate,
   REALTIME_SAMPLE_RATE,
 } from "./realtime-stt-protocol";
-
-declare const com: any;
 
 /**
  * OpenAI realtime speech-to-text over WebSocket (a transcription-only session
@@ -32,8 +31,7 @@ export type OpenAiSttOptions = CloudSttOptions;
 
 export type RealtimeSttEndpoint = {
   url: string;
-  /** Header name and value, or null to connect without one. */
-  authHeader: [string, string] | null;
+  authHeader?: SocketHeader;
   sessionUpdate: object;
   /** Provider name in status and error text. */
   label: string;
@@ -41,18 +39,17 @@ export type RealtimeSttEndpoint = {
   serverVad?: boolean;
 };
 
-function openAiEndpoint(apiKey: string): RealtimeSttEndpoint {
+function openAiEndpoint(apiKey: string, language?: string): RealtimeSttEndpoint {
   return {
     url: OPENAI_REALTIME_URL,
-    authHeader: ["Authorization", `Bearer ${apiKey}`],
-    sessionUpdate: openAiSessionUpdate(OPENAI_REALTIME_MODEL),
+    authHeader: { name: "Authorization", value: `Bearer ${apiKey}` },
+    sessionUpdate: openAiSessionUpdate(OPENAI_REALTIME_MODEL, language),
     label: "OpenAI",
   };
 }
 
 export class OpenAiRealtimeSttClient implements CloudSttClient {
-  private ws: any = null;
-  private listenerProxy: any = null;
+  private ws: SocketConnection | null = null;
   private open = false;
   private closed = false;
   // Base64 audio (or the commit sentinel) queued until the socket opens.
@@ -66,13 +63,13 @@ export class OpenAiRealtimeSttClient implements CloudSttClient {
 
   constructor(
     private readonly options: OpenAiSttOptions,
-    private readonly endpoint: RealtimeSttEndpoint = openAiEndpoint(options.apiKey),
+    private readonly endpoint: RealtimeSttEndpoint = openAiEndpoint(options.apiKey, options.language),
   ) {}
 
   start(): void {
     if (this.closed || this.ws) return;
     const label = this.endpoint.label;
-    this.listenerProxy = new com.faceclaw.app.FaceclawWebSocketListener({
+    const listener = {
       onOpen: () => {
         if (this.closed) return;
         this.open = true;
@@ -93,14 +90,9 @@ export class OpenAiRealtimeSttClient implements CloudSttClient {
         if (this.closed) return;
         this.options.onDisconnected?.(`${label} connection failed: ${String(message)}`);
       },
-    });
+    };
     try {
-      this.ws = new com.faceclaw.app.FaceclawWebSocket(
-        this.endpoint.url,
-        this.listenerProxy,
-        this.endpoint.authHeader?.[0] ?? null,
-        this.endpoint.authHeader?.[1] ?? null,
-      );
+      this.ws = openSocket(this.endpoint.url, listener, this.endpoint.authHeader);
       this.options.onStatus(`Connecting to ${label}...`);
     } catch (error) {
       this.options.onDisconnected?.(`${label} connection failed: ${String((error as Error)?.message ?? error)}`);
@@ -154,7 +146,6 @@ export class OpenAiRealtimeSttClient implements CloudSttClient {
       }
       this.ws = null;
     }
-    this.listenerProxy = null;
     this.pendingChunks.length = 0;
   }
 
