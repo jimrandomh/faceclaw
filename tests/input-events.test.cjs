@@ -29,7 +29,7 @@ function shellDeclarations() {
   const shell = source.statements.find((s) => ts.isClassDeclaration(s) && s.name?.text === 'Shell');
   const methods = shell.members.filter((s) => [
     'receiveInput', 'routeInput', 'handleSidebarInput', 'startNeuralBandDictation', 'stopNeuralBandDictation',
-    'openVoiceDialog', 'resetNeuralBandInput', 'hitTestOverlay',
+    'openVoiceDialog', 'resetNeuralBandInput', 'hitTestOverlay', 'startKeyboardInput', 'focusedKeyboardInput',
   ].includes(s.name?.getText(source)));
   const context = { exports: {}, acceptInput: monitor.acceptInput, runWithFrame: (_frameId, fn) => fn(),
     switcherPosition: () => 'bottom',
@@ -76,7 +76,7 @@ test('a positional click reaches the top app overlay and never passes through a 
   assert.deepEqual(hits, [['submenu', 20, 35], ['menu', 20, 35], ['base', 20, 35]]);
 });
 
-test('panel taps reach shell overlays before the app and keep mirror fallback only outside overlays', async () => {
+test('panel taps respect overlay geometry and only mirror taps click a dialog without geometry', async () => {
   const source = ts.createSourceFile('dashboard-controller.ts', read('app/g2/dashboard-controller.ts'), ts.ScriptTarget.Latest, true);
   const controller = source.statements.find((s) => ts.isClassDeclaration(s) && s.name?.text === 'DashboardController');
   const method = controller.members.find((s) => s.name?.getText(source) === 'handlePanelTap');
@@ -102,6 +102,11 @@ test('panel taps reach shell overlays before the app and keep mirror fallback on
   await c.handlePanelTap(40, 50, 'neural-band');
   await c.handlePanelTap(40, 60, 'mirror');
   assert.deepEqual(calls, [['overlay', 40, 50], ['render'], ['overlay', 40, 60], ['render']]);
+  calls.length = 0;
+  stack.push({ handleInput: (event) => calls.push([event.type, event.source]) });
+  await c.handlePanelTap(40, 50, 'neural-band');
+  await c.handlePanelTap(40, 50, 'mirror');
+  assert.deepEqual(calls, [['render'], ['click', 'watch'], ['render']]);
   calls.length = 0;
   stack.clearToBase();
   await c.handlePanelTap(40, 50, 'neural-band');
@@ -551,4 +556,43 @@ test('PressTracker pairs each gesture with the touch-down that began it', () => 
   // Stock ring scroll notifications omit their source.
   t.followsPress(ev('ring-press', 'ring'));
   assert.equal(t.followsPress({ type: 'scroll-up', timestampMs: 0 }), true);
+});
+
+test('the handwriting shortcut requires a glasses keyboard and never opens a phone-only draft', async () => {
+  const source = ts.createSourceFile('dashboard-controller.ts', read('app/g2/dashboard-controller.ts'), ts.ScriptTarget.Latest, true);
+  const controller = source.statements.find((s) => ts.isClassDeclaration(s) && s.name?.text === 'DashboardController');
+  const method = controller.members.find((s) => s.name?.getText(source) === 'handleNeuralBandAction');
+  for (const visibility of ['phone', 'glasses', 'both']) {
+    const d = shellDeclarations();
+    Object.assign(d, {
+      KEYBOARD_INPUT_VISIBILITY_KEY: 'visibility', getStringSetting: () => visibility,
+      KeyboardInputLayer: class {
+        constructor(options) {
+          this.visibility = options.visibility;
+          this.shownOnGlasses = this.visibility !== 'phone';
+        }
+      },
+    });
+    const shell = new d.exports.Shell(), alerts = [], targets = [];
+    Object.assign(shell, {
+      activeKeyboardLayer: null, config: { requestShellRender() {} }, screenOn: true, isScreenOn: () => true,
+      stack: makeTestLayerStack({}), hasOverlay: () => !shell.stack.isAtBase(), noteUserActivity() {},
+      foregroundWindow: () => null, buildVoiceSendTargets: () => [], showAlert: (text) => alerts.push(text),
+    });
+    const context = { exports: {}, shell, focusedNeuralBandSearchTarget: () => null };
+    vm.runInNewContext(js('export class Controller { ' + method.getText(source) + ' }'), context);
+    const c = new context.exports.Controller();
+    c.phase = 'connected';
+    c.neuralBandModalities = { toggleHandwriting: () => targets.push(shell.focusedKeyboardInput()?.visibility) };
+    await c.handleNeuralBandAction('index-triple');
+    if (visibility === 'phone') {
+      assert.equal(shell.activeKeyboardLayer, null);
+      assert.match(alerts[0], /glasses/);
+      assert.deepEqual(targets, []);
+      assert.equal(shell.startKeyboardInput().visibility, 'phone', 'phone button still opens a private draft');
+    } else {
+      assert.deepEqual(alerts, []);
+      assert.deepEqual(targets, [visibility]);
+    }
+  }
 });

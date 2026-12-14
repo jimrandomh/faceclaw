@@ -151,7 +151,7 @@ internal class NeuralBandTutorial private constructor(private val activity: Acti
         val instruction = ui.card().apply {
             addView(label(21f, strong = true).apply { text = title })
             addView(label(13f, MUTED_INK).apply { setText(wristLabel()) })
-            addView(label(16f).apply { setText(step.how) })
+            if (!customized) addView(label(16f).apply { setText(step.how) })
             addView(label(15f, strong = true).apply {
                 text = if (customized) gestureAssignments(step.shortcuts, actions) else activity.getString(step.result)
             })

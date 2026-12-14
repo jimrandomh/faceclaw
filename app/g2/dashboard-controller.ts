@@ -2169,7 +2169,7 @@ class DashboardController {
       if (action === "index-triple") {
         shell.noteUserActivity();
         if (!focusedNeuralBandSearchTarget() && !shell.focusedKeyboardInput() && !shell.hasOverlay()) {
-          shell.startKeyboardInput();
+          if (!shell.startKeyboardInput("handwriting")) return;
         }
         this.neuralBandModalities.toggleHandwriting();
         return;
@@ -2226,7 +2226,7 @@ class DashboardController {
   private async handlePanelTap(x: number, y: number, source: "mirror" | "neural-band"): Promise<void> {
     if (source === "neural-band" && !this.canUseNeuralBandModalities()) return;
     this.appendLog(`${source} tap at ${x},${y}`);
-    if (await shell.hitTestOverlay(x, y)) {
+    if (await shell.hitTestOverlay(x, y, source)) {
       this.requestShellRender();
       return;
     }

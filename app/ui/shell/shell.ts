@@ -772,14 +772,20 @@ class Shell {
   }
 
   /** A panel point belongs to an open overlay before status icons or windows. */
-  async hitTestOverlay(x: number, y: number): Promise<boolean> {
+  async hitTestOverlay(x: number, y: number, source: "mirror" | "neural-band"): Promise<boolean> {
     if (!this.screenOn) return true;
     if (this.stack.isAtBase()) {
       return this.activeVoiceLayer !== null || this.activeKeyboardLayer?.shownOnGlasses === true;
     }
     this.noteUserActivity();
     try {
-      await this.stack.hitTest(x, y);
+      // A mirror tap doubles as a click in dialogs without geometry. A Band
+      // pointer miss must never activate the currently selected action.
+      if (source === "mirror" && this.stack.topMatches((layer) => !layer.hitTest)) {
+        await this.stack.handleInput(makeInputEvent({ type: "click", source: "watch" }));
+      } else {
+        await this.stack.hitTest(x, y);
+      }
     } finally {
       this.syncInputFocus();
     }
@@ -1777,10 +1783,14 @@ class Shell {
    * dialog is up. The phone can keep the dialog off the glasses (see
    * KeyboardInputVisibility); that choice persists across dialogs.
    */
-  startKeyboardInput(): KeyboardInputSession | null {
+  startKeyboardInput(source: "phone" | "handwriting" = "phone"): KeyboardInputSession | null {
+    const storedVisibility = this.activeKeyboardLayer?.visibility ?? getStringSetting(KEYBOARD_INPUT_VISIBILITY_KEY, "both");
+    if (source === "handwriting" && storedVisibility === "phone") {
+      this.showAlert("Show the keyboard on the glasses to use handwriting.");
+      return null;
+    }
     if (this.activeKeyboardLayer) return this.activeKeyboardLayer;
     if (this.activeVoiceLayer || this.foregroundWindow()?.isVoiceCapturing?.()) return null;
-    const storedVisibility = getStringSetting(KEYBOARD_INPUT_VISIBILITY_KEY, "both");
     const visibility: KeyboardInputVisibility =
       storedVisibility === "phone" || storedVisibility === "glasses" ? storedVisibility : "both";
     if (visibility !== "phone" && !this.screenOn) this.wake("sidebar");
