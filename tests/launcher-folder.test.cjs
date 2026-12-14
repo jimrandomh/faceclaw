@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 const build = (name) => require(`../.test-build/app/${name}.js`);
+const { MENU_HIGHLIGHT_DURATION_MS } = build('ui/menu-highlight-motion');
 
 const WIDTH = 576, HEIGHT = 288;
 const LINE_HEIGHT = 21;
@@ -181,6 +182,64 @@ function panelRect(frame) {
   return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 }
 
+test('the launcher highlight shrinks to an app and expands from the current app', async () => {
+  const l = launcher();
+  const duration = MENU_HIGHLIGHT_DURATION_MS;
+  const stroke = level(build('ui/menu-core').MENU_HIGHLIGHT_STROKE);
+  // An icon can cover part of the moving stroke. Measure across the whole row.
+  const sides = (pixels) => {
+    let left = WIDTH, right = -1;
+    pixels.forEach((value, i) => {
+      if (value !== stroke) return;
+      left = Math.min(left, i % WIDTH);
+      right = Math.max(right, i % WIDTH);
+    });
+    assert.ok(left < right);
+    return [left, right];
+  };
+  const row = l.shown(l.paint(1000), 1000);
+  const change = async (gesture, start, before) => {
+    await l.input(ring(gesture), start);
+    const moving = l.paint(start);
+    assert.equal(moving.lists.length, 1);
+    assert.deepEqual(l.shown(moving, start), before);
+    const halfway = l.shown(moving, start + duration / 2);
+    const settled = l.paint(start + duration);
+    assert.equal(settled.lists.length, 0);
+    const after = l.shown(settled, start + duration);
+    assert.deepEqual(l.shown(moving, start + duration), after);
+    const from = sides(before), to = sides(after);
+    assert.notDeepEqual(from, to);
+    assert.deepEqual(sides(halfway), from.map((x, i) => Math.floor((x + to[i]) / 2)));
+    return after;
+  };
+  await change('click', 2000, row);
+  // Back out from a different column, so the two sides travel different distances.
+  await l.input(ring('scroll-up'), 3000);
+  l.paint(3000);
+  const offCenter = l.shown(l.paint(3000 + duration), 3000 + duration);
+  assert.deepEqual(await change('double-click', 4000, offCenter), row);
+});
+
+test('a short folder row can reverse its selection animation halfway through', async () => {
+  const l = launcher({ folders: { app03: 'AAA', app04: 'AAA' }, speed: 'slow' });
+  l.paint(1000);
+  await l.openFolder(2000);
+  const row = l.shown(l.paint(3000), 3000);
+  await l.input(ring('click'), 4000);
+  const shrinking = l.paint(4000);
+  assert.equal(shrinking.lists.length, 1);
+  assert.deepEqual(l.shown(shrinking, 4000), row);
+  const halfway = 4000 + MENU_HIGHLIGHT_DURATION_MS; // Slow takes twice as long.
+  const partial = l.shown(shrinking, halfway);
+  assert.notDeepEqual(partial, row);
+  assert.notDeepEqual(partial, l.shown(shrinking, halfway + MENU_HIGHLIGHT_DURATION_MS));
+  await l.input(ring('double-click'), halfway);
+  const growing = l.paint(halfway);
+  assert.deepEqual(l.shown(growing, halfway), partial);
+  assert.deepEqual(l.shown(growing, halfway + 2 * MENU_HIGHLIGHT_DURATION_MS), row);
+});
+
 test('a folder opens as a panel over the top grid, out of its icon, and the last frame is the painted panel', async () => {
   const l = launcher();
   const closed = l.paint(1000);
@@ -296,11 +355,15 @@ test('a folder emptied from elsewhere closes; the context menu follows the folde
   assert.equal(frame.lists.length, 0);
 });
 
-test('with menu animation disabled, or content the glasses cannot replay, the folder just opens and closes', async () => {
+test('disabled animation or unreplayable content skips selection and folder transitions', async () => {
   for (const options of [{ speed: 'disabled' }, { unreplayable: true }]) {
     const l = launcher(options);
     if (options.unreplayable) l.state.replayable = false;
     l.paint(1000);
+    await l.input(ring('click'), 1200);
+    assert.equal(l.paint(1200).lists.length, 0);
+    await l.input(ring('double-click'), 1400);
+    assert.equal(l.paint(1400).lists.length, 0);
     await l.openFolder(2000);
     const open = l.paint(2000);
     assert.equal(open.planes.length, 2);

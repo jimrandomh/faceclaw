@@ -12,7 +12,8 @@
 * Add Settings > Gestures > Wake: choose what a double-tap, a press and hold, and a short-then-long press do while the display is off (open the app switcher, the last app, the Glanceboard, or voice input). Replaces Display > Wake into last app and the Glanceboard's Show on long press
 * Bluetooth keyboard and mouse: the middle mouse button opens the context menu. The keybinding actions "System menu" and "App menu" are now "Long press" and "Context menu"
 * Opening a menu over an app no longer re-sends the app's screen dimmed over Bluetooth
-* Added animations: Launcher folder opening, settings menu toggles, glanceboard lines
+* The launcher highlight shrinks from a full row to the selected icon and expands again when you back out
+* Added animations for opening launcher folders, toggling settings and drawing Glanceboard lines
 * Prevent a brief flash of the Glanceboard before it fades in when waking a G2
 * EvenHub apps: Persian/Farsi, Arabic and Hebrew text in installed fonts is drawn joined, right to left and right-aligned (needs a font with the Arabic Presentation Forms, such as Vazirmatn or Noto Sans Arabic)
 * Navigate: Fix "Couldn't get a GPS fix" unless another app had just used the phone's GPS. It now starts from the phone's Wi-Fi/cell position and keeps waiting for GPS instead of giving up after 10 seconds (Android)
