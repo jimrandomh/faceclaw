@@ -611,7 +611,11 @@ export class WorkerAppHost {
         this.options.requestShellRender();
       })
       .catch((error) => {
+        // A late rejection belongs only to this instance. A relaunch may
+        // have already registered another window under the same id.
+        if (closed || !shell.getWindows().includes(window)) return;
         console.error(`surface setup for ${spec.windowId} failed: ${error}`);
+        shell.closeWindow(spec.windowId);
       });
     return window;
   }

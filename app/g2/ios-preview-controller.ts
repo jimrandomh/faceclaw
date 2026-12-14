@@ -1,4 +1,5 @@
 import { startRemoteInput } from "../remote/service"
+import { setMenuHighlightRepaint } from '../ui/menu-core'
 import type { KeyboardInputSession } from '../ui/shell/keyboard-input'
 import { acceptInput, resetRingInputFilter } from "../ui/input-monitor";
 import { bindIosNotifications, iosNotificationsChanged, onIosNotificationPopup, readActiveNotifications } from '../native/notification-icons.ios'
@@ -207,6 +208,12 @@ export class IosPreviewController {
     private readonly onKeyboardInputChanged: (session: KeyboardInputSession | null) => void = () => {},
     private readonly onEvenHubPhoneUiChanged: (button: PhoneUiButton | null) => void = () => {}) {
     this.ensurePreviewDisplay()
+    // Like shell.configure, replace the previous controller's callback.
+    // The glasses still need these frames while the phone preview is paused.
+    setMenuHighlightRepaint(() => {
+      shell.foregroundWindow()?.requestRender()
+      this.requestShellRender()
+    })
     shell.configure({
       actions: this.actions,
       voiceInputEnabled: true,

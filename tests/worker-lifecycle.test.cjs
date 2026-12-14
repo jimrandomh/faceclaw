@@ -5,7 +5,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture() {
   const sent = [], stopped = [], removed = [], focused = [], timers = new Map(), published = [];
-  let kills = 0, resolveSurface, foreground;
+  let kills = 0, resolveSurface, rejectSurface, foreground;
   const visible = [];
   const worker = { postMessage: message => sent.push(message), terminate: () => kills++ };
   const shellWindows = new Map();
@@ -15,6 +15,8 @@ function fixture() {
     './geometry': { appViewport: () => ({ width: 576, height: 288 }) },
     '../../native/frame-timings': {}, './worker-state': { publishWorkerState: (...args) => published.push(args) },
     './shell': { shell: { registerWindow: w => shellWindows.set(w.windowId, w), setTrayIcon() {}, setWindowAttention() {},
+      getWindows: () => [...shellWindows.values()],
+      closeWindow: id => { shellWindows.get(id)?.close(); shellWindows.delete(id); },
       focusWindow: id => {
         focused.push(id);
         const next = shellWindows.get(id);
@@ -27,7 +29,8 @@ function fixture() {
   });
   const { WorkerAppHost } = load('app/ui/shell/worker-window.ts');
   const host = new WorkerAppHost({ appId: 'game', worker, onStopped: () => stopped.push(host),
-    configureSurface: (id, show) => new Promise(resolve => {
+    configureSurface: (id, show) => new Promise((resolve, reject) => {
+      rejectSurface = reject;
       resolveSurface = () => { visible.push([id, typeof show === 'function' ? show() : show]); resolve(); };
     }),
     setSurfaceVisible: (id, show) => visible.push([id, show]), removeSurface: id => removed.push(id), requestShellRender() {} });
@@ -37,6 +40,8 @@ function fixture() {
     reply: data => worker.onmessage({ data }),
     open: id => host.openWindow({ windowId: id, title: id, focus: true }),
     surfaceReady: () => resolveSurface(),
+    get failSurface() { return rejectSurface; },
+    windows: shellWindows,
   };
 }
 
@@ -217,4 +222,34 @@ test('focusing a worker twice during surface setup leaves the replacement visibl
   await flush();
   assert.deepEqual(f.visible, [['window:loading', true], ['window:loading', true]]);
   assert.deepEqual(f.sent.map(m => m.type), ['open-window', 'foreground', 'render']);
+});
+
+test('a failed surface is removed so reopening can configure a fresh one', async () => {
+  const f = fixture();
+  f.ready();
+  f.open('game');
+  f.failSurface(new Error('display disconnected'));
+  await flush();
+  assert.equal(f.windows.size, 0);
+  assert.equal(f.host.windowCount(), 0);
+  assert.deepEqual(f.removed, ['window:game']);
+  f.open('game');
+  f.surfaceReady();
+  await flush();
+  assert.deepEqual(f.sent.slice(-2).map(m => m.type), ['foreground', 'render']);
+});
+
+test('a late surface failure cannot close the replacement with the same ID', async () => {
+  const f = fixture();
+  f.ready();
+  const first = f.open('game');
+  const rejectFirst = f.failSurface;
+  first.close();
+  const next = f.open('game');
+  rejectFirst(new Error('old display'));
+  f.surfaceReady();
+  await flush();
+  assert.equal(f.windows.get('game'), next);
+  assert.equal(f.host.windowCount(), 1);
+  assert.deepEqual(f.removed, ['window:game']);
 });
