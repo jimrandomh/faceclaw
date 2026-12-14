@@ -123,6 +123,7 @@ export class ContextMenuLayer implements Layer {
   private readonly app: MenuLayer | null;
   private readonly system: MenuLayer;
   private focus: ContextMenuColumn;
+  private systemColumnX = 0;
 
   /**
    * `onSystemAction` is called with the System entry picked, after the menu
@@ -180,6 +181,7 @@ export class ContextMenuLayer implements Layer {
     // Fill 1, not 0: 0 is transparent between planes.
     image.fillRoundedRect(x, y, width, height, 1);
     image.drawRoundedRect(x, y, width, height, MENU_BORDER_VALUE);
+    this.systemColumnX = this.app ? x + columnWidth : x;
     const focused = ctx.stack.isFocused();
     columns.forEach((column, index) => {
       const left = x + index * columnWidth;
@@ -189,6 +191,13 @@ export class ContextMenuLayer implements Layer {
       column.paintColumn(ctx, image, { x: left, y, width: columnWidth, height }, focused && column === this.column());
     });
     return image;
+  }
+
+  /** Use the painted column even if a different column has keyboard focus.
+   * The column checks the row bounds and consumes misses inside the overlay. */
+  hitTest(x: number, y: number, ctx: LayerContext): Promise<boolean> {
+    const column = this.app && x < this.systemColumnX ? this.app : this.system;
+    return column.hitTest(x, y, ctx);
   }
 
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
@@ -382,7 +391,8 @@ export class WindowMenu {
       this.close();
       return;
     }
-    await stack.handleInput(event);
+    if (event.type === "pointer-click") await stack.hitTest(event.x, event.y);
+    else await stack.handleInput(event);
     if (stack.isAtBase()) {
       this.stack = null;
       this.syncGestures();

@@ -30,6 +30,7 @@ function historyLabel(text: string): string {
 export class KeyboardInputViewModel extends Observable {
   private session: KeyboardInputSession | null = null
   private text = ''
+  private unsubscribeFromText?: () => void
   private fieldFocused = false
 
   /** Android can keep the focused editor connected to the IME between dialogs. */
@@ -37,13 +38,17 @@ export class KeyboardInputViewModel extends Observable {
 
   setSession(session: KeyboardInputSession | null): void {
     if (session === this.session) return
+    this.unsubscribeFromText?.()
     this.session = session
-    // Clear on close. Writing an empty value on reopen would erase the edit
-    // that opened the dialog and interrupt any composing text in the IME.
-    if (this.text) {
-      this.text = ''
-      this.notifyPropertyChange('keyboardInputText', '')
+    // Sync external edits and restored drafts. Avoid echoing local typing
+    // or clearing the first composing edit when Android reopens the panel.
+    const updateText = (text: string) => {
+      if (this.text === text) return
+      this.text = text
+      this.notifyPropertyChange('keyboardInputText', text)
     }
+    updateText(session?.getText() ?? '')
+    this.unsubscribeFromText = session?.onTextChanged(updateText)
     this.notifyPanelState()
     this.notifyPanel(['keyboardInputPrimaryTargetLabel', 'keyboardInputPrimaryTargetVisibility',
       'keyboardInputSecondaryTargetLabel', 'keyboardInputSecondaryTargetVisibility', 'keyboardInputHistoryOpacity'])

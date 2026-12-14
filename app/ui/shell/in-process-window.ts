@@ -181,6 +181,7 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     acceptsDirectional: true,
     // A chat window's hold is its microphone's.
     claimsLongPress: options.holdToTalk ? () => true : undefined,
+    holdToTalk: options.holdToTalk,
     contextMenuOpen: menuOnTop,
     isVoiceCapturing: options.isVoiceCapturing,
     keepsScreenOn: options.keepsScreenOn,
