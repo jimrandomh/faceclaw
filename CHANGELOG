@@ -14,6 +14,7 @@
 * Added animations: Launcher folder opening, settings menu toggles, glanceboard lines
 * Prevent a brief flash of the Glanceboard before it fades in when waking a G2
 * EvenHub apps: Persian/Farsi, Arabic and Hebrew text in installed fonts is drawn joined, right to left and right-aligned (needs a font with the Arabic Presentation Forms, such as Vazirmatn or Noto Sans Arabic)
+* Navidrome: enter a server URL, user and password under Music > Navidrome to browse its recently added and played albums, artists and albums from Browse library; a song opens in the phone's default player
 * Navigate: Fix "Couldn't get a GPS fix" unless another app had just used the phone's GPS. It now starts from the phone's Wi-Fi/cell position and keeps waiting for GPS instead of giving up after 10 seconds (Android)
 
 ## 0.9.1 - 2026-11-21

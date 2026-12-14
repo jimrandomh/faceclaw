@@ -1,4 +1,5 @@
 import { normalizeNightscoutThreshold, type NightscoutThresholds } from "../apps/nightscout/nightscout-alerts";
+import { normalizeNavidromeCredential, normalizeNavidromeUrl } from "../native/navidrome-model";
 import { GESTURE_DOUBLE_CLICK, InputEvent } from "./gestures";
 import { DEFAULT_BRIGHTNESS_CURVE, G1_BRIGHTNESS_CURVE, RAYNEO_IO_BRIGHTNESS_CURVE, normalizeBrightnessCurve, brightnessCurveError } from "../g2/brightness-curve";
 import {
@@ -1540,6 +1541,43 @@ export const nightscoutApiTokenSetting = new ConfigSettingString({
   description: "Access token for the Nightscout site's API.",
 });
 
+export const navidromeUrlSetting = new ConfigSettingString({
+  id: "navidrome-url",
+  label: "Server URL",
+  storageKey: "integrations.navidrome.url",
+  defaultValue: "",
+  editorTitle: "Navidrome server URL",
+  glassesEditTitle: "Edit Navidrome URL",
+  normalize: normalizeNavidromeUrl,
+  formatValue: emptySettingDisplay,
+  description: "Address of your Navidrome server, for browsing its music library from the Music app.",
+});
+
+export const navidromeUserSetting = new ConfigSettingString({
+  id: "navidrome-user",
+  label: "User",
+  storageKey: "integrations.navidrome.user",
+  defaultValue: "",
+  editorTitle: "Navidrome user name",
+  glassesEditTitle: "Edit user name",
+  normalize: normalizeNavidromeCredential,
+  formatValue: emptySettingDisplay,
+  description: "The Navidrome user to sign in as.",
+});
+
+export const navidromePasswordSetting = new ConfigSettingString({
+  id: "navidrome-password",
+  label: "Password",
+  storageKey: "integrations.navidrome.password",
+  defaultValue: "",
+  inputKind: "password",
+  editorTitle: "Navidrome password",
+  glassesEditTitle: "Edit password",
+  normalize: normalizeNavidromeCredential,
+  formatValue: (value) => (value ? "(set)" : "(not set)"),
+  description: "The Navidrome user's password. Requests send a salted hash of it, never the password itself.",
+});
+
 function nightscoutThresholdSetting(id: string, label: string, unit: string, description: string): ConfigSettingString {
   return new ConfigSettingString({
     id: `nightscout-${id}`,
@@ -1912,7 +1950,9 @@ export class EditTextSettingLayer implements Layer {
       image.drawText(font, x, messageTop + index * step, message[index]!, 200);
     }
     const valueY = messageTop + (message.length + 2) * step;
-    image.drawText(font, x, valueY, truncateSetting(this.setting.get(), 52), 220);
+    const value = this.setting.get();
+    const preview = this.setting.inputKind === "password" ? (value ? "(set)" : "(not set)") : value;
+    image.drawText(font, x, valueY, truncateSetting(preview, 52), 220);
     const error = this.setting.validationError();
     const errorLines = error ? wrapText(font, error, textWidth) : [];
     errorLines.forEach((line, index) =>

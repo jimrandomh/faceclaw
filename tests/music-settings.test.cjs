@@ -94,6 +94,7 @@ function bridges() {
     './media-types': load('app/native/media-types.ts', () => { throw new Error('media-types has no imports'); }),
     // Signed out of Spotify's Web API: the bridges are the native session and browser services alone.
     './spotify': { spotifyService: () => null },
+    './navidrome': { navidromeLibrary: { listBrowsableApps: () => [] } }, './navidrome-model': { NAVIDROME_PACKAGE: 'navidrome' },
     './spotify-player': { SPOTIFY_ANDROID_PACKAGE: 'com.spotify.music' },
   };
   const globals = { global: { isAndroid: true }, com: { faceclaw: { app: {
@@ -236,4 +237,25 @@ fun main() { MediaSelectionTest().run() }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('reopening Navidrome settings masks the saved password on the phone and glasses', () => {
+  const drawn = [];
+  const settings = new Map([['integrations.navidrome.password', 'saved-secret']]);
+  const { storage } = store(settings);
+  const api = load('app/ui/dashboard-settings.ts', id => {
+    if (id.includes('settings-store')) return storage;
+    if (id.includes('navidrome-model')) return require('../.test-build/app/native/navidrome-model.js');
+    return {
+      Layer: class {}, ASSISTANT_MODEL_CHOICES: [], getDefaultSmallFont: () => ({ lineHeight: 12 }),
+      wrapText: () => [], lineStep: () => 14,
+      GrayImage: class { drawText(_font, _x, _y, text) { drawn.push(text); } },
+    };
+  }, { global: { isIOS: false } });
+  const password = api.navidromePasswordSetting;
+  assert.equal(password.get(), 'saved-secret');
+  assert.equal(password.inputKind, 'password');
+  new api.EditTextSettingLayer(password).paint({ stack: { getBaseSize: () => bordered(576, 288) } });
+  assert.ok(drawn.includes('(set)'));
+  assert.ok(!drawn.join(' ').includes('saved-secret'));
 });

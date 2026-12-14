@@ -91,6 +91,8 @@
     "../app/apps/evenhub/widget/widget-bindings.ts",
     "../app/apps/timer/timer-model.ts",
     "../app/apps/teleprompter/script-tracker.ts",
+    "../app/native/navidrome-model.ts",
+    "../app/native/navidrome-library.ts",
     "../app/apps/nightscout/nightscout-alerts.ts",
     "../app/apps/nightscout/missed-bolus-detector.ts",
     "../app/health/health-types.ts",

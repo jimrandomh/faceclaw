@@ -209,6 +209,17 @@ subject to Spotify's privacy policy.
   Spotify: https://www.spotify.com/legal/privacy-policy/
 
 
+## Navidrome
+
+If the user enters the address, user name and password of their own Navidrome
+server in the Music app's menu, the Music app asks that server for its library
+(artists, albums and songs) when browsing it, directly from the phone. Requests
+carry the user name and a salted hash of the password, not the password. The
+settings stay on the phone. Playing a song hands the server's stream address,
+which includes that login, to the phone's default player. Faceclaw never
+contacts any other server for this.
+
+
 ## EvenHub
 
 The EvenHub app store is subject to Even Realities' privacy policy:
