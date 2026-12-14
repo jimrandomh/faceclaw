@@ -13,9 +13,8 @@
  *   (empty)         -- stock firmware; it never sends the field.
  *   anything else   -- custom firmware from a different source.
  *
- * Because an exact revision is required, nothing else in the app gates on the
- * extension string: once the firmware is compatible, every feature it provides
- * is assumed present.
+ * The shared minimum covers the display protocol. Optional G2 features such
+ * as keyboard bond management (revision 46) advertise support separately.
  */
 
 export type FirmwareInfo = {

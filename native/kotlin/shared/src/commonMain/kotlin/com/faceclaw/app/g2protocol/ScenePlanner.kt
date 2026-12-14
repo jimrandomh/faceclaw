@@ -51,10 +51,15 @@ class ScenePlanner(
      * bakes the bottom of the scene into its screen pixels until the rest fits: first the scene's
      * own retained drawings, then layers from the bottom (the chrome) up, so the top overlay stays
      * a live surface longest. A frame that can't be planned even fully flattened throws, leaving
-     * the cache and this planner as they were.
+     * the cache and this planner as they were. [finalCall] runs last in the root list, even
+     * if other drawings had to be baked into the pixels.
      */
     @JvmOverloads
-    fun plan(screen: ByteArray, width: Int, height: Int, draws: Array<SurfaceCompositor.ScreenDraw>?, scene: ShellScene, firstId: Int, textures: Boolean = true, incremental: Boolean = true, multiRect: Boolean = true, maxRects: Int = 6): Plan {
+    fun plan(
+        screen: ByteArray, width: Int, height: Int, draws: Array<SurfaceCompositor.ScreenDraw>?,
+        scene: ShellScene, firstId: Int, textures: Boolean = true, incremental: Boolean = true,
+        multiRect: Boolean = true, maxRects: Int = 6, finalCall: ByteArray? = null,
+    ): Plan {
         require(width in 1..640 && height in 1..480)
         if (epoch != cache.generation) { previous = null; pixels.clear(); root = -1; epoch = cache.generation }
         require(screen.size == ((width + 1) / 2) * height)
@@ -62,12 +67,12 @@ class ScenePlanner(
         screenWidth = width; screenHeight = height
         val rollback = cache.checkpoint()
         try {
-            planScene(screen, width, height, draws, scene, firstId, textures, incremental, multiRect, maxRects)?.let { return it }
+            planScene(screen, width, height, draws, scene, firstId, textures, incremental, multiRect, maxRects, finalCall)?.let { return it }
             for (layerCount in 0..scene.layers.size) {
                 if (layerCount == 0 && scene.selections.isEmpty()) continue
                 rollback()
                 val kept = ShellScene(scene.layers.drop(layerCount), screenDepth = scene.screenDepth)
-                planScene(screen, width, height, draws, kept, firstId, textures, incremental, multiRect, maxRects) {
+                planScene(screen, width, height, draws, kept, firstId, textures, incremental, multiRect, maxRects, finalCall) {
                     scene.flatten(screen, width, height, layerCount)
                 }?.let { return Plan(it.commands, it.nextFid, layerCount, scene.selections.isNotEmpty(), it.timing) }
             }
@@ -82,7 +87,11 @@ class ScenePlanner(
      * One attempt at [plan], or null if [scene] doesn't fit the budget. [baked] supplies the
      * screen pixels once the shell fits. Planner state changes only when the attempt succeeds.
      */
-    private fun planScene(screen: ByteArray, width: Int, height: Int, draws: Array<SurfaceCompositor.ScreenDraw>?, scene: ShellScene, firstId: Int, textures: Boolean, incremental: Boolean, multiRect: Boolean, maxRects: Int, baked: (() -> ByteArray)? = null): Plan? {
+    private fun planScene(
+        screen: ByteArray, width: Int, height: Int, draws: Array<SurfaceCompositor.ScreenDraw>?,
+        scene: ShellScene, firstId: Int, textures: Boolean, incremental: Boolean, multiRect: Boolean,
+        maxRects: Int, finalCall: ByteArray?, baked: (() -> ByteArray)? = null,
+    ): Plan? {
         val commands = ArrayList<ByteArray>()
         val keys = scene.layers.map { "shell:${it.key}:${it.width}x${it.height}" }
         val surfaces = scene.layers.mapIndexed { i, layer ->
@@ -117,7 +126,7 @@ class ScenePlanner(
         } else drawCalls.addAll(pixelCalls(base, frame, width, height, null))
         commands.addAll(DrawProtocol.messages(drawCalls))
         val screenDoneAt = platform.elapsedRealtimeMs()
-        val list = CachedResource(DrawProtocol.displayList(rootCalls))
+        val list = CachedResource(DrawProtocol.displayList(if (finalCall == null) rootCalls else rootCalls + finalCall))
         val rootId = cache.prepare(listOf(list))[0]
         if (rootId < 0) return null
         commands.addAll(cache.drainCommands())

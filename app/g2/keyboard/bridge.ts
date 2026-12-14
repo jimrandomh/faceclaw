@@ -4,8 +4,8 @@
  * The session hands it field-131 records and a way to send controls; the
  * rest stays in here. Modelled on the Glassly app's G2KeyboardBridge (MIT).
  *
- * The firmware keeps nothing across a reboot (it comes back with the bridge
- * off), and holds the keyboard's connection only while told to. So the
+ * The glasses retain Bluetooth bonds across a reboot but start with the
+ * bridge off and hold the keyboard's connection only while told to. So the
  * remembered keyboard is brought back whenever the glasses link comes up and
  * whenever the keyboard drops, backing off while it stays away. The
  * discovered handle mapping is good for one connection and is never stored.
@@ -18,10 +18,20 @@ import {
   KeyboardError,
   mergeKeyboardAdverts,
   parseKeyboardAddress,
+  sameKeyboardAddress,
   type KeyboardAdvert,
+  type KeyboardBond,
+  type KeyboardBonds,
 } from "./protocol";
 
 export type SavedKeyboard = { address: string; addressType: number; name: string };
+
+/** The active DB identity can differ from the private address seen while scanning. */
+export function rememberedBond(list: KeyboardBonds, saved: SavedKeyboard | null, connected: boolean): KeyboardBond | undefined {
+  if (!saved) return undefined;
+  const active = connected ? list.bonds.find((bond) => bond.active) : undefined;
+  return active ?? list.bonds.find((bond) => sameKeyboardAddress(saved, bond));
+}
 
 export type KeyboardBridgeState =
   /** No glasses link that can host a keyboard. */
@@ -52,7 +62,7 @@ export type KeyboardBridgeSnapshot = {
   pairing: KeyboardPairingPrompt | null;
   /** Advertisers from the last scan, HID devices first, strongest first. */
   scanResults: KeyboardAdvert[];
-  /** A user-started scan or connect is running. */
+  /** A user-started scan, connect or forget is running. */
   busy: boolean;
   /** The remembered keyboard is away and the bridge keeps trying to bring it back. */
   waiting: boolean;
@@ -107,7 +117,7 @@ export class KeyboardBridge {
   private error = "";
   private pairing: KeyboardPairingPrompt | null = null;
   private scanResults: KeyboardAdvert[] = [];
-  /** A user-started scan/connect holds the bridge. */
+  /** A user-started operation holds the bridge. */
   private busy = false;
   /** The keyboard is connected, encrypted and subscribed. */
   private ready = false;
@@ -275,14 +285,69 @@ export class KeyboardBridge {
     }
   }
 
-  /** Forget the remembered keyboard. The glasses keep their bond with it. */
-  async forget(): Promise<void> {
+  /** Read without interrupting the keyboard. Null means older firmware. */
+  async listBonds(): Promise<KeyboardBonds | null> {
+    const client = this.client;
+    if (!client) throw new KeyboardClientError("Connect to G2 glasses first");
+    const list = await client.listBonds();
+    if (client !== this.client) throw new KeyboardClientError("Glasses link changed");
+    return list;
+  }
+
+  /** Forget one selected identity, or the remembered keyboard when none was supplied. */
+  async forget(selected?: KeyboardBond): Promise<KeyboardBonds> {
+    if (this.busy) throw new KeyboardClientError("Another keyboard operation is in progress");
+    if (!this.client) throw new KeyboardClientError("Connect to G2 glasses first");
+    // Take over from a background reconnect, but leave a working keyboard
+    // alone when removing another address.
+    const client = this.ready ? this.client : this.beginUserOperation();
+    const generation = this.generation;
+    this.busy = true;
+    this.host.onChanged();
+    try {
+      const list = await this.listBonds();
+      if (generation !== this.generation) throw new KeyboardClientError("Glasses link changed");
+      if (!list) throw new KeyboardClientError("Update G2 firmware to revision 46 to manage pairings");
+      const remembered = rememberedBond(list, this.saved, this.ready);
+      const target = selected
+        ? list.bonds.find((b) => b.addressType === selected.addressType && b.address === selected.address)
+        : remembered;
+      if (!target) throw new KeyboardClientError("Pairing no longer listed. Check Manage pairings.");
+      const forgetSaved = target === remembered;
+      if (forgetSaved || !this.ready) {
+        if (forgetSaved) this.userDisconnected = true;
+        this.dropKeyboard();
+        this.setState("idle");
+        await this.releaseLink(client);
+      }
+      const updated = await client.forget(target);
+      if (generation !== this.generation) throw new KeyboardClientError("Glasses link changed");
+      if (forgetSaved) this.clearSaved();
+      this.error = "";
+      this.setState(this.ready ? "connected" : "idle");
+      return updated;
+    } catch (e) {
+      if (generation === this.generation && !this.ready) this.fail(e);
+      throw friendly(e);
+    } finally {
+      if (generation === this.generation) {
+        this.endUserOperation();
+        if (!this.ready && this.saved && !this.userDisconnected) this.scheduleReconnect(DROP_RETRY_DELAY_MS);
+      }
+    }
+  }
+
+  /** Explicit phone-only fallback for offline glasses, old firmware or a missing identity. */
+  async forgetLocal(): Promise<void> {
+    this.clearSaved();
+    await this.disconnect();
+  }
+
+  private clearSaved(): void {
     this.saved = null;
     this.host.storeSaved(null);
-    await this.disconnect();
     this.scanResults = [];
     this.activeName = "";
-    this.host.onChanged();
   }
 
   /** Answer a "compare" pairing prompt. */
@@ -393,7 +458,12 @@ export class KeyboardBridge {
       if (!live()) return;
       this.ready = false;
       this.pairing = null;
-      if (resume) {
+      if (e instanceof KeyboardClientError && e.code === KeyboardError.bondsFull) {
+        // Retrying cannot free a persistent slot. Leave the recovery action visible.
+        this.userDisconnected = true;
+        this.parkFirmware(client);
+        this.fail(e);
+      } else if (resume) {
         // An automatic attempt: a keyboard that is asleep or out of range is
         // the ordinary case, not an error to put in front of the user.
         this.host.log(`keyboard reconnect: ${messageOf(friendly(e))}`, true);
@@ -550,9 +620,14 @@ function friendly(error: unknown): Error {
     return new KeyboardClientError(
       "The glasses' radio is busy (usually the ring reconnecting). Wait a few seconds and try again.", error.code);
   }
-  if (error instanceof KeyboardClientError && error.code === KeyboardError.noSpace) {
-    return new KeyboardClientError(
-      "The glasses have no room for another connection or pairing.", error.code);
+  if (error instanceof KeyboardClientError && error.code === KeyboardError.bondsFull) {
+    return new KeyboardClientError("Pairings full. Manage pairings.", error.code);
+  }
+  if (error instanceof KeyboardClientError && error.code === KeyboardError.storeFailed) {
+    return new KeyboardClientError("Couldn't erase pairing. Try again.", error.code);
+  }
+  if (error instanceof KeyboardClientError && error.code === KeyboardError.unknownBond) {
+    return new KeyboardClientError("Pairing unavailable. Refresh the list.", error.code);
   }
   return error instanceof Error ? error : new Error(String(error));
 }
