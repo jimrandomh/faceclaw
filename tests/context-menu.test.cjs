@@ -28,6 +28,7 @@ const font = {
   drawText: (image, x, y, text, value) => { for (let i = 0; i < text.length; i++) image.fillRect(x + i * 4, y + 2, 2, 6, value); },
 };
 const motion = {
+  './_menu-highlight-style': require('../.test-build/app/ui/_menu-highlight-style.js'),
   './menu-highlight-motion': require('../.test-build/app/ui/menu-highlight-motion.js'),
   '../graphics/menu-scroll-list': require('../.test-build/app/graphics/menu-scroll-list.js'),
   './menu-scroll-motion': require('../.test-build/app/ui/menu-scroll-motion.js'),
