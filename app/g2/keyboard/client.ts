@@ -21,6 +21,8 @@ import {
   type HidReport,
 } from "./hid";
 import {
+  KEYBOARD_ADDRESS_TYPES,
+  KEYBOARD_CAP_BONDS,
   KeyboardDm,
   KeyboardError,
   KeyboardKind,
@@ -29,10 +31,15 @@ import {
   keyboardControl,
   keyboardErrorName,
   le16,
+  parseKeyboardAddress,
   parseKeyboardAdvert,
+  parseKeyboardBonds,
+  sameKeyboardAddress,
   u16,
   u32,
   type KeyboardAdvert,
+  type KeyboardAddress,
+  type KeyboardBonds,
   type KeyboardRecord,
 } from "./protocol";
 
@@ -41,6 +48,7 @@ export type KeyboardTransport = (record: Uint8Array) => boolean;
 
 export type KeyboardStatus = {
   enabled: boolean;
+  supportsBonds: boolean;
   /** The firmware's connection id for the keyboard, 0 when it owns none. */
   conn: number;
   connected: boolean;
@@ -166,7 +174,7 @@ export function attributeUuid(bytes: Uint8Array): number | string {
 export class KeyboardClient {
   /** The firmware's connection generation; every control but QUERY/ENABLE must carry the live one. */
   epoch = 0;
-  status: KeyboardStatus = { enabled: false, conn: 0, connected: false, encrypted: false, scanning: false };
+  status: KeyboardStatus = { enabled: false, supportsBonds: false, conn: 0, connected: false, encrypted: false, scanning: false };
   configuration: KeyboardConfiguration | undefined;
 
   private serial = 0;
@@ -200,18 +208,23 @@ export class KeyboardClient {
     this.epoch = r.epoch;
     if (r.kind === KeyboardKind.status && r.data.length === 10) {
       this.status = {
+        supportsBonds: !!(r.handle & KEYBOARD_CAP_BONDS),
         enabled: !!r.data[0], conn: r.data[1]!, connected: !!r.data[2], encrypted: !!r.data[3], scanning: !!r.data[4],
       };
       if (!this.status.enabled || !this.status.connected || !this.status.encrypted) this.release();
       this.events.status?.(this.status);
     }
     const pending = this.pending.get(r.request);
-    if (pending && (r.kind === KeyboardKind.status || r.kind === KeyboardKind.att)) {
+    if (pending && (r.kind === KeyboardKind.status || r.kind === KeyboardKind.att ||
+        (r.kind === KeyboardKind.bonds && pending.op === r.handle))) {
       this.pending.delete(r.request);
       clearTimeout(pending.timer);
       if (r.kind === KeyboardKind.status && r.code) {
-        pending.reject(new KeyboardClientError(
-          `Keyboard command ${opName(pending.op)}: firmware ${keyboardErrorName(r.code)}`, r.code));
+        // Before revision 46 code 5 also covered a full pairing table.
+        const message = r.code === KeyboardError.noSpace
+          ? (this.status.supportsBonds ? "No free Bluetooth connection." : "No room. Update G2 firmware to 46.")
+          : `Keyboard command ${opName(pending.op)}: firmware ${keyboardErrorName(r.code)}`;
+        pending.reject(new KeyboardClientError(message, r.code));
       } else {
         pending.resolve(r);
       }
@@ -302,7 +315,7 @@ export class KeyboardClient {
     this.release();
     this.events.gap?.();
     for (const [id, p] of this.pending) {
-      if (p.op < KeyboardOp.find) continue;
+      if (p.op < KeyboardOp.find || p.op > KeyboardOp.watch) continue;
       clearTimeout(p.timer);
       this.pending.delete(id);
       p.reject(new KeyboardClientError("Keyboard stream gap during ATT transaction"));
@@ -371,7 +384,7 @@ export class KeyboardClient {
 
   // ---------- Commands ----------
 
-  /** Send one control and await the STATUS or ATT record that answers it. */
+  /** Send one control and await the STATUS, ATT or BONDS record that answers it. */
   command(op: number, body: readonly number[] = []): Promise<KeyboardRecord> {
     if (this.closed) return Promise.reject(new KeyboardClientError("Keyboard client closed"));
     if (this.pending.size >= MAX_PENDING) return Promise.reject(new KeyboardClientError("Too many keyboard commands"));
@@ -410,6 +423,34 @@ export class KeyboardClient {
   async query(): Promise<KeyboardStatus> {
     await this.command(KeyboardOp.query);
     return this.status;
+  }
+
+  /** QUERY learns the epoch and avoids sending an unknown op to pre-46 firmware. */
+  async listBonds(): Promise<KeyboardBonds | null> {
+    if (!(await this.query()).supportsBonds) return null;
+    return this.bondCommand(KeyboardOp.listBonds, []);
+  }
+
+  async forget(bond: KeyboardAddress): Promise<KeyboardBonds> {
+    const address = parseKeyboardAddress(bond.address);
+    if (!address || !Number.isInteger(bond.addressType) || !KEYBOARD_ADDRESS_TYPES[bond.addressType]) {
+      throw new KeyboardClientError("Invalid keyboard address");
+    }
+    const updated = await this.bondCommand(KeyboardOp.forget, [bond.addressType, ...address]);
+    if (updated.bonds.some((b) => sameKeyboardAddress(b, bond))) {
+      throw new KeyboardClientError("The glasses still have this pairing");
+    }
+    return updated;
+  }
+
+  private async bondCommand(op: number, body: number[]): Promise<KeyboardBonds> {
+    if (!this.status.supportsBonds) throw new KeyboardClientError("Update the G2 firmware to revision 46 to manage pairings");
+    const epoch = this.epoch;
+    const r = await this.command(op, body);
+    const list = r.kind === KeyboardKind.bonds && r.handle === op && r.epoch === epoch && !r.code
+      ? parseKeyboardBonds(r.data) : null;
+    if (!list) throw new KeyboardClientError("Invalid pairing list from the glasses");
+    return list;
   }
 
   /**
