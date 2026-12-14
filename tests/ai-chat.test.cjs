@@ -309,6 +309,7 @@ function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false, wake =
     './voice-input': { VoiceInputLayer: class {
       constructor(options) { this.options = options; voiceDialogs.push(options); }
       startCapture() {}
+      handleInput(event) { (this.options.inputs ??= []).push(event.type); }
       pressReleased() { this.options.releases = (this.options.releases ?? 0) + 1; }
       onRemoved() { this.options.onClosed(); }
     } }, './keyboard-input': {}, './voice-activity': { voiceActivity: { setActive() {} } }, './assistant': {},
@@ -505,6 +506,25 @@ test('a long press does what Settings > Gestures says, unless the app in front c
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(env.input, ['long-press', 'long-press-release']);
   assert.equal(env.voiceDialogs.length, 0);
+  assert.deepEqual(env.menus, []);
+});
+
+test('a hold reaches the top voice dialog ahead of app gestures and never falls through another overlay', async () => {
+  const env = shellEnv({ longPress: { action: 'context-menu', listenUntil: 'tap' } });
+  env.shell.isAssistantAvailable = () => true;
+  env.shell.startVoiceInput();
+  await new Promise(resolve => setImmediate(resolve));
+  const [voice] = env.voiceDialogs;
+  env.shell.stack.push({});
+  await env.shell.receiveInput(env.event('long-press'));
+  await env.shell.receiveInput(env.event('long-press-release'));
+  assert.equal(voice.inputs, undefined);
+  env.shell.stack.pop();
+  await env.shell.receiveInput(env.event('long-press'));
+  assert.deepEqual(voice.inputs, ['long-press']);
+  env.shell.stack.clearToBase(); // Dismissed before the finger lifted.
+  await env.shell.receiveInput(env.event('long-press-release'));
+  assert.deepEqual(env.input, []);
   assert.deepEqual(env.menus, []);
 });
 

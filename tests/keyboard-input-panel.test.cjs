@@ -1,13 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
-function fixture({ choose } = {}) {
-  class Observable { get(key) { return this[key]; } notifyPropertyChange() {} }
+function fixture({ choose, reopen } = {}) {
+  const fieldWrites = [];
+  class Observable {
+    get(key) { return this[key]; }
+    notifyPropertyChange(key, value) { if (key === 'keyboardInputText') fieldWrites.push(value); }
+  }
   const dialogs = [];
   const Dialogs = { action: async options => { dialogs.push(options); return choose ? choose(options.actions) : options.cancelButtonText; } };
   const { KeyboardInputViewModel } = loader({ setTimeout: callback => callback() },
     { '@nativescript/core': { Observable, Dialogs } })('app/phone-ui/keyboard-input-view-model.ts');
-  const model = new KeyboardInputViewModel(), sent = [], text = [], visibilities = [];
+  const model = new KeyboardInputViewModel(reopen), sent = [], text = [], visibilities = [];
   const session = { targets: [{ id: 'assistant', label: 'Send to Assistant' }, { id: 'app', label: 'Type Into App' }],
     setText: value => text.push(value), sendTo: id => sent.push(id), discard: () => model.setSession(null),
     visibility: 'both', setVisibility(value) { visibilities.push(value); this.visibility = value; },
@@ -15,7 +19,7 @@ function fixture({ choose } = {}) {
   model.setSession(session);
   const field = { text: '', focused: 0, selection: null, focus() { this.focused++; }, setSelection(start) { this.selection = start; } };
   const button = { page: { getViewById: id => id === 'keyboardInputField' ? field : undefined } };
-  return { model, session, sent, text, visibilities, dialogs, field, button };
+  return { model, session, sent, text, visibilities, dialogs, field, fieldWrites, button };
 }
 test('multiline keyboard editor routes Assistant and App buttons to distinct shell destinations', () => {
   const h = fixture();
@@ -29,6 +33,7 @@ test('multiline keyboard editor routes Assistant and App buttons to distinct she
 });
 test('discard and shell-side closure reset the editor; unsupported destinations stay hidden', () => {
   const h = fixture();
+  h.model.onKeyboardInputFocus(); // No Android reopen callback on iOS.
   h.model.keyboardInputText = 'draft'; h.model.onKeyboardInputDiscardTap();
   assert.equal(h.model.keyboardInputText, '');
   assert.equal(h.model.keyboardInputVisibility, 'collapse');
@@ -36,6 +41,45 @@ test('discard and shell-side closure reset the editor; unsupported destinations 
   assert.equal(h.model.keyboardInputPrimaryTargetLabel, 'Send');
   assert.equal(h.model.keyboardInputSecondaryTargetVisibility, 'collapse');
   h.model.onKeyboardInputSecondarySendTap(); assert.deepEqual(h.sent, []);
+});
+test('the focused Android editor reopens on the first edit without rewriting the IME text', () => {
+  const nextText = [];
+  let opens = 0;
+  const h = fixture({ reopen() {
+    opens++;
+    h.model.setSession({ ...h.session, setText: value => nextText.push(value) });
+  } });
+  h.model.onKeyboardInputFocus();
+  h.model.onKeyboardInputTextChange({ value: 'sent' });
+  h.session.sendTo = () => h.model.setSession(null);
+  h.model.onKeyboardInputPrimarySendTap();
+  assert.equal(h.model.keyboardInputIdle, true);
+  assert.equal(h.model.keyboardInputVisibility, 'visible');
+  assert.equal(h.model.keyboardInputPanelClass, 'keyboard-input-idle');
+  assert.deepEqual(h.fieldWrites, ['']);
+  h.model.onKeyboardInputTextChange({ value: '' }); // Programmatic clearing of the old draft.
+  assert.equal(opens, 0);
+  h.model.onKeyboardInputTextChange({ object: { text: '新\nmessage' } });
+  h.model.onKeyboardInputTextChange({ value: '新\nmessage!' });
+  assert.equal(opens, 1);
+  assert.equal(h.model.keyboardInputIdle, false);
+  assert.equal(h.model.keyboardInputText, '新\nmessage!');
+  assert.deepEqual(nextText, ['新\nmessage', '新\nmessage!']);
+  assert.deepEqual(h.fieldWrites, ['']);
+});
+test('a refused reopen clears hidden input and losing focus ends Android keyboard input', () => {
+  let opens = 0;
+  const h = fixture({ reopen() { opens++; } });
+  h.model.onKeyboardInputFocus();
+  h.model.setSession(null);
+  h.model.onKeyboardInputTextChange({ value: 'blocked' });
+  assert.equal(h.model.keyboardInputText, '');
+  assert.equal(h.fieldWrites.at(-1), '');
+  h.model.onKeyboardInputBlur();
+  assert.equal(h.model.keyboardInputVisibility, 'collapse');
+  h.model.onKeyboardInputTextChange({ value: 'stale' });
+  assert.equal(opens, 1);
+  assert.deepEqual(h.text, []);
 });
 test('visibility button cycles both, phone only, glasses only; glasses-only hides the field but keeps it', () => {
   const h = fixture();

@@ -8,14 +8,13 @@ import { type Menu } from "../menu-core";
 import { createInputDialogMenu, paintInputDialog, type InputDialogRow } from "./input-dialog";
 // After native recognition finishes, a cloud final can still trail in.
 const FOLLOWUP_FINALIZE_TIMEOUT_MS = 1200;
-/** The capture hint while the press that opened the dialog is still held. */
+/** The capture hint while the press that started this utterance is still held. */
 const HELD_PRESS_HINT = "Release when done";
 
 /**
- * The dialog's lifecycle. "capturing" is the first utterance (push-to-talk or
- * click-to-finish); "menu" is the send / Continue / Discard menu; "continuing"
- * records a follow-up utterance (always click-to-finish); "refining" streams
- * the LLM-merged text, then returns to "menu".
+ * "capturing" records the first utterance. From the send / Continue / Discard
+ * menu, "continuing" records a follow-up (click-to-finish or hold to talk).
+ * "refining" streams the merged text, then returns to "menu".
  */
 type VoicePhase = "capturing" | "menu" | "continuing" | "refining";
 
@@ -66,10 +65,10 @@ export type VoiceInputLayerOptions = {
  * Push-to-talk voice dialog, drawn on top of whatever is already on screen.
  * The mic runs while the button is held (long-press); releasing it stops the
  * mic and shows a Send / Continue / Discard menu. Send delivers the transcript
- * to the foreground window (e.g. the terminal); Discard (or double-click)
- * closes. Continue records another utterance — extra content or a spoken edit
- * ("change X to Y", "insert ... after ...") — and merges it into the message
- * with an LLM, landing back on the same menu.
+ * to the foreground window (e.g. the terminal). Discard or double-click closes
+ * the dialog. Selecting Continue or holding anywhere in the menu records more
+ * content or a spoken edit ("change X to Y"). An LLM merges it into the
+ * message before the menu reappears.
  *
  * When opened from a menu instead of a held button (finishOnClick), there is
  * no release event to end the capture, so a single click stops the mic.
@@ -96,6 +95,8 @@ export class VoiceInputLayer implements Layer {
   // Snapshot of the message when Continue starts, so a failed or cancelled
   // continuation can fall back to it.
   private baseText = "";
+  /** A hold in the menu ends on release regardless of how the dialog opened. */
+  private continuationHeld = false;
   /** Whether the mic is running (capture bookkeeping, not UI state). */
   private capturing = false;
   /** Continuation stopped; waiting for the trailing final transcript. */
@@ -178,7 +179,7 @@ export class VoiceInputLayer implements Layer {
 
   /** A long-press was released: it ends the utterance unless this dialog is not listening for it. */
   pressReleased(): void {
-    if (this.releaseEndsCapture) this.endCapture();
+    if (this.phase === "continuing" ? this.continuationHeld : this.releaseEndsCapture) this.endCapture();
   }
 
   /** Button released (or click when clickEndsCapture): stop the mic. */
@@ -252,11 +253,16 @@ export class VoiceInputLayer implements Layer {
     }
   }
 
+  private get continuationStatus(): "ready" | "busy" | "needs-key" {
+    if (!anthropicApiKeySetting.get().trim()) return "needs-key";
+    return this.stoppingCapture || this.pendingAutoSend ? "busy" : "ready";
+  }
+
   /** The menu rows: one per send target, then Continue, then Discard. */
   private menuRows(): VoiceMenuRow[] {
     const text = this.displayText().trim();
     const hasText = text.length > 0 && !this.stoppingCapture;
-    const hasLlmKey = anthropicApiKeySetting.get().trim().length > 0;
+    const continuation = this.continuationStatus;
     const rows: VoiceMenuRow[] = [];
     for (const target of this.sendTargets) {
       rows.push({
@@ -270,11 +276,9 @@ export class VoiceInputLayer implements Layer {
       });
     }
     rows.push({
-      label: hasLlmKey ? "Continue" : "Continue (Needs LLM API key)",
-      dim: !hasLlmKey || this.stoppingCapture,
-      onSelect: () => {
-        if (hasLlmKey && !this.stoppingCapture) this.startContinuation();
-      },
+      label: continuation === "needs-key" ? "Continue (Needs LLM API key)" : "Continue (or hold)",
+      dim: continuation !== "ready",
+      onSelect: () => this.startContinuation(false),
     });
     rows.push({ label: "Discard", dim: false, onSelect: () => this.dismiss() });
     return rows;
@@ -332,6 +336,9 @@ export class VoiceInputLayer implements Layer {
       case "click":
         this.menu.selectedItem?.onSelect();
         return;
+      case "long-press":
+        this.startContinuation(true);
+        return;
       case "double-click":
         this.dismiss();
         return;
@@ -340,8 +347,10 @@ export class VoiceInputLayer implements Layer {
     }
   }
 
-  /** Continue selected: keep the message aside and record a follow-up. */
-  private startContinuation(): void {
+  /** Keep the message aside and record a follow-up. */
+  private startContinuation(held: boolean): void {
+    if (this.continuationStatus !== "ready") return;
+    this.continuationHeld = held;
     this.acceptingTranscript = true;
     this.baseText = this.displayText().trim();
     this.finalizedText = "";
@@ -353,7 +362,7 @@ export class VoiceInputLayer implements Layer {
     this.actions.requestRender();
   }
 
-  /** Follow-up tap: stop the mic, then refine once the transcript finalizes. */
+  /** Stop the mic, then refine once the follow-up transcript finalizes. */
   private endContinuationCapture(): void {
     if (!this.capturing) return;
     this.capturing = false;
@@ -487,6 +496,8 @@ export class VoiceInputLayer implements Layer {
           ? gestureHints([[GESTURE_CLICK, "done"], [GESTURE_DOUBLE_CLICK, "close"]])
           : `${GESTURE_DOUBLE_CLICK} close`;
       case "continuing":
+        if (!this.capturing) return `${GESTURE_DOUBLE_CLICK} cancel`;
+        if (this.continuationHeld) return HELD_PRESS_HINT;
         return gestureHints([[GESTURE_CLICK, "done"], [GESTURE_DOUBLE_CLICK, "cancel"]]);
       case "refining":
       default:

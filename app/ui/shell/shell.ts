@@ -1220,6 +1220,11 @@ class Shell {
    */
   private async routeLongPress(event: Extract<InputEvent, { type: "long-press" }>, frameId: number): Promise<ShellInputOutcome> {
     if (this.activeVoiceLayer || !this.stack.isAtBase()) {
+      // Hold to continue only when the voice dialog itself has input focus.
+      if (this.stack.topMatches((top) => top === this.activeVoiceLayer)) {
+        this.shellPressHeld = true;
+        await this.stack.handleInput(event);
+      }
       return { shell: true, window: false };
     }
     const window = this.foregroundWindow();

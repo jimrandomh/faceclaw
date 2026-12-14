@@ -18,6 +18,7 @@ import { type GlanceBoardInstance, type GlanceboardProvider } from "../apps/app-
 import { GLANCE_HIDDEN, glanceEventForGesture, reduceGlance, type GlanceEvent, type GlanceState } from "./glance-state";
 import { wakeGestureForInput, type WakeGesture } from "./wake-gestures";
 
+/** Keep in sync with GLANCE_SURFACE_ID in GlassesSessionBrightness.kt. */
 export const GLANCE_SURFACE_ID = "glance";
 /** Above the shell (1) and every window (0); below the lock screen (1000). */
 export const GLANCE_SURFACE_Z_ORDER = 900;
