@@ -157,8 +157,9 @@ and type text into apps such as the terminal. Its swipes are a spatial
 control scheme the ring never had, with no mode to enter first: the
 launcher highlights one app and moves it by rows and columns, right goes
 into things (sidebar → window, settings section → items, next track in
-Music), left backs out, tap selects, hold opens the context menu, double-tap
-or a two-finger tap is back everywhere, and two wrist twists go back; up/down
+Music), left backs out, tap selects, tap-then-hold opens the context menu, a
+hold is the long press (voice input, unless Settings > Gestures says
+otherwise), double-tap or a two-finger tap is back everywhere, and two wrist twists go back; up/down
 scroll and right/left select/back everywhere else. The ring's own scheme is
 unchanged — watch input is tagged as a separate source. Faceclaw's Settings > Watch
 section has the phone-side switches. See [wear/README.md](wear/README.md) for

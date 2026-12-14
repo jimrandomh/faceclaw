@@ -22,7 +22,7 @@ function packageFixture() {
       writeBinaryFile: (path, bytes) => { files.set(path, bytes); return true; },
       deletePathRecursively: path => { for (const key of files.keys()) if (key.startsWith(path + '/')) files.delete(key); } },
     '../../native/settings-store': { getStringSetting: (key, fallback) => settings.get(key) ?? fallback, setStringSetting: (key, value) => settings.set(key, value) },
-    '../../native/icon-image': {}, '../../graphics/icons': {}, '../../graphics/image': {},
+    '../../native/icon-image': {}, '../../graphics/icons': {}, '../../graphics/image': {}, 'upng-js': require('upng-js'),
   });
   files.set('/source.ehpk', bytes);
   return { load, bytes, expanded, files };
@@ -95,7 +95,7 @@ test('installed raster icons use the iOS decoder and retain decoded dimensions',
   const installed = loader({}, {
     '../../native/icon-image': iconLoader,
     '../../native/file-access': { appFilesDirPath: () => '/app' },
-    '../../native/settings-store': {}, '../../graphics/icons': {}, fzstd: require('fzstd'),
+    '../../native/settings-store': {}, '../../graphics/icons': {}, fzstd: require('fzstd'), 'upng-js': require('upng-js'),
   })('app/apps/evenhub/installed-apps.ts');
   const record = { packageId: 'test', installedAt: 'today', iconFile: 'icon.png' };
   const image = installed.renderInstalledEvenHubIcon('test', 32, record);

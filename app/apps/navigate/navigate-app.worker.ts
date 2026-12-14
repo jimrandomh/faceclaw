@@ -1520,8 +1520,8 @@ function paintIdle(image: GrayImage, win: NavWindow): void {
   const hint = !configured
     ? "Navigation needs a Mapbox public token (free at mapbox.com). Get one, then enter it here or in Settings > API Keys."
     : entries.length
-      ? "View the map or pick a destination below. Use Voice input (system menu, long-press) to say a destination."
-      : "Ask the voice assistant to navigate somewhere, or pick Voice input from the system menu (long-press) to say a destination. Save Home, Work and other places from the app menu.";
+      ? "View the map or pick a destination below. Use Voice input (in the menu: tap, then hold) to say a destination."
+      : "Ask the voice assistant to navigate somewhere, or pick Voice input from the menu (tap, then hold) to say a destination. Save Home, Work and other places from the same menu.";
   const hintLines = wrapText(smallFont, hint, text.width);
   const hintStep = smallFont.lineHeight + 2;
   const hintY = padding.top + IDLE_HINT_DROP;
@@ -1541,10 +1541,10 @@ function paintIdle(image: GrayImage, win: NavWindow): void {
     drawFooter(
       image,
       win.viewport,
-      `${GESTURE_SCROLL} select   ${GESTURE_CLICK} ${configured ? "go" : "choose"}   ${GESTURE_SHORT_THEN_LONG_PRESS} app menu   ${GESTURE_DOUBLE_CLICK} back`,
+      `${GESTURE_SCROLL} select   ${GESTURE_CLICK} ${configured ? "go" : "choose"}   ${GESTURE_SHORT_THEN_LONG_PRESS} menu   ${GESTURE_DOUBLE_CLICK} back`,
     );
   } else {
-    drawFooter(image, win.viewport, `${GESTURE_SHORT_THEN_LONG_PRESS} app menu   ${GESTURE_DOUBLE_CLICK} back`);
+    drawFooter(image, win.viewport, `${GESTURE_SHORT_THEN_LONG_PRESS} menu   ${GESTURE_DOUBLE_CLICK} back`);
   }
 }
 

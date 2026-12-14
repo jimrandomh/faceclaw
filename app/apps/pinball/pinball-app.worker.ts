@@ -17,9 +17,9 @@
  * double-click pauses. Swipes no longer trigger individual flippers;
  * up/down raise and lower launch power at the plunger.
  * Paused/game over: click resumes or starts a new game, double-click yields
- * focus, long-press opens the window menu. Losing input focus mid-game (a
- * shell overlay such as the system menu or a notification, focus to the
- * sidebar) pauses, as does backgrounding or screen-off.
+ * focus, tap-then-hold opens the context menu. Losing input focus mid-game
+ * (a shell overlay such as a notification, focus to the sidebar) pauses, as
+ * does backgrounding or screen-off.
  */
 import "@nativescript/core/globals";
 import { finishWorkerShutdown } from "../../ui/shell/worker-lifecycle";
@@ -401,8 +401,8 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
     case "input-focus": {
       const window = windows.get(message.windowId);
       if (!window) break;
-      // Anything that takes input away (the system menu, a notification
-      // modal, the voice dialog, focus back to the sidebar) pauses: the
+      // Anything that takes input away (a notification modal, the voice
+      // dialog, focus back to the sidebar) pauses: the
       // ball must not drain under a menu the player can't flip through.
       if (!message.focused && window.phase === "playing") {
         window.phase = "paused";
@@ -486,7 +486,7 @@ function playSfx(window: PinballWindow, steps: Step[], minor = false): void {
   }
 }
 
-/** The window's context menu (game actions), offered while paused or over. */
+/** The window's own context-menu entries (game actions). Tap-then-hold pauses a game in play before the menu opens. */
 function windowMenuItems(window: PinballWindow): MenuItem[] {
   return [
     {
@@ -515,7 +515,7 @@ function windowMenu(window: PinballWindow): WindowMenu {
       windowId: window.windowId,
       post,
       title: () => window.title,
-      items: () => (window.phase === "playing" ? [] : windowMenuItems(window)),
+      items: () => windowMenuItems(window),
       size: window.viewport,
       paintBase: () => paintContent(window),
       isFocused: () => window.focused,
@@ -526,11 +526,11 @@ function windowMenu(window: PinballWindow): WindowMenu {
 
 function handleInput(window: PinballWindow, event: InputEvent, frameId: number): void {
   const followsPress = window.presses.followsPress(event);
-  // An open window menu owns all input (it closes itself via pop); menus are
-  // list UIs, so watch swipes take their standard fallback meanings there.
+  // An open window menu owns all input (it closes itself via pop), and
+  // gives watch swipes their meaning itself.
   if (window.menu?.isOpen()) {
     void window.menu
-      .handleInput(directionalFallback(event))
+      .handleInput(event)
       .catch((error) => console.error(`pinball menu input failed: ${error}`))
       .then(() => renderAndSubmit(window, frameId));
     return;
@@ -581,7 +581,8 @@ function handlePlayingInput(window: PinballWindow, event: InputEvent, frameId: n
       }
       break;
     case "short-then-long-press":
-      // No context menu mid-game, so this opens the system menu instead.
+      // The ball must not drain under the context menu, so pause first.
+      window.phase = "paused";
       windowMenu(window).open();
       break;
     case "double-click":

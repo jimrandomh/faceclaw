@@ -29,6 +29,14 @@ export type Viewport = ViewportSize & {
    * first element and after the last.
    */
   padding: Edges<number>;
+  /**
+   * How far below the viewport's top the min-height band's content starts
+   * (see geometry.ts minWindowTop), for a window taller than the band;
+   * absent, 0: the viewport starts where the band does. What the shell
+   * draws over a window sits in the band whatever the window's height, and
+   * a window's own floating menus line up with it (MenuLayout.inBand).
+   */
+  bandTop?: number;
 };
 
 /** Suggested padding between a border line and the content beside it. */
@@ -55,7 +63,10 @@ export function viewportWith(size: ViewportSize, edges: Edges<EdgeKind>): Viewpo
  */
 export function toViewport(size: ViewportSize | Viewport): Viewport {
   if ("edges" in size && "padding" in size) {
-    return { width: size.width, height: size.height, edges: { ...size.edges }, padding: { ...size.padding } };
+    return {
+      width: size.width, height: size.height, edges: { ...size.edges }, padding: { ...size.padding },
+      ...(size.bandTop ? { bandTop: size.bandTop } : {}),
+    };
   }
   return viewportWith(size, uniformEdges("offscreen"));
 }
@@ -67,7 +78,8 @@ export function sameEdges(a: Edges<EdgeKind>, b: Edges<EdgeKind>): boolean {
 export function sameViewport(a: Viewport, b: Viewport): boolean {
   return a.width === b.width && a.height === b.height && sameEdges(a.edges, b.edges)
     && a.padding.top === b.padding.top && a.padding.right === b.padding.right
-    && a.padding.bottom === b.padding.bottom && a.padding.left === b.padding.left;
+    && a.padding.bottom === b.padding.bottom && a.padding.left === b.padding.left
+    && (a.bandTop ?? 0) === (b.bandTop ?? 0);
 }
 
 /** The rect inside a viewport's suggested padding, in its own coordinates. */

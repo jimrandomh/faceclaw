@@ -526,10 +526,14 @@ export function windowEdges(appId?: string): Edges<EdgeKind> {
 
 /**
  * A window's viewport as its layouts get it: the app-content size for its
- * height mode, what its edges touch, and the padding suggested for them.
+ * height mode, what its edges touch, the padding suggested for them, and
+ * where the min-height band starts within it when it is taller than that.
  */
 export function appViewport(mode: WindowHeightMode, appId?: string): Viewport {
-  return viewportWith(appViewportSize(mode, appId), windowEdges(appId));
+  const viewport = viewportWith(appViewportSize(mode, appId), windowEdges(appId));
+  // Where the min-height band's content starts within a taller window.
+  const bandTop = appViewportRect("min", appId).y - appViewportRect(mode, appId).y;
+  return bandTop > 0 ? { ...viewport, bandTop } : viewport;
 }
 
 /** Screen rect of a window's app-content viewport (between its header and footer). */

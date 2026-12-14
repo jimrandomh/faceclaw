@@ -6,10 +6,23 @@ interface RetainedDrawing {
     val fingerprint: String
     fun translated(dx: Int, dy: Int): RetainedDrawing
     fun calls(ids: IntArray, nowMs: Long): List<ByteArray>
+
+    /**
+     * The light, in 256ths, that everything drawn before this keeps: the scene dims the whole target
+     * to it ahead of this drawing's calls (see ShellScene.calls). [DIM_NONE]: nothing is dimmed.
+     */
+    val dimUnderneath: Int get() = DIM_NONE
+
+    companion object {
+        const val DIM_NONE = 256
+    }
 }
 
-internal fun readRetainedDrawing(reader: ByteReader, kind: Int): RetainedDrawing =
-    if (kind == DrawRecordKind.DISPLAY_LIST) FrameDisplayList.read(reader) else DepthImage.read(reader, kind)
+internal fun readRetainedDrawing(reader: ByteReader, kind: Int): RetainedDrawing = when (kind) {
+    DrawRecordKind.DISPLAY_LIST -> FrameDisplayList.read(reader)
+    DrawRecordKind.DIM_UNDERNEATH -> DimUnderneath.read(reader)
+    else -> DepthImage.read(reader, kind)
+}
 
 /**
  * Generic TS-authored calls. No menu or easing policy lives in this bridge.

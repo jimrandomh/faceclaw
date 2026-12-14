@@ -202,3 +202,47 @@ test("the dividers follow the screen fade: a point while dark, whole once shown,
   paintDisplayList(output, board.pixels, 576, 288, { displayList: list, x: 0, y: 0, width: 576, height: 288, depth: 0 });
   assert.deepEqual(level(output), level(board.pixels));
 });
+
+test("the Even card layout: an EvenHub card's 352x288 on the right, two 223-wide widgets on the left, the line between in a column of its own", () => {
+  const { EVEN_CARD_LAYOUT: card, RAYNEO_IO_QUADRANT_LAYOUT, SIX_SLOT_LAYOUT, dividerLines, glanceLayoutFor, slotDividers } =
+    require("../.test-build/app/apps/glanceboard/layout.js");
+  assert.deepEqual(card.slots.map((slot) => [slot.label, slot.kind, slot.rect]), [
+    ["Top left", "widget", { x: 0, y: 0, width: 223, height: 144 }],
+    ["Bottom left", "widget", { x: 0, y: 144, width: 223, height: 144 }],
+    ["Right", "even-card", { x: 224, y: 0, width: 352, height: 288 }],
+  ]);
+  assert.deepEqual([card.width, card.height, card.padding], [576, 288, QUADRANT_LAYOUT.padding]);
+
+  // Its widget slots are the quadrants' left column, under the same settings; the card's is its own.
+  assert.deepEqual(QUADRANT_LAYOUT.slots.map((slot) => slot.storageKey), [0, 1, 2, 3].map((index) => `glanceboard.quadrants.slot.${index}`));
+  assert.deepEqual(card.slots.map((slot) => slot.storageKey),
+    [QUADRANT_LAYOUT.slots[0].storageKey, QUADRANT_LAYOUT.slots[2].storageKey, "glanceboard.even-card.slot.2"]);
+  // Every grid keeps its slots where the first layout did, and holds widgets only.
+  for (const grid of [SIX_SLOT_LAYOUT, RAYNEO_IO_QUADRANT_LAYOUT]) {
+    assert.deepEqual(grid.slots.slice(0, 4).map((slot) => slot.storageKey), QUADRANT_LAYOUT.slots.map((slot) => slot.storageKey));
+    assert.ok(grid.slots.every((slot) => slot.kind === "widget"));
+  }
+  assert.deepEqual(SIX_SLOT_LAYOUT.slots.slice(4).map((slot) => slot.storageKey), ["glanceboard.quadrants.slot.4", "glanceboard.quadrants.slot.5"]);
+
+  // The line between the columns is in neither: the card keeps all 352 of its columns. The line
+  // between the widgets takes the lower one's first row, and the two lines grow from where they meet.
+  const regions = resolveGlanceRegions(card, ["music", "compass", "evenhub-card:parcels"], spans);
+  assert.deepEqual(regions.map((region) => [region.choice, region.rect.x, region.rect.width, region.rect.height]),
+    [["music", 0, 223, 144], ["compass", 0, 223, 144], ["evenhub-card:parcels", 224, 352, 288]]);
+  assert.deepEqual(dividerLines(card, regions), [
+    { x0: 223, y0: 0, x1: 223, y1: 287, originX: 223, originY: 144 },
+    { x0: 0, y0: 144, x1: 222, y1: 144, originX: 222, originY: 144 },
+  ]);
+  for (const line of slotDividers(card, regions)) assert.ok(line.x1 < card.slots[2].rect.x, `line ${JSON.stringify(line)} is in the card`);
+
+  // A tall widget takes the whole left column, with no line across it.
+  assert.equal(slotsVerticallyAdjacent(card, 0, 1), true);
+  assert.equal(slotsVerticallyAdjacent(card, 1, 2), false);
+  const tall = resolveGlanceRegions(card, ["terminal", "terminal", "none"], spans);
+  assert.deepEqual(tall, [{ choice: "terminal", rect: { x: 0, y: 0, width: 223, height: 288 }, slots: [0, 1] }]);
+  assert.deepEqual(dividerLines(card, tall), [{ x0: 223, y0: 0, x1: 223, y1: 287, originX: 223, originY: 144 }]);
+
+  // The Layout setting's third value, on glasses whose screen is as tall as a card.
+  assert.equal(glanceLayoutFor("even-card", false), card);
+  assert.equal(glanceLayoutFor("even-card", true), RAYNEO_IO_QUADRANT_LAYOUT);
+});

@@ -14,6 +14,7 @@ import { appViewportSize } from "../../ui/shell/geometry";
 import { createInProcessWindow, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import type { Viewport } from "../../ui/viewport";
+import { GESTURES_SETTINGS_SECTION, WAKE_GESTURES_LINK_LABEL } from "../../ui/wake-gesture-settings";
 import { GlanceBoard } from "./board";
 import { glanceFont } from "./glance-font";
 import {
@@ -28,7 +29,6 @@ import {
   glanceAngleSetting,
   glanceShowOnHeadTiltSetting,
   glanceTiltTimeoutSetting,
-  glanceShowOnLongPressSetting,
   glanceSlotChoiceLabel,
   glanceSlotSettings,
   glanceTapDurationSetting,
@@ -74,10 +74,14 @@ const HOME_ROW_TEXT_X = 10;
 // entry page's items never use it (they act via ctx only).
 const NO_MENU = new MenuLayer(null, []);
 
+/** The preview's name for a card slot with no card in it, and the picker's line when no installed app has one. */
+const EMPTY_CARD_SLOT_LABEL = "Even card";
+const NO_CARDS_HINT = "No installed EvenHub app has a card";
+
 const INTRO =
   "Your Glanceboard is a display for things you want to look at quickly. Starting " +
-  "from the screen being off, you can show the glanceboard with a tap or " +
-  "long-press-and-hold. It will close automatically.";
+  "from the screen being off, you can show the glanceboard with a tap or a " +
+  "wake gesture set to it. It will close automatically.";
 
 /** Full-page list layout shared by the sub-screens. */
 const PAGE_MENU_LAYOUT = { page: true } as const;
@@ -101,7 +105,10 @@ class GlanceboardHomeLayer implements Layer {
   /** The context of the paint in progress, handed to item render callbacks. */
   private paintCtx: LayerContext | null = null;
 
-  constructor(private readonly setPreviewVisible: (visible: boolean) => void) {
+  constructor(
+    private readonly setPreviewVisible: (visible: boolean) => void,
+    openSettings: (section: string) => void,
+  ) {
     this.menu = new Menu<MenuItem>({
       items: [
         toggleSettingMenuItem(glanceboardEnabledSetting),
@@ -123,7 +130,7 @@ class GlanceboardHomeLayer implements Layer {
         },
         {
           label: "Settings",
-          onSelect: openGlanceSettings,
+          onSelect: (ctx) => openGlanceSettings(ctx, openSettings),
         },
       ],
       wrap: true,
@@ -305,7 +312,8 @@ function drawSlotPreview(
     label(scaled(region.rect), glanceSlotChoiceLabel(region.choice as GlanceSlotChoice), 210);
   }
   layout.slots.forEach((slot, index) => {
-    if (!covered.has(index)) label(scaled(slot.rect), "Empty", 90);
+    // An empty card slot says what it is for: it takes no widget.
+    if (!covered.has(index)) label(scaled(slot.rect), slot.kind === "even-card" ? EMPTY_CARD_SLOT_LABEL : "Empty", 90);
   });
 }
 
@@ -318,13 +326,17 @@ function drawDottedLine(image: GrayImage, x0: number, y0: number, x1: number, y1
   }
 }
 
-/** The picker for one slot: every widget, the current one marked; choosing applies the one-per-board rule. */
+/**
+ * The picker for one slot: everything it can hold (widgets, or for a card
+ * slot the cards of installed EvenHub apps), the current one marked;
+ * choosing applies the one-per-board rule.
+ */
 function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
   const layout = glanceLayout();
   const setting = glanceSlotSettings(layout)[slotIndex];
   if (!setting) return;
   const current = setting.get();
-  const items: MenuItem[] = setting.values.map((value) => ({
+  const items: MenuItem[] = setting.values.map((value): MenuItem => ({
     label: setting.displayValue(value),
     onSelect: (menuCtx) => {
       setting.set(value);
@@ -335,17 +347,23 @@ function openSlotPicker(ctx: LayerContext, slotIndex: number): void {
       image.drawText(getDefaultSmallFont(), x, y + LIST_ROW_TEXT_INSET, `${setting.displayValue(value)}${setting.get() === value ? " *" : ""}`, 200);
     },
   }));
+  // A card slot with nothing to pick says where its choices come from.
+  if (layout.slots[slotIndex]?.kind === "even-card" && setting.values.length <= 1) {
+    items.push({ label: NO_CARDS_HINT, disabled: true, onSelect: () => {} });
+  }
   openModalMenu(ctx, setting.label, items, Math.max(0, setting.values.indexOf(current)));
 }
 
 /**
  * Settings, in four sections: Layout (the slot grid; left out on glasses
- * whose screen fits only one), Trigger (the sleep gestures that show the
- * board, and for how long), Display (slot lines, widget font, and stereo
- * depth on glasses with room to shift the board) and Cards (a row per widget
- * on the board, for its own settings; left out while the board is empty).
+ * whose screen fits only one), Trigger (what shows the board while the
+ * display is off, and for how long; the wake gestures that do are chosen in
+ * the Settings app, which `openSettings` opens at a section), Display (slot
+ * lines, widget font, and stereo depth on glasses with room to shift the
+ * board) and Cards (a row per widget on the board, for its own settings;
+ * left out while the board is empty).
  */
-function openGlanceSettings(ctx: LayerContext): void {
+function openGlanceSettings(ctx: LayerContext, openSettings: (section: string) => void): void {
   const items = (): MenuItem[] => {
     const cards = widgetSettingsMenuItems();
     return [
@@ -358,8 +376,10 @@ function openGlanceSettings(ctx: LayerContext): void {
         : []),
 
       menuHeadingItem("Trigger"),
+      submenuItem(WAKE_GESTURES_LINK_LABEL, () => openSettings(GESTURES_SETTINGS_SECTION), {
+        description: "Choose which of double-tap, press and hold, and short-then-long show the Glanceboard, in the Settings app.",
+      }),
       enumSettingMenuItem(glanceTapDurationSetting),
-      toggleSettingMenuItem(glanceShowOnLongPressSetting),
       toggleSettingMenuItem(glanceShowOnHeadTiltSetting),
       enumSettingMenuItem(glanceTiltTimeoutSetting),
       // Only Android can change the glasses' head-up setting (glasses-controls.ts).
@@ -400,7 +420,7 @@ function widgetSettingsMenuItems(): MenuItem[] {
   return Array.from(widgets, (widget): MenuItem => {
     const settingsMenuItems = widget.settingsMenuItems;
     if (!settingsMenuItems) {
-      return { label: widget.label, description: `${widget.label} has no settings.`, disabled: true, onSelect: () => {} };
+      return { label: widget.label, description: widget.settingsNote ?? `${widget.label} has no settings.`, disabled: true, onSelect: () => {} };
     }
     return submenuItem(widget.label, (ctx) => {
       ctx.stack.push(new MenuLayer(`${widget.label} settings`, settingsMenuItems(), PAGE_MENU_LAYOUT));
@@ -438,7 +458,8 @@ class GlancePreviewLayer implements Layer {
   }
 }
 
-export function createGlanceboardAppWindow(options: InProcessAppOptions): InProcessWindow {
+/** `openSettings` opens a Settings section (the Wake gestures link in this app's settings). */
+export function createGlanceboardAppWindow(options: InProcessAppOptions, openSettings: (section: string) => void): InProcessWindow {
   let previewVisible = false;
   // Settings and the contents picker stay in the default viewport (576x288
   // on the G2, a quadrant board's size); only the live preview of a taller
@@ -472,7 +493,7 @@ export function createGlanceboardAppWindow(options: InProcessAppOptions): InProc
     baseLayer: new GlanceboardHomeLayer((visible) => {
       previewVisible = visible;
       applyWindowSize();
-    }),
+    }, openSettings),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,

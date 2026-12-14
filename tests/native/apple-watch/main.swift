@@ -68,7 +68,18 @@ do {
     h.down(); h.up(); h.wait(0.1); h.down(); h.wait(0.5)
     check(h.events == [.press, .press, .shortThenLongPress], "tap then hold: \(h.events)")
     h.up(); h.wait(1)
-    check(h.events.count == 3, "no double-tap or release after tap-then-hold: \(h.events)")
+    // It ends as a hold does (what it began on the phone may last until then), and is no double-tap.
+    check(h.events == [.press, .press, .shortThenLongPress, .longPressEnd], "tap-then-hold ends with a release: \(h.events)")
+}
+
+do {
+    // Cancelled mid-hold, a tap-then-hold is released too; cancelled before the hold, it is nothing.
+    let h = Harness()
+    h.down(); h.up(); h.wait(0.1); h.down(); h.wait(0.5); h.recognizer.cancel()
+    check(h.events == [.press, .press, .shortThenLongPress, .longPressEnd], "a cancelled tap-then-hold is released: \(h.events)")
+    let early = Harness()
+    early.down(); early.up(); early.wait(0.1); early.down(); early.recognizer.cancel()
+    check(early.events == [.press, .press], "a second touch cancelled early is dropped: \(early.events)")
 }
 
 do {

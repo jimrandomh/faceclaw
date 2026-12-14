@@ -501,8 +501,11 @@ export class MainViewModel extends RemoteControlsViewModel {
   // is the phone's end of it, bound to keyboardInputModel (shared with iOS).
   // The active shell session owns the draft so recreating this panel keeps
   // the phone editor and the glasses in sync.
+  // Typing in the still-focused field after sending starts a fresh session.
 
-  readonly keyboardInputModel = new KeyboardInputViewModel();
+  readonly keyboardInputModel = new KeyboardInputViewModel(() => {
+    if (!this.isTextSettingEditorActive) this.onKeyboardTap();
+  });
 
   get keyboardInputActive(): boolean {
     return this._keyboardInputActive;
@@ -1040,7 +1043,8 @@ export class MainViewModel extends RemoteControlsViewModel {
   // ---- the phone's own controller: touchpad, d-pad, mirror touch ----
   //
   // Everything here is the watch scheme (origin "watch"): spatial swipes,
-  // tap = select, double-tap / two fingers = back, hold = menu. The ring pad
+  // tap = select, double-tap / two fingers = back, hold = long press, tap
+  // then hold = context menu (a hold on the mirror too). The ring pad
   // above stays on the ring's own scheme.
 
   private padTwoFingerDown = false;

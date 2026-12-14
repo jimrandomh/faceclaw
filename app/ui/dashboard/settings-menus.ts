@@ -24,7 +24,7 @@ import {
 } from "../../native/asr-model";
 import { TextViewerLayer } from "../../apps/files/text-viewer";
 import type { LayerContext } from "../layers";
-import { drawRightValueMenuItem, openModalMenu, submenuItem, type MenuItem } from "../menu";
+import { drawRightValueMenuItem, menuHeadingItem, openModalMenu, submenuItem, type MenuItem } from "../menu";
 import { shell } from "../shell/shell";
 import {
   anthropicApiKeySetting,
@@ -89,7 +89,6 @@ import {
   useMicControlSetting,
   voiceProviderSetting,
   screenTimeoutSetting,
-  wakeToLastAppSetting,
   wakeWordActionSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
@@ -100,6 +99,15 @@ import {
 } from "../dashboard-settings";
 import { watchAppInstall } from "../../native/watch-app-install";
 import { wearBridge } from "../../native/wear-bridge";
+import { WAKE_GESTURES } from "../../g2/wake-gestures";
+import {
+  GESTURES_SETTINGS_SECTION,
+  WAKE_GESTURES_GROUP,
+  wakeGestureSettings,
+  wakeGesturesStartVoiceInput,
+  wakeListenUntilSetting,
+} from "../wake-gesture-settings";
+import { longPressActionSetting, longPressListenUntilSetting } from "../long-press-settings";
 import { openSettingsSubMenu, SettingsPanelLayer, type SettingsSection } from "./settings-panel";
 import { watchAppInstallMenuItems } from "./watch-app-install-menu";
 import { uiFontPickerMenuItem } from "../font-picker";
@@ -120,6 +128,7 @@ export function createSettingsPanelLayer(): SettingsPanelLayer {
 function settingsSections(): SettingsSection[] {
   const customizationItems = customizationRows();
   const voiceItems = voiceRows();
+  const gestureItems = gestureRows();
   const sections: SettingsSection[] = [
     {
       label: "Display",
@@ -134,11 +143,21 @@ function settingsSections(): SettingsSection[] {
           },
         }),
         toggleSettingMenuItem(lockScreenEnabledSetting),
-        toggleSettingMenuItem(wakeToLastAppSetting),
         // A band (at one of five heights) / Tall / Full Screen; the
         // dashboard controller moves or reflows windows on change.
         enumSettingMenuItem(displayLayoutSetting),
       ],
+    },
+    {
+      // What a long press does while the display is on, then, under Wake,
+      // what a double-tap, a press and hold and a short-then-long do while
+      // it is off. Also opened from the Glanceboard app's settings (deep
+      // link by label). Each Listen until only shows while its gesture
+      // starts voice input; the panel re-reads the rows each paint.
+      label: GESTURES_SETTINGS_SECTION,
+      get items() {
+        return gestureItems();
+      },
     },
     {
       label: "Customization",
@@ -330,6 +349,32 @@ function voiceRows(): () => MenuItem[] {
   const plain = [...top, ...models];
   const withWhisperServer = [...top, ...whisperServer, ...models];
   return () => (voiceProviderSetting.get() === "whisper-server" ? withWhisperServer : plain);
+}
+
+/**
+ * The Gestures rows, as a function of the current settings: the long press
+ * (and its Listen until, while it starts voice input), then the Wake group:
+ * one row per wake gesture, and their Listen until while one of them starts
+ * voice input. The same array while the rows shown stay the same, so the
+ * panel's menu sees a stable list between paints.
+ */
+function gestureRows(): () => MenuItem[] {
+  const longPress = enumSettingMenuItem(longPressActionSetting);
+  const longPressListenUntil = enumSettingMenuItem(longPressListenUntilSetting);
+  const wake = [menuHeadingItem(WAKE_GESTURES_GROUP), ...WAKE_GESTURES.map((gesture) => enumSettingMenuItem(wakeGestureSettings[gesture]))];
+  const wakeListenUntil = enumSettingMenuItem(wakeListenUntilSetting);
+  const variants = new Map<string, MenuItem[]>();
+  return () => {
+    const longPressVoice = longPressActionSetting.get() === "voice-input";
+    const wakeVoice = wakeGesturesStartVoiceInput();
+    const key = `${longPressVoice}|${wakeVoice}`;
+    let rows = variants.get(key);
+    if (!rows) {
+      rows = [longPress, ...(longPressVoice ? [longPressListenUntil] : []), ...wake, ...(wakeVoice ? [wakeListenUntil] : [])];
+      variants.set(key, rows);
+    }
+    return rows;
+  };
 }
 
 /**

@@ -667,6 +667,8 @@ export const windowBorderSetting = new ConfigSettingEnumWithLegacy<WindowBorder>
     "All around draws a rounded border around the window. Status line draws only a straight line between the window and the status bar. None draws no lines. Available with the app switcher at the bottom or as a popup. Open apps reopen at their new size when a change resizes windows.",
 }, legacyWindowBorder);
 
+// system-menu.ts reads this setting's key and "auto" value straight from the
+// settings store (app workers cannot import this module): keep them in sync.
 export const brightnessSetting = new ConfigSettingEnum<BrightnessSetting>({
   id: "brightness",
   label: "Brightness",
@@ -727,14 +729,6 @@ export function getBrightnessPreferences() {
     minimum: Number(autoBrightnessMinSetting.get()), maximum: Number(autoBrightnessMaxSetting.get()),
     curve: autoBrightnessCurveSetting.getValidValue(), fadeMs: scaleAnimationDuration(SCREEN_FADE_MS, screenFadeSetting.get()) };
 }
-
-export const wakeToLastAppSetting = new ConfigSettingBoolean({
-  id: "wake-to-last-app",
-  label: "Wake into last app",
-  storageKey: "display.wakeToLastApp",
-  defaultValue: false,
-  description: "Waking the display with a double tap returns to the app you were using. Off: wake into the app switcher.",
-});
 
 export const screenTimeoutSetting = new ConfigSettingEnum<ScreenTimeoutSetting>({
   id: "screen-timeout",
@@ -834,7 +828,7 @@ export const phoneInputStyleSetting = new ConfigSettingEnum<PhoneInputStyle>({
   values: ["watch", "ring"],
   formatValue: (value) => (value === "ring" ? "Ring" : "Watch"),
   description:
-    "Which device the touchpad on the phone's main screen imitates. Watch: swipes navigate, tap selects, double-tap or two fingers goes back, a hold opens the menu. " +
+    "Which device the touchpad on the phone's main screen imitates. Watch: swipes navigate, tap selects, double-tap or two fingers goes back, a hold is a long press, tap then hold opens the menu. " +
     "Ring: vertical swipes scroll; tap, double-tap and hold are the ring's click, double-click and long-press.",
 });
 

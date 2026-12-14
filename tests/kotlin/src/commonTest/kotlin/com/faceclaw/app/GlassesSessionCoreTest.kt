@@ -659,6 +659,78 @@ class GlassesSessionCoreTest {
     }
 
     @Test
+    fun aGlanceboardWakeKeepsBothLensesBlackUntilBrightnessStepsOffTheSleepLevel() {
+        val s = Session()
+        s.core.setRequiredFirmwareRevision(45)
+        s.link.firmwareExtension = "Faceclaw/45"
+        s.core.configureBrightness(false, 23, 2, 100, BrightnessPolicy.DEFAULT_CURVE, 280)
+        s.core.configureCompositorScreen(64, 32)
+        s.core.setScreenBlanked(true)
+        s.startAndAwaitLayout()
+        try {
+            assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() })
+            assertTrue(s.core.suspendEvenHubSession())
+            // GlanceHost paints the board and makes it visible while still blanked. No dividers
+            // or other animations are needed for the board to follow the wake.
+            s.core.configureSurface("glance", 0, 0, 64, 32, 900, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+            s.core.setSurfaceVisible("glance", false)
+            s.core.setSurfaceDepth("glance", 4)
+            s.core.submitSurfaceFrame(ArrayByteReader(ByteArray(64 * 32) { 0x70 }), "glance",
+                0, 0, 64, 32, "board", 0, 1, null)
+            s.core.setSurfaceVisible("glance", true)
+            assertTrue(s.core.resumeEvenHubSession())
+            s.core.setScreenBlanked(false)
+            assertTrue(s.core.awaitEvenHubSessionReady(5_000), s.host.logs().takeLast(20).toString())
+            val state = s.core.monitor.withLock { s.core.scenePlanner.deviceState() }
+            val screen = DisplayListRenderer.Target(assertNotNull(state.screen), state.width, state.height)
+            val resources = state.resources.associate { it.id to it.data }
+            for (right in listOf(false, true)) {
+                val renderer = DisplayListRenderer(resources, rightLens = right)
+                fun draw(fade: Int): ByteArray {
+                    val output = ByteArray(screen.bytes.size) { -1 }
+                    val moving = fade < DrawEvaluation.FADE_ONE
+                    renderer.render(state.root, screen, DisplayListRenderer.Target(output, state.width, state.height),
+                        DrawEvaluation(0, fade, moving))
+                    assertEquals(moving, renderer.animationPending)
+                    return output
+                }
+                // At 23 over 280 ms, the G2's smoothstep rounds to level 2 at 0, 11 and 22 ms,
+                // then writes level 3 at 33 ms. A panel restored by stock can still be bright
+                // until that write. Every replay starts from the same unmodified screen.
+                for (ms in listOf(0, 11, 22)) {
+                    assertTrue(draw(ms * DrawEvaluation.FADE_ONE / 280).all { it == 0.toByte() })
+                }
+                val shown = draw(DrawEvaluation.FADE_ONE)
+                assertTrue(shown.any { it == 0x77.toByte() })
+                assertContentEquals(shown, draw(33 * DrawEvaluation.FADE_ONE / 280))
+                assertContentEquals(shown, draw(DrawEvaluation.FADE_ONE / 2))
+            }
+        } finally { s.core.close() }
+    }
+
+    @Test
+    fun onlyAG2GlanceboardWithABrightnessStepNeedsTheWakeMask() {
+        val core = Session().core
+        val board = ShellScene(emptyList(), overlayId = "glance")
+        fun mask(scene: ShellScene = board) = core.monitor.withLock { core.glanceWakeMaskLocked(scene, 64, 32) }
+        try {
+            assertNotNull(mask())
+            assertNull(mask(ShellScene.EMPTY))
+            assertNull(mask(ShellScene(emptyList(), overlayId = "lock")))
+            core.configureBrightness(false, 2, 2, 100, BrightnessPolicy.DEFAULT_CURVE, 280)
+            assertNull(mask(), "level 2 has no brightness step")
+            core.configureBrightness(false, 20, 2, 100, BrightnessPolicy.DEFAULT_CURVE, 0)
+            assertNull(mask(), "disabled fades show the board immediately")
+            core.configureBrightness(false, 20, 2, 100, BrightnessPolicy.DEFAULT_CURVE, 56)
+            assertNotNull(mask())
+            core.glassesType = GlassesType.RAYNEO_IO
+            assertNull(mask())
+            core.glassesType = GlassesType.G1
+            assertNull(mask())
+        } finally { core.close() }
+    }
+
+    @Test
     fun aScreenOffFadesOutAheadOfItsBlankFrameAndAWakeInBetweenNeverSendsIt() {
         val fadeMs = 1500
         // The fade, and the tick the glasses can take to start it.

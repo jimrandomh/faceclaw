@@ -795,8 +795,8 @@ class SurfaceCompositor @JvmOverloads constructor(private val includePreviewInFr
         // though its inputs (the decoded shell layers, cached placed selections) rarely change.
         val previous = lastScene
         val scene = if (previous != null && previous.layers === sceneLayers && previous.screenDepth == screenDepth &&
-            sameElements(previous.selections, sceneSelections)) previous
-            else ShellScene(sceneLayers, sceneSelections, screenDepth)
+            previous.overlayId == overlay?.id && sameElements(previous.selections, sceneSelections)) previous
+            else ShellScene(sceneLayers, sceneSelections, screenDepth, overlay?.id)
         lastScene = scene
         val sceneKey = fingerprint.append("|shell:").append(scene.fingerprint).toString()
         val preview = if (includePreview && (shellScene != null || sceneSelections.isNotEmpty())) {

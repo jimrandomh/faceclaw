@@ -53,8 +53,9 @@ export const KEY_ACTIONS: readonly { action: KeyAction; label: string }[] = [
   { action: "swipe-right", label: "Swipe right" },
   { action: "scroll-up", label: "Scroll up" },
   { action: "scroll-down", label: "Scroll down" },
-  { action: "long-press", label: "System menu" },
-  { action: "short-then-long-press", label: "App menu" },
+  // What a long press does is Settings > Gestures' to say (voice input, by default).
+  { action: "long-press", label: "Long press" },
+  { action: "short-then-long-press", label: "Context menu" },
   { action: "none", label: "Nothing" },
 ];
 
@@ -183,11 +184,11 @@ export function keyBindingMap(bindings: readonly KeyBinding[]): Map<string, KeyA
   return new Map(bindings.map((binding) => [chordId(binding.chord), binding.action]));
 }
 
-/** What a mouse does unless bound otherwise: the ring's tap, double tap, hold and scroll. */
+/** What a mouse does unless bound otherwise: the ring's tap, double tap and scroll, and the context-menu gesture. */
 const MOUSE_DEFAULTS: Record<string, KeyGesture | undefined> = {
   MouseButton1: "click",
   MouseButton2: "double-click",
-  MouseButton3: "long-press",
+  MouseButton3: "short-then-long-press",
   WheelUp: "scroll-up",
   WheelDown: "scroll-down",
 };
@@ -231,7 +232,7 @@ export function defaultKeyAction(event: KeyEvent): { action: KeyGesture; overrid
 export const DEFAULT_KEYS_HELP =
   "Arrow keys: swipe up, down, left and right, as on the watch. Enter: select. Esc: back.\n\n" +
   "In a terminal session those keys are typed instead, and Shift+Esc (or Ctrl+Esc, Alt+Esc) goes back.\n\n" +
-  "Mouse or touchpad: the left button selects, the right button goes back, the middle button opens the system menu, " +
+  "Mouse or touchpad: the left button selects, the right button goes back, the middle button opens the context menu, " +
   "and the wheel scrolls. These work in a terminal session too.\n\n" +
   "A custom keybinding replaces these for its key and works everywhere, terminals included. " +
   "\"Nothing\" turns a key's meaning here off without stopping it being typed.";

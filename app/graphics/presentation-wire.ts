@@ -9,18 +9,40 @@ export const DrawRecordKind = {
   // 3 was a selected menu row (rounded box + row image), retired for drawn-in-place rows.
   TRANSPARENT_IMAGE: 4,
   MASKED_IMAGE: 5,
+  /** Dim everything drawn so far, ahead of the presentation that follows: `[6][factor u16]`, the light kept in 256ths. Read by DimUnderneath.kt. */
+  DIM_UNDERNEATH: 6,
   DISPLAY_LIST: DISPLAY_LIST_RECORD,
 } as const
 
+/** A DIM_UNDERNEATH record's length: tag and factor. */
+const DIM_RECORD_BYTES = 3;
+/** A DIM_UNDERNEATH factor that keeps all the light (none is dimmed). */
+const DIM_FACTOR_NONE = 256;
+
 export function isPresentationKind(kind: number | undefined): boolean {
   return kind === DrawRecordKind.TRANSPARENT_IMAGE || kind === DrawRecordKind.MASKED_IMAGE ||
-    kind === DrawRecordKind.DISPLAY_LIST
+    kind === DrawRecordKind.DIM_UNDERNEATH || kind === DrawRecordKind.DISPLAY_LIST
 }
 
 /** Depth-image record: tag, signed xy, u16 wh, signed depth, restore-count, gray pixels, restore rectangles. Read by DepthImage.kt. */
 const DEPTH_IMAGE_HEADER = 12;
 
+/**
+ * The presentation's record, behind a DIM_UNDERNEATH record when it dims
+ * what is under it (PlacedImage's presentation.dimUnderneath).
+ */
 export function encodePresentation(draw: PlacedImage): Uint8Array {
+  const record = encodePresentationRecord(draw)
+  const factor = Math.round(Math.max(0, Math.min(1, draw.presentation!.dimUnderneath ?? 1)) * DIM_FACTOR_NONE)
+  if (factor >= DIM_FACTOR_NONE) return record
+  const bytes = new Uint8Array(DIM_RECORD_BYTES + record.length)
+  bytes[0] = DrawRecordKind.DIM_UNDERNEATH
+  new DataView(bytes.buffer).setUint16(1, factor, true)
+  bytes.set(record, DIM_RECORD_BYTES)
+  return bytes
+}
+
+function encodePresentationRecord(draw: PlacedImage): Uint8Array {
   const p = draw.presentation!
   const { width, height, pixels } = draw.source
   if (width < 1 || height < 1 || width > 640 || height > 480 || !p.displayList && 5 + Math.ceil(width / 2) * height > 65536) throw new Error('Presentation image exceeds the resource size limit')
@@ -50,9 +72,17 @@ export function encodePresentation(draw: PlacedImage): Uint8Array {
   return bytes
 }
 
-/** A presentation record as read back: a display list, or a depth image (mode, pixels, occlusions). */
-export type Selection = { displayList?: DisplayList; mode?: "image" | "masked-image"; x: number; y: number; width: number; height: number; depth: number; pixels: Uint8Array; occlusions: { x: number; y: number; width: number; height: number }[] }
+/**
+ * A presentation record as read back: a display list, or a depth image (mode, pixels, occlusions).
+ * `dimUnderneath` is the factor (0..1) of a DIM_UNDERNEATH record ahead of it.
+ */
+export type Selection = { displayList?: DisplayList; mode?: "image" | "masked-image"; x: number; y: number; width: number; height: number; depth: number; dimUnderneath?: number; pixels: Uint8Array; occlusions: { x: number; y: number; width: number; height: number }[] }
 export function readPresentation(bytes: Uint8Array, offset: number): { selection: Selection; end: number } {
+  if (bytes[offset] === DrawRecordKind.DIM_UNDERNEATH) {
+    const factor = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(offset + 1, true)
+    const { selection, end } = readPresentation(bytes, offset + DIM_RECORD_BYTES)
+    return { selection: { ...selection, dimUnderneath: factor / DIM_FACTOR_NONE }, end }
+  }
   if (bytes[offset] === DrawRecordKind.DISPLAY_LIST) {
     const { placed, end } = readDisplayList(bytes, offset);
     return { selection: { ...placed, pixels: new Uint8Array(0), occlusions: [] }, end };

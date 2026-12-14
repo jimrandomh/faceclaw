@@ -35,10 +35,13 @@ const day = (year, month, date) => ({ year, month: month - 1, day: date });
 // Copied into this realm: the module's objects carry the vm context's prototypes.
 const step = (...args) => ({ ...picker.stepCalendarDay(...args) });
 
+/** What the window under the picker paints, to see it dimmed. */
+const WINDOW_GRAY = 200;
+
 function fixture(initial = new Date(2026, 9, 14), size = { width: 576, height: 260 }) {
   const picks = [];
   let cancels = 0;
-  const base = { paint: () => new graphics.GrayImage(size.width, size.height, 0), handleInput() {} };
+  const base = { paint: () => new graphics.GrayImage(size.width, size.height, WINDOW_GRAY), handleInput() {} };
   const stack = new layers.LayerStack(base, layers.noopLayerActions, size);
   const layer = new picker.DatePickerLayer({
     title: 'Go to date', initial, onPick: (date) => picks.push(date), onCancel: () => cancels++,
@@ -128,7 +131,10 @@ test('the dialog is centered over the dimmed window, dropping the calendar when 
     const f = fixture(new Date(2026, 9, 14), size);
     const planes = f.stack.paint();
     assert.equal(planes.length, 2);
-    assert.equal(planes.at(-1).dimUnderneath, 0.25);
+    // The stack dims the window's plane itself (the dialog has no stereo
+    // depth), so the dialog's plane asks whoever composites them for no more.
+    assert.equal(planes[0].image.getPixel(0, 0), WINDOW_GRAY * 0.25);
+    assert.equal(planes.at(-1).dimUnderneath, 1);
     // The dialog's backdrop is the only value-1 fill.
     const image = planes.at(-1).image.withDrawsBaked();
     let left = Infinity, right = -1, top = Infinity, bottom = -1;

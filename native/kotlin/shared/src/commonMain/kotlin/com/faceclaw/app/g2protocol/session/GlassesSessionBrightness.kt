@@ -73,6 +73,53 @@ internal fun brightnessPayload(target: Int, visible: Boolean, durationMs: Int): 
  */
 internal const val BRIGHTNESS_TICK_MS = 40
 
+/** Keep in sync with GLANCE_SURFACE_ID in app/g2/glance-host.ts. */
+private const val GLANCE_SURFACE_ID = "glance"
+
+/** The G2's sleep endpoint, from g2flash/patches/brightness.c. */
+private const val G2_SLEEP_LEVEL = 2
+
+/**
+ * If stock restores panel brightness on wake without the display task observing a power-off,
+ * the G2 still remembers level 2 and skips writing it. Until the first changed level,
+ * even a correctly ordered PRESENT can show the board at stock brightness.
+ *
+ * Clear the completed board on both lenses while the fade still rounds to the sleep level.
+ * FADE also arranges the replay that uncovers it, even with the board's dividers off. Keep
+ * the call on subsequent board updates so a widget refresh can't uncover it early.
+ */
+internal fun GlassesSessionCore.glanceWakeMaskLocked(scene: ShellScene, width: Int, height: Int): ByteArray? {
+    if (!isG2 || scene.overlayId != GLANCE_SURFACE_ID || brightnessPolicy.fadeMs == 0) return null
+    val range = brightnessPolicy.target - G2_SLEEP_LEVEL
+    if (range <= 0) return null // No brightness step to wait for.
+
+    // brightness_interpolate in g2flash/patches/brightness.c truncates the smoothstep gain
+    // to 1/1024 units, then rounds gain * range to the nearest brightness step.
+    val one = DrawEvaluation.FADE_ONE
+    val firstGain = (one / 2 + range - 1) / range
+    val y = ByteSink().apply {
+        fun integer(n: Int) {
+            write(DrawExpression.PUSH_I32)
+            write(ExtendedVarint.signed(n))
+        }
+        write(DrawExpression.FADE)
+        write(DrawExpression.SMOOTHSTEP)
+        integer(one)
+        write(DrawExpression.I2F)
+        write(DrawExpression.FMUL)
+        write(DrawExpression.F2I)
+        integer(firstGain)
+        write(DrawExpression.IDIV)
+        integer(1)
+        write(DrawExpression.IMIN)
+        integer(height)
+        write(DrawExpression.IMUL)
+    }
+    // Once the first step is reached, move the entire clip below the screen.
+    return DrawProtocol.clear(clip = DrawClip.animated(DrawValue.Integer(0), DrawValue.Expression(y.toByteArray()),
+        DrawValue.Integer(width), DrawValue.Integer(height)))
+}
+
 /**
  * How long the blank frame of a screen-off still has to wait, 0 when nothing is held.
  *

@@ -244,12 +244,12 @@ test('router: capturing a key for a new keybinding takes the chord and nothing e
   assert.deepEqual(captured.at(-1), chord('KeyX'))
 })
 
-test('a mouse by default: left taps, right double taps, middle holds, the wheel is the ring\'s scroll', () => {
+test('a mouse by default: left taps, right double taps, middle opens the context menu, the wheel is the ring\'s scroll', () => {
   const action = (k, overrides) => defaultKeyAction(key(k, overrides))
   // Nothing types a mouse button, so these hold in a terminal session too.
   assert.deepEqual(action('MouseButton1'), { action: 'click', overridesTyping: true })
   assert.deepEqual(action('MouseButton2'), { action: 'double-click', overridesTyping: true })
-  assert.deepEqual(action('MouseButton3'), { action: 'long-press', overridesTyping: true })
+  assert.deepEqual(action('MouseButton3'), { action: 'short-then-long-press', overridesTyping: true })
   assert.deepEqual(action('WheelUp'), { action: 'scroll-up', overridesTyping: true })
   assert.deepEqual(action('WheelDown'), { action: 'scroll-down', overridesTyping: true })
   // Whatever is held on the keyboard.
@@ -264,7 +264,7 @@ test('a mouse by default: left taps, right double taps, middle holds, the wheel 
 })
 
 test('router: the mouse works where keys are being typed, its wheel is paced, and its buttons can be rebound', async () => {
-  const { r, state } = router({ bindings: [{ chord: chord('MouseButton4'), action: 'short-then-long-press' }, { chord: chord('MouseButton2'), action: 'none' }] })
+  const { r, state } = router({ bindings: [{ chord: chord('MouseButton4'), action: 'long-press' }, { chord: chord('MouseButton2'), action: 'none' }] })
   const wheel = k => { r.handleKey(key(k, { burst: true })); r.handleKey(up(k, { burst: true })) }
   state.windowTakesKeys = true
   r.handleKey(key('MouseButton1')); r.handleKey(up('MouseButton1'))
@@ -274,12 +274,12 @@ test('router: the mouse works where keys are being typed, its wheel is paced, an
   // The wheel is the ring's scroll, and what follows it is the ring's too.
   await flush(); state.now += 500
   r.handleKey(key('MouseButton1')); r.handleKey(up('MouseButton1'))
-  assert.deepEqual(state.gestures, ['click/watch', 'long-press/watch', 'scroll-down/ring', 'click/ring'])
+  assert.deepEqual(state.gestures, ['click/watch', 'short-then-long-press/watch', 'scroll-down/ring', 'click/ring'])
   assert.deepEqual(state.offered, [], 'never typed')
   // A custom keybinding for an extra button; "Nothing" on the right button leaves it inert.
   state.gestures.length = 0
   r.handleKey(key('MouseButton4')); r.handleKey(up('MouseButton4')); r.handleKey(key('MouseButton2')); r.handleKey(up('MouseButton2'))
-  assert.deepEqual(state.gestures, ['short-then-long-press/ring'])
+  assert.deepEqual(state.gestures, ['long-press/ring'])
   // A two-finger scroll reports far faster than the display can follow: every 100 ms at most.
   state.gestures.length = 0; state.offered.length = 0
   for (let i = 0; i < 40; i++) { await flush(); state.now += 25; wheel('WheelUp') }

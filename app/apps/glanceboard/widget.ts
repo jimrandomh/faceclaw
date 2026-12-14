@@ -1,5 +1,6 @@
 import { type GrayImage } from "../../graphics/image";
 import { type MenuItem } from "../../ui/menu";
+import { type EvenCardId } from "../evenhub/widget/cards";
 
 /** What a widget is told about the card it paints, besides its size (the canvas's). */
 export type GlanceCard = {
@@ -43,7 +44,8 @@ export interface GlanceWidget {
 export type GlanceWidgetId = "system-card" | "nightscout" | "compass" | "music" | "calendar" | "terminal" | "t3code" | "health";
 
 export type GlanceWidgetDefinition = {
-  id: GlanceWidgetId;
+  /** One of the Glanceboard's own widgets, or an installed EvenHub app's card (widgets/even-card-widget.ts). */
+  id: GlanceWidgetId | EvenCardId;
   /** Picker label in the Glanceboard app. */
   label: string;
   /**
@@ -58,5 +60,7 @@ export type GlanceWidgetDefinition = {
    * on the board.
    */
   settingsMenuItems?: () => MenuItem[];
+  /** For a widget without settingsMenuItems: where its settings are, in place of saying it has none. */
+  settingsNote?: string;
   create: () => GlanceWidget;
 };
