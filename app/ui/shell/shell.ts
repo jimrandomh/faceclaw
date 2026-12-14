@@ -105,7 +105,7 @@ import {
   screenWidth,
 } from "./geometry";
 import type { AppSwitcherPosition } from "../dashboard-settings";
-import { isAppHidden } from "../hidden-apps";
+import { getHiddenApps } from "../hidden-apps";
 import type { Viewport } from "../viewport";
 
 /**
@@ -134,6 +134,8 @@ import type { Viewport } from "../viewport";
 
 export type ShellWindow = {
   appId: string;
+  /** Launcher entry that controls this window's switcher visibility, if different from appId. */
+  launcherAppId?: string;
   windowId: string;
   title: string;
   /** Compositor surface this window renders to; configured at connect / launch. */
@@ -1479,7 +1481,8 @@ class Shell {
    */
   private switcherWindows(): ShellWindow[] {
     const hidden = this.selectedStatus?.transient ? this.selectedStatus.host : null;
-    return this.windows.filter((window) => window !== hidden && !isAppHidden(window.appId));
+    const hiddenApps = getHiddenApps();
+    return this.windows.filter((window) => window !== hidden && !hiddenApps.has(window.launcherAppId ?? window.appId));
   }
 
   /**

@@ -13,7 +13,7 @@ import { menuAnimationDurationMs, nextAnimationToken } from "../../ui/menu-anima
 import { type MenuBox } from "../../ui/menu-core";
 import { WINDOW_MENU_LAYOUT } from "../../ui/window-menu";
 import { onAnySettingChanged } from "../../ui/dashboard-settings";
-import { getHiddenAppsFingerprint, isAppHidden, setAppHidden } from "../../ui/hidden-apps";
+import { getHiddenApps, getHiddenAppsFingerprint, setAppHidden } from "../../ui/hidden-apps";
 import { hiddenAppsMenu } from "./hidden-apps-menu";
 import { createInProcessWindow } from "../../ui/shell/in-process-window";
 import {
@@ -146,7 +146,8 @@ class LauncherGridLayer implements Layer {
 
   /** The apps the grid shows: all of them, less the ones the user hid. */
   private shownApps(): LauncherAppEntry[] {
-    return this.options.apps().filter((app) => !isAppHidden(app.appId));
+    const hidden = getHiddenApps();
+    return this.options.apps().filter((app) => !hidden.has(app.appId));
   }
 
   /** The top grid's cells, computed fresh from the folder state. */

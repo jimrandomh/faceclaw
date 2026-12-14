@@ -10,7 +10,7 @@ import { makeImageWindowIcon, windowIcon } from "../../../ui/shell/chrome-layer"
 import { createInProcessWindow, YieldAtRootLayer } from "../../../ui/shell/in-process-window";
 import { shell } from "../../../ui/shell/shell";
 import { type AppContext } from "../../app-definition";
-import { renderInstalledEvenHubIcon, type InstalledEvenHubApp } from "../installed-apps";
+import { installedEvenHubAppId, renderInstalledEvenHubIcon, type InstalledEvenHubApp } from "../installed-apps";
 import { evenCardId } from "./cards";
 import { WidgetPainter } from "./widget-render";
 import { widgetRuntime, type WidgetRuntime } from "./widget-runtime";
@@ -76,6 +76,7 @@ export async function openEvenHubCard(ctx: AppContext, app: InstalledEvenHubApp)
         options.onClosed();
       },
     });
+    created.window.launcherAppId = installedEvenHubAppId(app.packageId);
     const unsubscribe = runtime.subscribe(created.requestRender);
     return created;
   });

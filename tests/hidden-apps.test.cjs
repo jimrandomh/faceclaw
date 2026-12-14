@@ -49,7 +49,7 @@ test('malformed stored values read as nothing hidden', () => {
   }
 })
 
-test('the app switcher skips hidden apps, keeps their windows open, and steps over the gap', () => {
+function switcher() {
   const store = storage()
   const hidden = load('app/ui/hidden-apps.ts', { '../native/settings-store': store })
   const { shell } = load('app/ui/shell/shell.ts', {
@@ -62,8 +62,13 @@ test('the app switcher skips hidden apps, keeps their windows open, and steps ov
     './chrome-layer': { ShellChromeLayer: class { statusItems() { return [] } } },
   })
   const window = (id) => ({ windowId: id, appId: id, title: id, closeable: true, handleInput() {}, requestRender() {} })
-  for (const id of ['launcher', 'music', 'weather', 'timer']) shell.registerWindow(window(id))
   const ids = () => Array.from(shell.chromeState().windows, (entry) => entry.windowId)
+  return { shell, window, ids, hidden }
+}
+
+test('the app switcher skips hidden apps, keeps their windows open, and steps over the gap', () => {
+  const { shell, window, ids, hidden } = switcher()
+  for (const id of ['launcher', 'music', 'weather', 'timer']) shell.registerWindow(window(id))
   assert.deepEqual(ids(), ['launcher', 'music', 'weather', 'timer'])
 
   hidden.setAppHidden('music', true)
@@ -86,4 +91,39 @@ test('the app switcher skips hidden apps, keeps their windows open, and steps ov
   shell.focusWindow('music')
   shell.moveSelection(-1)
   assert.equal(shell.foregroundWindow().windowId, 'timer')
+})
+
+test('an expanded card follows the visibility of its installed app without losing its own identity', async () => {
+  const { shell, window, ids, hidden } = switcher()
+  const installed = load('app/apps/evenhub/installed-apps.ts')
+  const cards = load('app/apps/evenhub/widget/cards.ts')
+  const { openEvenHubCard } = load('app/apps/evenhub/widget/card-window.ts', {
+    '../installed-apps': installed,
+    './cards': cards,
+    './widget-runtime': { widgetRuntime: () => ({ retain() {}, subscribe() {} }) },
+    './widget-render': { WidgetPainter: class {} },
+    '../../../ui/shell/chrome-layer': { makeImageWindowIcon() {}, windowIcon() {} },
+    '../../../ui/shell/in-process-window': {
+      YieldAtRootLayer: class {},
+      createInProcessWindow: ({ appId, windowId }) => ({ window: { ...window(windowId), appId } }),
+    },
+  })
+  const packageId = 'demo/clock'
+  const owner = installed.installedEvenHubAppId(packageId)
+  shell.registerWindow(window('launcher'))
+  shell.registerWindow(window(owner))
+  await openEvenHubCard({
+    launchInProcessApp: (_id, _surface, create) => shell.registerWindow(create({}).window),
+  }, { name: 'Clock', packageId })
+  shell.registerWindow(window('timer'))
+  const all = ids()
+  assert.equal(all.length, 4)
+  hidden.setAppHidden(owner, true)
+  assert.deepEqual(ids(), ['launcher', 'timer'])
+  assert.equal(shell.getWindows()[2].appId, cards.evenCardId(packageId))
+  shell.focusWindow('launcher')
+  shell.moveSelection(1)
+  assert.equal(shell.foregroundWindow().windowId, 'timer')
+  hidden.setAppHidden(owner, false)
+  assert.deepEqual(ids(), all)
 })
