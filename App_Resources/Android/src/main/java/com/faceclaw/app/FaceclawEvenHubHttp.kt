@@ -15,34 +15,43 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 import okhttp3.Call
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
 import org.json.JSONArray
 
-/**
- * Native HTTP owned by one hosted EvenHub app session. Responses stream into
- * unique app-private cache files, avoiding both WebView CORS and large byte[]
- * copies across the NativeScript bridge. Apps receive only opaque request IDs;
- * they never choose a filesystem path.
- *
- * Callbacks are posted to the constructing thread's Looper. No URL or header is
- * logged here or included in a failure message.
- */
+/** Native HTTP owned by one hosted app page/session, not a global request pool. */
 class FaceclawEvenHubHttp(
     cacheDirPath: String?,
-    listener: FaceclawEvenHubHttpListener?
+    listener: FaceclawEvenHubHttpListener?,
+    allowedOrigins: Array<String?>?
 ) {
-    private val cacheDir = File(
+    private val cacheRoot = File(
         cacheDirPath?.takeIf { it.isNotEmpty() }
             ?: throw IllegalArgumentException("cacheDirPath is required"),
         "evenhub-native-http",
     )
+    private val cacheDir = File(File(cacheRoot, PROCESS_ID), UUID.randomUUID().toString())
     private val listener = listener ?: throw IllegalArgumentException("listener is required")
+    private val allowedOrigins: List<HttpUrl>? = allowedOrigins?.map { entry ->
+        val origin = (entry ?: throw IllegalArgumentException("Invalid network whitelist entry")).toHttpUrl()
+        require(origin.isHttps || origin.scheme == "http") { "Network whitelist entries must be HTTP(S) origins" }
+        require(origin.encodedPath == "/" && origin.query == null && origin.fragment == null
+            && origin.username.isEmpty() && origin.password.isEmpty()) {
+            "Network whitelist entries must be exact HTTP(S) origins"
+        }
+        origin
+    }
     private val callbackHandler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
     private val executor = Executors.newFixedThreadPool(MAX_CONCURRENT_DOWNLOADS) { runnable ->
         Thread(runnable, "FaceclawEvenHubHttp")
+    }
+    private val readExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "FaceclawEvenHubHttpRead")
     }
     private val requests = HashMap<String, Entry>()
     private val lock = Object()
@@ -52,16 +61,18 @@ class FaceclawEvenHubHttp(
 
     init {
         synchronized(lock) {
-            check(cacheDir.isDirectory || cacheDir.mkdirs()) { "Could not create the native HTTP cache." }
-            // A previous process cannot close its sessions. Reclaim only stale
-            // response files in this dedicated directory; active readers refresh
-            // their file timestamp and unfinished downloads update it as they write.
-            val cutoff = System.currentTimeMillis() - RESPONSE_RETENTION_MS
-            cacheDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.endsWith(RESPONSE_SUFFIX) && file.lastModified() < cutoff) {
+            check(cacheRoot.isDirectory || cacheRoot.mkdirs()) { "Could not create the native HTTP cache." }
+            // Every process gets a fresh identity. Any directory left by an
+            // earlier process is unusable and is removed immediately. Other
+            // sessions in this process keep their isolated cache.
+            cacheRoot.listFiles()?.forEach { file ->
+                if (file.isDirectory && file.name != PROCESS_ID) file.deleteRecursively()
+                if (file.isFile && file.name.endsWith(RESPONSE_SUFFIX)
+                    && file.lastModified() < System.currentTimeMillis() - RESPONSE_RETENTION_MS) {
                     file.delete()
                 }
             }
+            check(cacheDir.isDirectory || cacheDir.mkdirs()) { "Could not create the native HTTP cache." }
         }
     }
 
@@ -77,12 +88,12 @@ class FaceclawEvenHubHttp(
     )
 
     /**
-     * Start a GET or HEAD. Invalid inputs and capacity limits throw without
-     * creating state or files. At most four downloads run concurrently and a
-     * session retains at most eight active/completed responses. In-flight
-     * reservations plus completed bodies are capped at 64 MiB in aggregate.
+     * Start a GET or HEAD. The caller may supply an ID before the request
+     * resolves, allowing cancellation while a download is still in flight.
+     * Native IDs are random UUIDs when no caller ID is supplied.
      */
     fun request(
+        requestedId: String?,
         url: String?,
         method: String?,
         headers: Array<String?>?,
@@ -94,17 +105,18 @@ class FaceclawEvenHubHttp(
         require(method == "GET" || method == "HEAD") { "method must be GET or HEAD" }
         require(timeoutMs > 0) { "timeoutMs must be positive" }
         require(maxBytes in 1..MAX_REQUEST_BYTES) { "maxBytes exceeds the 64 MiB limit" }
+        val id = requestedId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+        require(REQUEST_ID_PATTERN.matches(id)) { "requestId must contain only letters, digits, underscores, or hyphens" }
         val flat = SseStream.unpackHeaders(headers)
-        // Build before registering anything, so malformed URLs/headers cannot leak a file.
         val requestBuilder = Request.Builder().url(url).method(method, null)
         for ((name, value) in flat) requestBuilder.addHeader(name, value)
         val request = requestBuilder.build()
+        if (!originAllowed(request.url)) throw IOException(WHITELIST_ERROR)
 
-        val id = UUID.randomUUID().toString()
-        val file = File(cacheDir, "$id$RESPONSE_SUFFIX")
-        val entry = Entry(id, file, maxBytes)
+        val entry = Entry(id, File(cacheDir, "$id$RESPONSE_SUFFIX"), maxBytes)
         synchronized(lock) {
             check(!closed) { "Native HTTP session is closed." }
+            check(!requests.containsKey(id)) { "requestId is already active in this session." }
             pruneExpiredResponsesLocked()
             check(requests.size < MAX_ACTIVE_REQUESTS) {
                 "Too many active native HTTP responses; cancel completed responses before retrying."
@@ -127,17 +139,36 @@ class FaceclawEvenHubHttp(
         return id
     }
 
-    /** Read at most [maxBytes] directly at [offset]; returned data is base64 NO_WRAP. */
-    fun read(requestId: String?, offset: Long, maxBytes: Int): String {
+    /**
+     * Queue file I/O and base64/JSON encoding off the JS/main thread. The
+     * callback ID identifies this read, not the network request.
+     */
+    fun read(requestId: String?, offset: Long, maxBytes: Int, callbackId: Int) {
         require(offset >= 0) { "offset must be non-negative" }
         require(maxBytes in 1..MAX_CHUNK_BYTES) { "maxBytes exceeds the 1 MiB chunk limit" }
+        require(callbackId >= 0) { "callbackId must be non-negative" }
+        readExecutor.execute {
+            var result: String? = null
+            var error: String? = null
+            try {
+                result = readBlocking(requestId, offset, maxBytes)
+            } catch (_: Exception) {
+                error = "Native HTTP response could not be read."
+            }
+            callbackHandler.post {
+                if (!closed) listener.onReadResult(callbackId, result, error)
+            }
+        }
+    }
+
+    private fun readBlocking(requestId: String?, offset: Long, maxBytes: Int): String {
         val entry = synchronized(lock) {
             pruneExpiredResponsesLocked()
             requests[requestId]?.also {
                 it.lastTouchedAt = System.currentTimeMillis()
                 it.file.setLastModified(it.lastTouchedAt)
             }
-        } ?: throw IllegalArgumentException("Unknown or cancelled native HTTP request.")
+        } ?: throw IOException("Unknown response")
         check(entry.ready) { "Native HTTP response is not ready." }
         val fileLength = entry.file.length()
         if (!entry.file.isFile || fileLength != entry.bodyLength) {
@@ -151,20 +182,20 @@ class FaceclawEvenHubHttp(
                 input.readFully(bytes)
             }
         }
-        val result = JSONArray()
+        return JSONArray()
             .put(Base64.encodeToString(bytes, Base64.NO_WRAP))
             .put(offset + count >= fileLength)
-        return result.toString()
+            .toString()
     }
 
-    /** Cancel and remove one request. Unknown IDs and repeated cancellation are harmless. */
+    /** Cancel and remove one active or completed request. Idempotent. */
     fun cancel(requestId: String?) {
         val entry = synchronized(lock) { requests.remove(requestId) } ?: return
         entry.call?.cancel()
         entry.file.delete()
     }
 
-    /** Cancel all active calls and delete every response owned by this session. Idempotent. */
+    /** Cancel every request/read and delete this session's response files. */
     fun close() {
         val entries: List<Entry>
         synchronized(lock) {
@@ -174,10 +205,12 @@ class FaceclawEvenHubHttp(
             requests.clear()
         }
         executor.shutdownNow()
+        readExecutor.shutdownNow()
         for (entry in entries) {
             entry.call?.cancel()
             entry.file.delete()
         }
+        cacheDir.deleteRecursively()
     }
 
     private fun run(entry: Entry, initialRequest: Request, timeoutMs: Long, maxBytes: Long) {
@@ -189,8 +222,7 @@ class FaceclawEvenHubHttp(
             while (true) {
                 val remainingNanos = deadline - System.nanoTime()
                 if (remainingNanos <= 0) throw SocketTimeoutException("Native HTTP request timed out.")
-                val call = getClient().newCall(request)
-                call.timeout().timeout(remainingNanos, TimeUnit.NANOSECONDS)
+                val call = clientForTimeout(remainingNanos).newCall(request)
                 entry.call = call
                 if (!isRegistered(entry)) return
                 val response = call.execute()
@@ -198,14 +230,15 @@ class FaceclawEvenHubHttp(
                 if (response.code in REDIRECT_CODES && location != null) {
                     response.close()
                     if (redirects >= MAX_REDIRECTS) throw IOException("Too many redirects")
-                    val target = request.url.resolve(location)
-                        ?: throw IOException("Invalid redirect target")
-                    if (!sameOrigin(request.url, target)) {
-                        throw IOException("Cross-origin redirects are not allowed")
+                    val target = request.url.resolve(location) ?: throw IOException("Invalid redirect target")
+                    if (!originAllowed(target)) throw IOException(WHITELIST_ERROR)
+                    request = if (sameOrigin(request.url, target)) {
+                        request.newBuilder().url(target).build()
+                    } else {
+                        // A different origin may be an HTTP→HTTPS upgrade or a
+                        // CDN. Never forward any caller-supplied header there.
+                        request.newBuilder().url(target).headers(Headers.Builder().build()).build()
                     }
-                    // Caller headers are retained only for this exact origin.
-                    // In particular, an HTTPS-to-HTTP downgrade is not same-origin.
-                    request = request.newBuilder().url(target).build()
                     redirects++
                     continue
                 }
@@ -214,6 +247,10 @@ class FaceclawEvenHubHttp(
                     val contentLength = body?.contentLength() ?: -1L
                     if (contentLength > maxBytes) throw IOException("Response exceeds maxBytes ($maxBytes).")
                     var total = 0L
+                    // Android may clear cache while this session is alive.
+                    check(entry.file.parentFile?.isDirectory == true || entry.file.parentFile?.mkdirs() == true) {
+                        "Could not create the native HTTP cache."
+                    }
                     FileOutputStream(entry.file).use { output ->
                         if (body != null) {
                             body.byteStream().use { input ->
@@ -245,12 +282,7 @@ class FaceclawEvenHubHttp(
             if (isRegistered(entry)) postFailure(entry, failureMessage(e))
         } finally {
             entry.call = null
-            if (!completed && !entry.delivered) {
-                // Keep a failed entry until its posted callback has run. An
-                // explicit cancel/close may still remove it first, which also
-                // suppresses that callback as intended.
-                entry.file.delete()
-            }
+            if (!completed && !entry.delivered) entry.file.delete()
         }
     }
 
@@ -297,17 +329,25 @@ class FaceclawEvenHubHttp(
     private fun failureMessage(error: Exception): String = when {
         error is SocketTimeoutException || error is InterruptedIOException ->
             "Native HTTP request timed out."
-        // OkHttp and TLS exceptions often include the URL or peer details.
-        // Return no upstream text so credentials in a URL can never leak.
         error.message?.startsWith("Response exceeds maxBytes") == true ->
             "Response exceeds the configured maxBytes limit."
-        error.message == "Cross-origin redirects are not allowed" ->
-            "Cross-origin redirects are not allowed."
-        error.message == "Too many redirects" ->
-            "Native HTTP request exceeded the redirect limit."
+        error.message == WHITELIST_ERROR -> WHITELIST_ERROR
+        error.message == "Too many redirects" -> "Native HTTP request exceeded the redirect limit."
         error.message == "Could not create the native HTTP cache." -> error.message!!
         else -> "Native HTTP request failed."
     }
+
+    private fun originAllowed(url: HttpUrl): Boolean {
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+        val origins = allowedOrigins
+        return origins == null || origins.isEmpty() || origins.any { sameOrigin(it, url) }
+    }
+
+    private fun clientForTimeout(remainingNanos: Long): OkHttpClient = getClient().newBuilder()
+        .connectTimeout(remainingNanos, TimeUnit.NANOSECONDS)
+        .readTimeout(remainingNanos, TimeUnit.NANOSECONDS)
+        .callTimeout(remainingNanos, TimeUnit.NANOSECONDS)
+        .build()
 
     companion object {
         const val MAX_REQUEST_BYTES = 64L * 1024L * 1024L
@@ -318,9 +358,12 @@ class FaceclawEvenHubHttp(
         private const val MAX_REDIRECTS = 10
         private const val RESPONSE_RETENTION_MS = 24L * 60L * 60L * 1000L
         private const val RESPONSE_SUFFIX = ".response"
+        private const val WHITELIST_ERROR = "URL is outside the app's network whitelist."
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val REQUEST_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
+        private val PROCESS_ID = UUID.randomUUID().toString()
 
-        private fun sameOrigin(first: okhttp3.HttpUrl, second: okhttp3.HttpUrl): Boolean =
+        private fun sameOrigin(first: HttpUrl, second: HttpUrl): Boolean =
             (first.scheme == "http" || first.scheme == "https")
                 && first.scheme == second.scheme
                 && first.host == second.host
@@ -335,11 +378,7 @@ class FaceclawEvenHubHttp(
             if (sharedClient == null) {
                 synchronized(FaceclawEvenHubHttp::class.java) {
                     if (sharedClient == null) {
-                        // Redirects are handled above so every hop can be checked
-                        // before caller-supplied headers are sent to its target.
                         sharedClient = OkHttpClient.Builder()
-                            .connectTimeout(30, TimeUnit.SECONDS)
-                            .readTimeout(60, TimeUnit.SECONDS)
                             .followRedirects(false)
                             .followSslRedirects(false)
                             .addInterceptor(FaceclawHttp.userAgentInterceptor())

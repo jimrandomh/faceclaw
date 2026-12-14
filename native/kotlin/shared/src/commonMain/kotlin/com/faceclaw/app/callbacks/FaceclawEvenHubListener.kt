@@ -13,6 +13,9 @@ interface FaceclawEvenHubListener {
      */
     fun onEvenAppMessage(handlerName: String?, argsJson: String?, callId: Int): Unit
 
+    /** A new main-frame document is starting. Retire the previous document's async work. */
+    fun onPageStarted(url: String?): Unit
+
     /** The WebView finished loading the app's page. */
     fun onPageFinished(url: String?): Unit
 

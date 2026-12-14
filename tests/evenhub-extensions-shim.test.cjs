@@ -8,7 +8,6 @@ const vm = require('node:vm');
 // (evenhub-extensions/src/index.ts) describe the same API from two sides.
 const source = fs.readFileSync(path.join(__dirname, '../app/apps/evenhub/session.ts'), 'utf8');
 const template = source.match(/export function buildFaceclawExtensionsScript[^`]*`([\s\S]*?)`;\n}/)[1];
-const shim = template.replace('${JSON.stringify(versionString)}', JSON.stringify('Faceclaw/9.9.9'));
 const types = fs.readFileSync(path.join(__dirname, '../evenhub-extensions/src/index.ts'), 'utf8');
 
 function interfaceMembers(name) {
@@ -17,7 +16,11 @@ function interfaceMembers(name) {
   return [...withoutComments.matchAll(/^ {2}(?:readonly )?(\w+)[?(:]/gm)].map((m) => m[1]).sort();
 }
 
-function page() {
+function page(nativeHttpAvailable = true) {
+  const shim = template
+    .replace('${JSON.stringify(versionString)}', JSON.stringify('Faceclaw/9.9.9'))
+    .replace('${nativeHttpAvailable ? 2 : 1}', nativeHttpAvailable ? '2' : '1')
+    .replace('${nativeHttpAvailable}', String(nativeHttpAvailable));
   const posted = [];
   const win = {
     console, JSON, Promise, Array, Object, Error, String,
@@ -171,4 +174,12 @@ test('font queries are calls; measureText sends null for no font', () => {
     ['measureText', '42', { family: 'Inter', size: 30 }],
   ]);
   assert.ok(posted.every((p) => p.id > 0));
+});
+
+test('non-Android hosts expose API level 1 and omit native HTTP methods', () => {
+  const { fc } = page(false);
+  assert.equal(fc.apiVersion, 1);
+  for (const name of ['nativeHttpRequest', 'nativeHttpRead', 'nativeHttpCancel']) {
+    assert.equal(fc[name], undefined);
+  }
 });

@@ -103,6 +103,9 @@ export function createEvenHubWebView(session: EvenHubSession): EvenHubWebView {
     onEvenAppMessage: (handlerName: string, argsJson: string, callId: number) => {
       session.handleBridgeCall(String(handlerName), String(argsJson), Number(callId));
     },
+    onPageStarted: () => {
+      session.webViewStarted();
+    },
     onPageFinished: () => {
       session.webViewLoaded();
     },

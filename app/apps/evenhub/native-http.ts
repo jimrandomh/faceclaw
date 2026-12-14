@@ -1,7 +1,6 @@
-/** Android native transport for one hosted EvenHub app session. */
+/** Android native transport for one hosted EvenHub app page/session. */
 declare const com: any;
-
-import { appCacheDirPath } from "../../native/file-access";
+declare const require: any;
 
 export const NATIVE_HTTP_DEFAULT_TIMEOUT_MS = 30_000;
 export const NATIVE_HTTP_DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
@@ -19,6 +18,7 @@ export type NativeHttpResponse = {
 export type NativeHttpChunk = { data: string; done: boolean };
 
 export type NativeHttpRequestOptions = {
+  requestId?: string;
   url: string;
   method?: "GET" | "HEAD";
   headers?: Record<string, string>;
@@ -41,9 +41,10 @@ export function boundedNativeHttpInteger(
   return candidate;
 }
 
+/** The ID is also a filename component, so do not accept paths or punctuation. */
 export function nativeHttpRequestId(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 128) {
-    throw new TypeError("requestId must be a non-empty string of at most 128 characters");
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+    throw new TypeError("requestId must contain 1-128 letters, digits, underscores, or hyphens");
   }
   return value;
 }
@@ -78,6 +79,7 @@ export function nativeHttpOptions(value: unknown): NativeHttpRequestOptions {
     headers[name] = headerValue;
   }
   return {
+    requestId: options.requestId === undefined ? undefined : nativeHttpRequestId(options.requestId),
     url: options.url,
     method,
     headers,
@@ -90,6 +92,15 @@ export function nativeHttpOptions(value: unknown): NativeHttpRequestOptions {
   };
 }
 
+const SAFE_START_ERRORS = new Set([
+  "Native HTTP session is closed.",
+  "requestId is already active in this session.",
+  "Too many active native HTTP responses; cancel completed responses before retrying.",
+  "Too many concurrent native HTTP requests.",
+  "Native HTTP session storage limit reached; cancel completed responses before retrying.",
+  "URL is outside the app's network whitelist.",
+]);
+
 /** Thin JSON-safe bridge to FaceclawEvenHubHttp, which owns files and calls. */
 export class EvenHubNativeHttp {
   private readonly native: any;
@@ -98,9 +109,14 @@ export class EvenHubNativeHttp {
     resolve: (response: NativeHttpResponse) => void;
     reject: (error: Error) => void;
   }>();
+  private readonly reads = new Map<number, {
+    resolve: (chunk: NativeHttpChunk) => void;
+    reject: (error: Error) => void;
+  }>();
+  private nextReadId = 1;
   private closed = false;
 
-  constructor() {
+  constructor(allowedOrigins: string[] = []) {
     if (!global.isAndroid) throw new Error("nativeHttpRequest is only available on Android.");
     this.listener = new com.faceclaw.app.FaceclawEvenHubHttpListener({
       onResponse: (requestId: string, status: number, url: string, headersJson: string) => {
@@ -125,11 +141,34 @@ export class EvenHubNativeHttp {
         this.pending.delete(String(requestId));
         request.reject(new Error(String(message || "Native HTTP request failed.")));
       },
+      onReadResult: (readId: number, result: string | null, error: string | null) => {
+        const read = this.reads.get(Number(readId));
+        if (!read) return;
+        this.reads.delete(Number(readId));
+        if (error) {
+          // Native diagnostics are not public error categories and may contain
+          // response paths or upstream details. Never forward them verbatim.
+          read.reject(new Error("Native HTTP response could not be read."));
+          return;
+        }
+        try {
+          const parsed: unknown = JSON.parse(String(result));
+          if (!isNativeHttpChunk(parsed)) throw new Error("Native HTTP returned malformed response chunk.");
+          read.resolve({ data: parsed[0], done: parsed[1] });
+        } catch (error) {
+          read.reject(error instanceof Error ? error : new Error("Native HTTP returned malformed response chunk."));
+        }
+      },
     });
-    this.native = new com.faceclaw.app.FaceclawEvenHubHttp(appCacheDirPath(), this.listener);
+    // Required lazily: file-access.ios.ts has no Android cache path, and this
+    // module is bundled for iOS even though constructing it is Android-only.
+    const { appCacheDirPath } = require("../../native/file-access") as { appCacheDirPath: () => string };
+    const nativeOrigins = Array.create("java.lang.String", allowedOrigins.length);
+    allowedOrigins.forEach((origin, index) => { nativeOrigins[index] = origin; });
+    this.native = new com.faceclaw.app.FaceclawEvenHubHttp(appCacheDirPath(), this.listener, nativeOrigins);
   }
 
-  request(options: NativeHttpRequestOptions): Promise<NativeHttpResponse> {
+  request(options: NativeHttpRequestOptions, requestId: string): Promise<NativeHttpResponse> {
     if (this.closed) return Promise.reject(new Error("The app session is closed."));
     const method = options.method ?? "GET";
     const timeoutMs = options.timeoutMs ?? NATIVE_HTTP_DEFAULT_TIMEOUT_MS;
@@ -140,13 +179,14 @@ export class EvenHubNativeHttp {
       nativeHeaders[index * 2] = name;
       nativeHeaders[index * 2 + 1] = value;
     });
-    let requestId: string;
     try {
-      requestId = String(this.native.request(options.url, method, nativeHeaders, timeoutMs, maxBytes));
-    } catch {
-      // URL/header parser exceptions can echo caller-supplied credentials.
-      // Do not return native diagnostics to the page or downstream loggers.
-      return Promise.reject(new Error("Native HTTP request could not be started."));
+      requestId = String(this.native.request(requestId, options.url, method, nativeHeaders, timeoutMs, maxBytes));
+    } catch (error) {
+      // NativeScript/Java and cross-realm test errors do not reliably preserve
+      // instanceof. Return only our fixed, non-sensitive classifications.
+      const diagnostic = error instanceof Error ? error.message : String(error);
+      const safeMessage = [...SAFE_START_ERRORS].find((message) => diagnostic.includes(message));
+      return Promise.reject(new Error(safeMessage ?? "Native HTTP request could not be started."));
     }
     return new Promise<NativeHttpResponse>((resolve, reject) => {
       if (this.closed) {
@@ -158,19 +198,18 @@ export class EvenHubNativeHttp {
     });
   }
 
-  read(requestId: string, offset = 0, maxBytes = NATIVE_HTTP_DEFAULT_CHUNK_BYTES): NativeHttpChunk {
-    if (this.closed) throw new Error("The app session is closed.");
-    try {
-      const parsed: unknown = JSON.parse(String(this.native.read(requestId, offset, maxBytes)));
-      if (!isNativeHttpChunk(parsed)) throw new Error("Native HTTP returned malformed response chunk.");
-      return { data: parsed[0], done: parsed[1] };
-    } catch (error) {
-      if (error instanceof Error && error.message === "Native HTTP returned malformed response chunk.") {
-        throw error;
+  read(requestId: string, offset = 0, maxBytes = NATIVE_HTTP_DEFAULT_CHUNK_BYTES): Promise<NativeHttpChunk> {
+    if (this.closed) return Promise.reject(new Error("The app session is closed."));
+    return new Promise<NativeHttpChunk>((resolve, reject) => {
+      const readId = this.nextReadId++;
+      this.reads.set(readId, { resolve, reject });
+      try {
+        this.native.read(requestId, offset, maxBytes, readId);
+      } catch {
+        this.reads.delete(readId);
+        reject(new Error("Native HTTP response could not be read."));
       }
-      // oxlint-disable-next-line preserve-caught-error -- Native exceptions can contain private request details.
-      throw new Error("Native HTTP response could not be read.");
-    }
+    });
   }
 
   cancel(requestId: string): void {
@@ -185,6 +224,8 @@ export class EvenHubNativeHttp {
     this.closed = true;
     for (const request of this.pending.values()) request.reject(new Error("The app session is closed."));
     this.pending.clear();
+    for (const read of this.reads.values()) read.reject(new Error("The app session is closed."));
+    this.reads.clear();
     this.native.close();
   }
 }

@@ -86,6 +86,7 @@ class FaceclawEvenHubWebViewClient(
 
     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        mainHandler.post { listener.onPageStarted(url) }
         if (!injectOnPageStarted) return
         // Best-effort: the document has committed but the parser has not run
         // the page's own scripts yet, so this usually lands first. Only used

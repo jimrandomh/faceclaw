@@ -258,12 +258,12 @@ export const EVENHUB_BRIDGE_INJECT_SCRIPT = `
  * from the stock `__fcResolve` channel. Events arrive via `__fcExtEvent`.
  * `<VERSION>` is interpolated by buildFaceclawExtensionsScript at load.
  */
-export function buildFaceclawExtensionsScript(versionString: string): string {
+export function buildFaceclawExtensionsScript(versionString: string, nativeHttpAvailable = true): string {
   return `
 (function () {
   if (window.getFaceclawExtensions) return;
   var VERSION = ${JSON.stringify(versionString)};
-  var API_VERSION = 2;
+  var API_VERSION = ${nativeHttpAvailable ? 2 : 1};
   var pending = {};
   var nextId = 1;
   window.__fcExtResolve = function (id, ok, value) {
@@ -374,13 +374,15 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
     setAttention: function (attention) { send("setAttention", [!!attention]); },
     setKeepScreenOn: function (keepOn) { send("setKeepScreenOn", [!!keepOn]); },
     getFonts: function () { return call("getFonts"); },
-    measureText: function (text, font) { return call("measureText", [String(text), font || null]); },
-    nativeHttpRequest: function (options) { return call("nativeHttpRequest", [options]); },
-    nativeHttpRead: function (requestId, offset, maxBytes) {
-      return call("nativeHttpRead", [requestId, offset === undefined ? 0 : offset, maxBytes === undefined ? 262144 : maxBytes]);
-    },
-    nativeHttpCancel: function (requestId) { return call("nativeHttpCancel", [requestId]); }
+    measureText: function (text, font) { return call("measureText", [String(text), font || null]); }
   };
+  if (${nativeHttpAvailable}) {
+    extensions.nativeHttpRequest = function (options) { return call("nativeHttpRequest", [options]); };
+    extensions.nativeHttpRead = function (requestId, offset, maxBytes) {
+      return call("nativeHttpRead", [requestId, offset === undefined ? 0 : offset, maxBytes === undefined ? 262144 : maxBytes]);
+    };
+    extensions.nativeHttpCancel = function (requestId) { return call("nativeHttpCancel", [requestId]); };
+  }
   window.getFaceclawExtensions = function () { return extensions; };
 })();
 `;
@@ -475,6 +477,9 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   private windowIcon: WindowIconRenderer | null = null;
   /** Android native transport, created only if this hosted app uses API level 2. */
   private nativeHttp: EvenHubNativeHttp | null = null;
+  /** Each main-frame document owns its RPCs and native response files. */
+  private pageGeneration = 0;
+  private nextNativeRequestId = 1;
   /** The paired glasses' serial, read once so getGlassesInfo and every status push agree. */
   private glassesSerial: string | null | undefined = undefined;
   /** The last deviceStatusChanged sent, and the subscriptions that refresh it. */
@@ -512,6 +517,19 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.log(`evenhub: ${message}`);
     if (this.launchContextPushed && !fatal) return;
     this.loadError = message; this.windowHooks?.requestRender();
+  }
+
+  /** Retire a main-frame document's async work before its replacement runs. */
+  webViewStarted(): void {
+    if (this.closed) return;
+    this.pageGeneration++;
+    this.nativeHttp?.close();
+    this.nativeHttp = null;
+    for (const resolve of this.pendingToolCalls.values()) {
+      resolve({ ok: false, error: "app page changed" });
+    }
+    this.pendingToolCalls.clear();
+    this.grantedApiKeys.clear();
   }
 
   /** The WebView finished loading the app: push the one-shot launch context. */
@@ -857,12 +875,13 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
    * (kept lenient: a bare object works too).
    */
   handleBridgeCall(handlerName: string, argsJson: string, callId: number): void {
+    const generation = this.pageGeneration;
     if (handlerName === "faceclawExt") {
-      this.handleExtensionCall(argsJson, callId);
+      this.handleExtensionCall(argsJson, callId, generation);
       return;
     }
     if (handlerName === "faceclawExtToolResult") {
-      this.handleToolResult(argsJson);
+      if (generation === this.pageGeneration) this.handleToolResult(argsJson);
       return;
     }
     void (async () => {
@@ -877,10 +896,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
         result = await this.dispatch(method, data);
       } catch (error) {
         this.log(`evenhub bridge call failed: ${error}`);
-        this.resolveCall(callId, false, String(error));
+        if (generation === this.pageGeneration) this.resolveCall(callId, false, String(error));
         return;
       }
-      this.resolveCall(callId, true, result);
+      if (generation === this.pageGeneration) this.resolveCall(callId, true, result);
     })();
   }
 
@@ -1103,7 +1122,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
 
   // ----- Faceclaw extensions (faceclawExt channel) -----
 
-  private handleExtensionCall(argsJson: string, callId: number): void {
+  private handleExtensionCall(argsJson: string, callId: number, generation = this.pageGeneration): void {
     void (async () => {
       let ok = true;
       let result: unknown = null;
@@ -1118,10 +1137,10 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
         // failing call, URL, headers, or response into the host log.
         let method = "unknown";
         try { method = String((JSON.parse(argsJson) as unknown[])[0]); } catch { /* malformed JSON */ }
-        this.log(`evenhub: extension call ${method} failed`);
+        this.log(`evenhub: extension call ${method} failed${method.startsWith("nativeHttp") ? "" : `: ${result}`}`);
       }
       // id 0 is a fire-and-forget send; nothing is awaiting it.
-      if (callId !== 0) this.resolveExtCall(callId, ok, result);
+      if (callId !== 0 && generation === this.pageGeneration) this.resolveExtCall(callId, ok, result);
     })();
   }
 
@@ -1176,9 +1195,13 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
         return measureContainerText(String(params[0] ?? ""), parseFontSpec(params[1]));
       case "nativeHttpRequest": {
         const options = nativeHttpOptions(params[0]);
+        if (!permissionsInclude(this.manifest.permissions, "network")) {
+          throw new Error("nativeHttpRequest requires the manifest's network permission.");
+        }
         if (this.closed) throw new Error("The app session is closed.");
-        this.nativeHttp ??= new EvenHubNativeHttp();
-        return this.nativeHttp.request(options);
+        this.nativeHttp ??= new EvenHubNativeHttp(this.manifest.networkWhitelist);
+        const requestId = options.requestId ?? `native-${this.pageGeneration}-${this.nextNativeRequestId++}`;
+        return this.nativeHttp.request(options, requestId);
       }
       case "nativeHttpRead": {
         const requestId = nativeHttpRequestId(params[0]);
@@ -1422,6 +1445,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.pageGeneration++;
     this.nativeHttp?.close();
     this.nativeHttp = null;
     if (this.micRequested) {

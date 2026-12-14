@@ -311,30 +311,40 @@ OPDS server or another self-hosted API. The request URL must be absolute and
 must not contain embedded credentials. Supply credentials explicitly in
 `headers` when the service needs them.
 
-**Network trust:** requests can reach any HTTP(S) host, including localhost and
-private-network services. Install hosted apps only from sources you trust with
-that access. HTTPS is recommended for credentials and private content; cleartext
-HTTP is supported for local/self-hosted services. Redirects are followed only
-when the scheme, host and port all remain identical. A cross-origin redirect or
-HTTPS-to-HTTP downgrade is rejected before the target receives the app's
-Authorization, Cookie, API-key, or other caller-supplied headers.
+**Network trust and permissions:** the app manifest must declare the `network`
+permission. A nonempty network whitelist contains exact HTTP(S) origins and is
+enforced on the initial URL and every redirect hop. An empty whitelist allows
+dynamic origins, including localhost and private-network services. Install
+hosted apps only from sources you trust with that access. HTTPS is recommended
+for credentials and private content; cleartext HTTP remains supported for
+local/self-hosted services.
+
+Redirect hops with the same scheme, host and effective port retain the request
+headers. Cross-origin redirects (including HTTP-to-HTTPS upgrades, CDN/mirror
+hops and HTTPS-to-HTTP redirects) are followed **without any caller-supplied
+headers**, so Authorization, Cookie, API keys and other headers cannot cross
+origins accidentally.
 
 The body is downloaded to a session-owned, app-private cache file before
 `nativeHttpRequest()` resolves. Read it in bounded chunks with
-`nativeHttpRead()`, then call `nativeHttpCancel()` to release it. Non-2xx
-responses resolve normally and have readable bodies. Transport, timeout,
-size-limit, capacity, and storage failures reject.
+`nativeHttpRead()`, then call `nativeHttpCancel()` to release it. To cancel an
+in-flight download, supply `requestId` in the request options and call
+`nativeHttpCancel(requestId)` before the response metadata resolves.
 
-Each hosted-app session permits four concurrent downloads and retains at most
-eight active/completed responses. In-flight reservations plus completed bodies
-are limited to 64 MiB in aggregate; an individual response defaults to 16 MiB
-and cannot exceed 64 MiB. Reads default to 256 KiB and are capped at 1 MiB.
-Responses remain available for offset rereads until cancelled or the app closes.
-Reading refreshes a response's 24-hour retention deadline; later session
-activity or transport initialization reclaims expired files.
+Each hosted-app page/session permits four concurrent downloads and retains at
+most eight active/completed responses. In-flight reservations plus completed
+bodies are limited to 64 MiB in aggregate; an individual response defaults to
+16 MiB and cannot exceed 64 MiB. Reads default to 256 KiB and are capped at
+1 MiB, with file I/O and base64 encoding performed off the UI thread.
+Responses remain available for offset rereads until cancelled, the app closes,
+or a new main-frame page starts. Reading refreshes a response's 24-hour
+retention deadline; later session activity or transport initialization
+reclaims expired files. Cache directories are recreated if Android clears
+cache, and leftovers from an earlier process are removed at transport startup.
 
 ```ts
 const response = await fc.nativeHttpRequest({
+  requestId: "opds-catalog-1",
   url: "https://books.example/opds",
   headers: { Accept: "application/atom+xml" },
   maxBytes: 4 * 1024 * 1024,
@@ -356,8 +366,8 @@ try {
 ```
 
 This is native networking, not the HTTP/2 protocol. It is available only on
-Android; on other platforms, calling the API rejects so the app can fall back
-to ordinary fetch.
+Android. Other platforms expose API level 1 without these methods, so feature-check
+`apiVersion >= 2` and fall back to ordinary fetch.
 
 ### API keys
 

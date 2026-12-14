@@ -31,7 +31,7 @@ export function createEvenHubWebView(session: EvenHubSession): EvenHubWebView {
       const event = JSON.parse(json)
       if (event.kind === 'call' && typeof event.name === 'string' && typeof event.args === 'string' && Number.isSafeInteger(event.id))
         session.handleBridgeCall(event.name, event.args, event.id)
-      else if (event.kind === 'loaded') session.webViewLoaded()
+      else if (event.kind === 'loaded') { session.webViewStarted(); session.webViewLoaded() }
       else if (event.kind === 'error') session.webViewFailed(String(event.message), event.fatal === true)
       else if (event.kind === 'hidden') { const close = onClose; onClose = null; close?.() }
       // 'notice': host-side events such as a blocked navigation, logged with the app's console.
@@ -39,7 +39,7 @@ export function createEvenHubWebView(session: EvenHubSession): EvenHubWebView {
     } catch (error) { console.warn(`EvenHub bridge: ${error}`) }
   }
   // Defer loading until manager.ts has attached the session/window handles.
-  const script = IOS_EVENHUB_TRANSPORT_SCRIPT + EVENHUB_BRIDGE_INJECT_SCRIPT + buildFaceclawExtensionsScript(`Faceclaw/${FACECLAW_VERSION}`)
+  const script = IOS_EVENHUB_TRANSPORT_SCRIPT + EVENHUB_BRIDGE_INJECT_SCRIPT + buildFaceclawExtensionsScript(`Faceclaw/${FACECLAW_VERSION}`, false)
   const loading = setTimeout(() => {
     if (session.remoteUrl) host.startURLScript(session.remoteUrl, script)
     else host.startEntrypointScript(session.distDir, session.manifest.entrypoint, script)

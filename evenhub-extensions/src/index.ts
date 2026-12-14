@@ -529,9 +529,17 @@ export interface AssistantTool<Args = any> {
  */
 export interface NativeHttpRequestOptions {
   /**
+   * Optional caller-chosen ID known before the request starts. Supplying this
+   * allows nativeHttpCancel to stop an in-flight download before response
+   * metadata resolves. Use 1-128 letters, digits, underscores or hyphens,
+   * unique within the current page.
+   */
+  requestId?: string;
+  /**
    * Absolute HTTP(S) URL, without embedded credentials. HTTPS is recommended
-   * for credentials and private content. Only same-origin redirects (same
-   * scheme, host and port) are followed; HTTPS-to-HTTP is rejected.
+   * for credentials and private content. Same-origin redirects retain the
+   * caller's headers; cross-origin redirects discard all caller-supplied
+   * headers before following the target.
    */
   url: string;
   /** Only bodyless GET and HEAD are supported. @defaultValue "GET" */
@@ -556,7 +564,7 @@ export interface NativeHttpResponse {
   requestId: string;
   /** HTTP status. Non-2xx statuses resolve normally and have readable bodies. */
   status: number;
-  /** Final URL after same-origin native redirects. */
+  /** Final URL after native redirects. */
   url: string;
   /** Response headers in wire order; repeated fields remain separate entries. */
   headers: Array<[string, string]>;
@@ -781,42 +789,55 @@ export interface FaceclawExtensions {
 
   /**
    * Perform a GET or HEAD through Android's native OkHttp transport, outside
-   * WebView CORS. The body is downloaded to app-private cache before this
-   * resolves; use {@link nativeHttpRead} for chunks and {@link nativeHttpCancel}
-   * to release the response when finished.
+   * WebView CORS. The manifest must declare the `network` permission. A
+   * nonempty network whitelist restricts the initial request and every
+   * redirect hop; an empty whitelist permits dynamic origins, including
+   * localhost/private-network services, so install only trusted hosted apps.
+   *
+   * The body is downloaded to app-private cache before this resolves; use
+   * {@link nativeHttpRead} for chunks and {@link nativeHttpCancel} to cancel
+   * an active request or release a completed response. Supplying `requestId`
+   * in the options makes cancellation possible while downloading.
    *
    * Non-2xx responses resolve normally. Transport, timeout, body-size, and
-   * storage failures reject. Available on Android only. Closing the app
-   * cancels active requests and deletes all response files.
-   *
-   * Requests can reach any HTTP(S) host, including localhost/private-network
-   * services; only install hosted apps you trust with that access. Redirects
-   * are followed only within the exact same origin, preventing credentials
-   * from crossing origins or an HTTPS-to-HTTP downgrade.
+   * storage failures reject. Available only on hosts whose extension API
+   * reports level 2 (currently Android). Closing the app or starting a new
+   * main-frame page cancels active requests and deletes all response files.
+   * Cross-origin redirects never forward caller-supplied headers; same-origin
+   * redirects retain them.
    *
    * A session permits four concurrent downloads and retains at most eight
    * responses. In-flight reservations plus completed bodies are limited to
    * 64 MiB in aggregate. Cached responses expire after 24 hours without a
-   * read or request operation; later session activity reclaims them.
+   * read; later session activity or transport initialization reclaims them.
    *
+   * @param options - Request ID, URL, method, headers, whole-call timeout,
+   *   and response-size limit.
    * @since apiVersion 2
    */
   nativeHttpRequest(options: NativeHttpRequestOptions): Promise<NativeHttpResponse>;
 
   /**
-   * Read a response body directly at `offset`. `maxBytes` defaults to 262,144
-   * and must be a positive safe integer no greater than 1,048,576 (1 MiB).
-   * Read until `done` is true, then cancel the request to release its file.
-   * Reading refreshes the response's 24-hour retention deadline.
+   * Read a response body directly at `offset`, off the UI thread. `maxBytes`
+   * defaults to 262,144 and must be a positive safe integer no greater than
+   * 1,048,576 (1 MiB). Read until `done` is true, then cancel the request to
+   * release its file. Reading refreshes the response's 24-hour retention deadline.
    *
+   * @param requestId - The session-owned ID returned by
+   *   {@link nativeHttpRequest}, or an ID supplied in its options.
+   * @param offset - Zero-based byte offset; defaults to 0.
+   * @param maxBytes - Maximum bytes in this read, up to 1 MiB.
    * @since apiVersion 2
    */
   nativeHttpRead(requestId: string, offset?: number, maxBytes?: number): Promise<NativeHttpChunk>;
 
   /**
-   * Cancel an active request or release a completed response. Unknown IDs and
-   * repeated calls are harmless. Always call this after finishing a response.
+   * Cancel an active request or release a completed response. For an
+   * in-flight download, pass the `requestId` supplied in the request options.
+   * Unknown IDs and repeated cancellation are harmless. Always cancel after
+   * finishing a response.
    *
+   * @param requestId - The session-owned request ID to cancel.
    * @since apiVersion 2
    */
   nativeHttpCancel(requestId: string): Promise<void>;

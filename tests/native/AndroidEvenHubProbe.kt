@@ -76,6 +76,7 @@ class ProbeActivity : Activity() {
                 seen.add("$tag:" + JSONArray(argsJson ?: "[]").optString(0))
                 evaluate(tag, "window.__fcResolve($callId, true, true)")
             }
+            override fun onPageStarted(url: String?) {}
             override fun onPageFinished(url: String?) {}
             override fun onRenderProcessGone(crashed: Boolean) {
                 seen.add("$tag:gone")

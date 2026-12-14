@@ -7,4 +7,7 @@ interface FaceclawEvenHubHttpListener {
 
     /** Transport, timeout, size-limit, or storage failure; no response remains readable. */
     fun onFailure(requestId: String, message: String?): Unit
+
+    /** Result of a response-file read queued off the JS/main thread. */
+    fun onReadResult(callbackId: Int, resultJson: String?, error: String?): Unit
 }

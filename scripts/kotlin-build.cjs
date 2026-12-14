@@ -61,8 +61,22 @@ async function buildKotlin(platform, configuration = 'debug') {
     const files = readdirSync(output).filter(name => name.endsWith('.aar'));
     if (files.length !== 1) throw new Error(`Expected one Kotlin AAR, found: ${files.join(', ')}`);
     const source = path.join(output, files[0]);
-    const aar = path.join(destination, 'faceclaw-shared.aar');
-    if (!sameContents(source, aar)) cpSync(source, aar);
+    // A file: dependency may be a copied directory rather than the npm link
+    // this used to assume. Refresh both the source package and the installed
+    // package, or the APK can compile against an older listener interface.
+    const aarTargets = [
+      path.join(destination, 'faceclaw-shared.aar'),
+      path.join(root, 'node_modules/@faceclaw/kotlin/platforms/android/faceclaw-shared.aar'),
+    ];
+    for (const aar of new Set(aarTargets)) {
+      if (sameContents(source, aar)) continue;
+      cpSync(source, aar);
+      // NativeScript's buildMetadata task tracks dependency jars by path, not
+      // contents, so a new AAR at the same path leaves the JS metadata stale:
+      // a method added in Kotlin is then "not a function" at runtime. Removing
+      // the task's outputs makes Gradle run it again.
+      rmSync(path.join(root, 'platforms/android/app/src/main/assets/metadata'), { recursive: true, force: true });
+    }
   } else {
     const framework = path.join(destination, 'FaceclawKit.xcframework');
     const source = path.join(kotlin, `shared/build/XCFrameworks/${configuration}/FaceclawKit.xcframework`);

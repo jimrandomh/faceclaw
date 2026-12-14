@@ -444,20 +444,21 @@ failures reject. Available on Android only. Closing the app cancels active
 requests and deletes all response files.
 
 Requests can reach any HTTP(S) host, including localhost/private-network
-services; only install hosted apps you trust with that access. Redirects are
-followed only within the exact same origin, preventing credentials from
-crossing origins or an HTTPS-to-HTTP downgrade.
+services; only install hosted apps you trust with that access. The manifest must declare the `network` permission. A nonempty whitelist is
+enforced on the initial request and every redirect hop; an empty whitelist
+permits dynamic origins. Cross-origin redirects never forward caller-supplied
+headers; same-origin redirects retain them.
 
 A session permits four concurrent downloads and retains at most eight
 responses. In-flight reservations plus completed bodies are limited to 64 MiB
-in aggregate. Cached responses expire after 24 hours without a read or request
-operation; later session activity reclaims them.
+in aggregate. Cached responses expire after 24 hours without a read; later
+session activity or transport initialization reclaims them.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
-| `options` | [`NativeHttpRequestOptions`](#nativehttprequestoptions) | URL, method, headers, timeout and response-size limit. |
+| `options` | [`NativeHttpRequestOptions`](#nativehttprequestoptions) | Request ID, URL, method, headers, whole-call timeout and response-size limit. |
 
 ###### Returns
 
@@ -471,8 +472,9 @@ nativeHttpRead(requestId, offset?, maxBytes?): Promise<NativeHttpChunk>;
 
 Read a response body directly at `offset`. `maxBytes` defaults to 262,144 and
 must be a positive safe integer no greater than 1,048,576 (1 MiB). Read until
-`done` is true, then cancel the request to release its file. Reading refreshes
-the response's 24-hour retention deadline.
+`done` is true, then cancel the request to release its file. File I/O and
+base64 encoding run off the UI thread. Reading refreshes the response's
+24-hour retention deadline.
 
 ###### Parameters
 
@@ -492,8 +494,9 @@ the response's 24-hour retention deadline.
 nativeHttpCancel(requestId): Promise<void>;
 ```
 
-Cancel an active request or release a completed response. Unknown IDs and
-repeated calls are harmless. Always call this after finishing a response.
+Cancel an active request or release a completed response. For an in-flight
+download, pass the `requestId` supplied in the request options. Unknown IDs
+and repeated cancellation are harmless. Always call this after reading.
 
 ###### Parameters
 
@@ -980,7 +983,8 @@ Options for [FaceclawExtensions.nativeHttpRequest](#nativehttprequest).
 
 | Property | Type | Default value | Description |
 | ------ | ------ | ------ | ------ |
-| `url` | `string` | `undefined` | Absolute HTTP(S) URL, without embedded credentials. HTTPS is recommended for credentials and private content. Only same-origin redirects (same scheme, host and port) are followed; HTTPS-to-HTTP is rejected. |
+| `requestId?` | `string` | `undefined` | Optional caller-chosen ID known before the request starts. Supplying this allows nativeHttpCancel to stop an in-flight download before response metadata resolves. Use 1-128 letters, digits, underscores or hyphens, unique within the current page. |
+| `url` | `string` | `undefined` | Absolute HTTP(S) URL, without embedded credentials. HTTPS is recommended for credentials and private content. Same-origin redirects retain the caller's headers; cross-origin redirects discard all caller-supplied headers before following the target. |
 | `method?` | `"GET"` \| `"HEAD"` | `"GET"` | Only bodyless GET and HEAD are supported. |
 | `headers?` | `Record`\<`string`, `string`\> | `undefined` | Request headers. Header names and values must both be strings. |
 | `timeoutMs?` | `number` | `30000` | Whole-call timeout in milliseconds, as a positive safe integer. |
@@ -999,7 +1003,7 @@ Metadata for a completed native response. Its body is read separately with
 | ------ | ------ | ------ |
 | `requestId` | `string` | Opaque session-owned identifier accepted by nativeHttpRead/nativeHttpCancel. |
 | `status` | `number` | HTTP status. Non-2xx statuses resolve normally and have readable bodies. |
-| `url` | `string` | Final URL after same-origin native redirects. |
+| `url` | `string` | Final URL after native redirects. |
 | `headers` | [`string`, `string`][] | Response headers in wire order; repeated fields remain separate entries. |
 
 ***
