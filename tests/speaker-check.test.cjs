@@ -10,7 +10,7 @@ function harness({ ready = true, print = null, rawOk = true, problem = '' } = {}
   const listeners = { speaker: null, status: null };
   let tracking = null;
   const bridge = {
-    startRawCapture: (o) => { calls.push(`raw:${o.owner}`); return rawOk; },
+    startRawCapture: (o) => { assert.equal(o.communicator, 'glasses-session'); calls.push(`raw:${o.owner}`); return rawOk; },
     stopRawCapture: (owner) => calls.push(`stopRaw:${owner}`),
     startSpeakerTracking: (o) => { calls.push('track'); tracking = o; return problem; },
     stopSpeakerTracking: () => calls.push('stopTrack'),
@@ -18,7 +18,7 @@ function harness({ ready = true, print = null, rawOk = true, problem = '' } = {}
     onSpeakerStatus: (fn) => { listeners.status = fn; return () => { listeners.status = null; }; },
   };
   const check = new SpeakerCheck({
-    bridge, modelReady: () => ready, modelPath: () => (ready ? '/m.onnx' : null), modelId: () => 'id1',
+    bridge, communicator: () => 'glasses-session', modelReady: () => ready, modelPath: () => (ready ? '/m.onnx' : null), modelId: () => 'id1',
     loadPrint: (id) => (id === 'id1' ? saved : null), savePrint: (p, id) => { assert.equal(id, 'id1'); saved = p; },
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: () => {},
   });

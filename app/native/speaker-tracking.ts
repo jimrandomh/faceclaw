@@ -21,9 +21,21 @@ export type SpeakerTrackingBridge = {
   onSpeakerStatus(listener: (status: string) => void): () => void;
 };
 
-/** Whether this build can tell who is speaking. Android's capture does not feed the tracker yet. */
+/** Whether this build can tell who is speaking (both phones: the capture feeds the tracker). */
 export function speakerTrackingSupported(): boolean {
-  return Boolean(global.isIOS);
+  return Boolean(global.isIOS || global.isAndroid);
+}
+
+declare const com: any;
+
+/** The glasses session whose microphone the raw capture taps: Android's active one, none on iPhone (it binds its own). */
+export function activeSpeakerCommunicator(): unknown {
+  if (!global.isAndroid) return null;
+  try {
+    return com.faceclaw.app.FaceclawBleCommunicator.getActive();
+  } catch {
+    return null;
+  }
 }
 
 export const SPEAKER_TRACKING_UNAVAILABLE = "Speaker tracking is not available on this phone yet.";

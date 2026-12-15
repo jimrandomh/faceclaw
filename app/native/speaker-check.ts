@@ -25,6 +25,8 @@ export type SpeakerCheckState = {
 
 export type SpeakerCheckDeps = {
   bridge: SpeakerTrackingBridge;
+  /** The glasses session to listen through (see activeSpeakerCommunicator). */
+  communicator: () => unknown;
   modelReady: () => boolean;
   modelPath: () => string | null;
   modelId: () => string;
@@ -105,7 +107,7 @@ export class SpeakerCheck {
     });
     if (problem) return this.fail(problem);
     // Tracking first, so the capture's first audio is already heard.
-    if (!this.deps.bridge.startRawCapture({ communicator: null, owner: CAPTURE_OWNER })) {
+    if (!this.deps.bridge.startRawCapture({ communicator: this.deps.communicator(), owner: CAPTURE_OWNER })) {
       return this.fail("connect the glasses (or stop other voice input)");
     }
     this.mode = mode;

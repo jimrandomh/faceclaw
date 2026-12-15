@@ -7,8 +7,8 @@ import { newRecordingPath } from "./mic-recording";
 import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
 import { pcmLevel } from "../util/audio-level";
-import { type SpeakerSlot, type SpeakerTimeline } from "./speaker-timeline";
-import { type SpeakerAttribution } from "./speaker-attribution";
+import { SpeakerTimeline, type SpeakerEvent, type SpeakerSlot } from "./speaker-timeline";
+import { PhraseSpeaker, type SpeakerAttribution } from "./speaker-attribution";
 import { SPEAKER_TRACKING_UNAVAILABLE, type SpeakerTrackingOptions } from "./speaker-tracking";
 
 declare const com: any;
@@ -451,31 +451,100 @@ export class FaceclawVoiceControlBridge {
     };
   }
 
-  // Speaker tracking is built on the iPhone first (voice-control.ios.ts); Android's capture does not feed it yet.
-  onSpeaker(_listener: (slot: SpeakerSlot) => void): () => void {
-    return () => {};
+  // Speaker tracking: the shared Kotlin SpeakerTrackSession inside the controller listens to the audio of
+  // whatever capture runs (the raw tap included); iPhone has the same through voice-control.ios.ts.
+  private speakerTimeline: SpeakerTimeline | null = null;
+  private phraseSpeaker: PhraseSpeaker | null = null;
+  private speakerTrackingOn = false;
+  private onEnrolled: ((print: Float32Array) => void) | null = null;
+  private readonly speakerListeners = new Set<(slot: SpeakerSlot) => void>();
+  private readonly speakerStatusListeners = new Set<(status: string) => void>();
+
+  /** Each half second of who spoke (wall-clock times), while speaker tracking runs. */
+  onSpeaker(listener: (slot: SpeakerSlot) => void): () => void {
+    this.speakerListeners.add(listener);
+    return () => this.speakerListeners.delete(listener);
   }
 
-  onSpeakerStatus(_listener: (status: string) => void): () => void {
-    return () => {};
+  /** Progress and trouble of speaker tracking ("Loading voice model...", "Speaker voice model missing"). */
+  onSpeakerStatus(listener: (status: string) => void): () => void {
+    this.speakerStatusListeners.add(listener);
+    return () => this.speakerStatusListeners.delete(listener);
   }
 
+  /** What was heard of who spoke, for apps that ask later; null while speaker tracking is off. */
   get speakers(): SpeakerTimeline | null {
-    return null;
+    return this.speakerTimeline;
   }
 
   get speakerTrackingActive(): boolean {
-    return false;
+    return this.speakerTrackingOn;
   }
 
-  /** iPhone only: "My voice only" through the speaker tracker (see voice-control.ios.ts). */
+  /** iPhone only: "My voice only" through the speaker tracker (Android verifies each utterance instead). */
   wearerOnly: (() => boolean) | null = null;
 
-  startSpeakerTracking(_options: SpeakerTrackingOptions): string {
-    return SPEAKER_TRACKING_UNAVAILABLE;
+  /**
+   * Track speakers in the audio of whatever capture runs (this starts none): the model loads on the
+   * tracker's own thread. `wearerPrint` is the enrolled voice-print (null for none); with `enrolling` the
+   * speech is collected into one instead and handed to `onEnrolled`. Returns an actionable error, or "".
+   */
+  startSpeakerTracking(options: SpeakerTrackingOptions): string {
+    if (!global.isAndroid) return SPEAKER_TRACKING_UNAVAILABLE;
+    this.stopSpeakerTracking();
+    try {
+      this.ensureController();
+      this.speakerTimeline = new SpeakerTimeline();
+      this.phraseSpeaker = new PhraseSpeaker(() => this.speakerTimeline);
+      this.onEnrolled = options.enrolling ? options.onEnrolled ?? null : null;
+      this.controller.setSpeakerListener(this.speakerListenerProxy());
+      this.controller.startSpeakerTracking(
+        options.modelPath,
+        options.wearerPrint ? toJavaFloats(options.wearerPrint) : null,
+        Boolean(options.enrolling),
+      );
+      this.speakerTrackingOn = true;
+      return "";
+    } catch (error) {
+      this.stopSpeakerTracking();
+      return `Could not start speaker tracking: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 
-  stopSpeakerTracking(): void {}
+  stopSpeakerTracking(): void {
+    const wasOn = this.speakerTrackingOn || this.speakerTimeline !== null;
+    this.speakerTrackingOn = false;
+    this.onEnrolled = null;
+    this.phraseSpeaker = null;
+    this.speakerTimeline = null;
+    if (wasOn && this.controller) {
+      this.controller.stopSpeakerTracking();
+      this.controller.setSpeakerListener(null);
+    }
+  }
+
+  private speakerListenerProxy(): any {
+    return new com.faceclaw.app.FaceclawSpeakerListener({
+      onSpeaker: (kind: number, id: number, startMs: number, endMs: number, confidence: number, angle: number, ssr: number) => {
+        if (!this.speakerTimeline) return;
+        const event: SpeakerEvent = {
+          kind: Number(kind), id: Number(id), startMs: Number(startMs), endMs: Number(endMs),
+          confidence: Number(confidence), angle: Number(angle), ssr: Number(ssr),
+        };
+        const slot = this.speakerTimeline.add(event, Date.now());
+        for (const listener of Array.from(this.speakerListeners)) listener(slot);
+      },
+      onEnrolled: (embedding: any) => {
+        const done = this.onEnrolled;
+        this.onEnrolled = null;
+        if (!done || !embedding) return;
+        done(Float32Array.from(Array.from(embedding as ArrayLike<number>), Number));
+      },
+      onStatus: (status: string) => {
+        for (const listener of Array.from(this.speakerStatusListeners)) listener(String(status));
+      },
+    });
+  }
 
   /** Subscribe to decoded raw mic PCM (16 kHz mono S16LE). */
   onRawPcm(listener: RawPcmListener): () => void {
@@ -498,6 +567,7 @@ export class FaceclawVoiceControlBridge {
     this.frameMetaListeners.add(listener);
     return () => this.frameMetaListeners.delete(listener);
   }
+
 
   /**
    * Start the decode-only raw-PCM tap on behalf of `owner`. Fails (returns
@@ -942,7 +1012,8 @@ export class FaceclawVoiceControlBridge {
       text = "";
       metadata = undefined;
     }
-    const event = { ...metadata, text, isFinal };
+    const speaker = this.phraseSpeaker?.attribute(isFinal, Date.now());
+    const event = { ...metadata, text, isFinal, ...(speaker ? { speaker } : {}) };
     for (const listener of this.transcriptListeners) {
       listener(event);
     }

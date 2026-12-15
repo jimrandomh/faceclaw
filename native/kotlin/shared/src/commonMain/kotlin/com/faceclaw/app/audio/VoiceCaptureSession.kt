@@ -238,6 +238,8 @@ class VoiceCaptureSession(
     private var endpointing = false
     private val endpointDetector = VoiceEndpointDetector()
     @Volatile
+    private var speakerTrack: SpeakerTrackSession? = null
+    @Volatile
     private var verifySpeakerModelPath: String? = null
     @Volatile
     private var verifyWearerEmbedding: FloatArray? = null
@@ -326,6 +328,14 @@ class VoiceCaptureSession(
         this.verifySpeakerModelPath = speakerModelPath
         this.verifyWearerEmbedding = wearerEmbedding
         this.verifyThreshold = if (threshold > 0) threshold else DEFAULT_VERIFY_THRESHOLD
+    }
+
+    /**
+     * Hand every chunk of captured audio to [track] (who is speaking), or stop doing so with null.
+     * The track runs on its own thread; nothing here waits for it.
+     */
+    fun setSpeakerTrack(track: SpeakerTrackSession?) {
+        this.speakerTrack = track
     }
 
     fun clearSpeakerVerification() {
@@ -918,6 +928,7 @@ class VoiceCaptureSession(
         // PCM and frame metadata flow in every mode so levels, recording,
         // and the Microphones radar keep working alongside onboard ASR.
         emitPcm(pcm, count)
+        speakerTrack?.acceptPcm(pcm, count, angleDegrees, ssr)
         if (hasFrameMeta) {
             emitFrameMeta(angleDegrees, ssr)
         }

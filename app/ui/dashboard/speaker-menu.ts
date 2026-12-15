@@ -1,6 +1,7 @@
 import { wearerCommandsOnlySetting } from "../../apps/microphones/mic-settings";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { SpeakerCheck, type SpeakerCheckState } from "../../native/speaker-check";
+import { activeSpeakerCommunicator } from "../../native/speaker-tracking";
 import { clearWearerPrint, loadWearerPrint, saveWearerPrint } from "../../native/speaker-profile";
 import {
   cancelSpeakerModelDownload,
@@ -32,6 +33,7 @@ function speakerCheck(): SpeakerCheck {
   if (!check) {
     check = new SpeakerCheck({
       bridge: voiceControlBridge,
+      communicator: activeSpeakerCommunicator,
       modelReady: speakerModelReady,
       modelPath: speakerModelPath,
       modelId: speakerModelId,
