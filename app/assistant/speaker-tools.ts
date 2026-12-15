@@ -72,13 +72,15 @@ export function registerSpeakerTools(
       if (!line) return { ok: false, error: NOT_TRACKING };
       const minutes = clamp(args?.minutes, 1, MAX_MINUTES, DEFAULT_MINUTES);
       const nowMs = now();
-      const turns = line.turns(nowMs - minutes * MS_PER_MINUTE).slice(-MAX_TURNS);
+      const all = line.turns(nowMs - minutes * MS_PER_MINUTE);
+      const turns = all.slice(-MAX_TURNS);
       if (turns.length === 0) return { ok: true, content: `Nobody spoke in the last ${minutes} minutes.` };
       const lines = turns.map((turn) => {
         const agoSeconds = Math.max(0, Math.round((nowMs - turn.startMs) / 1000));
         return `${describeSpeaker(turn.who, turn.id)}: started ${agoSeconds} s ago, ${Math.round(turn.speechMs / 1000)} s of speech`;
       });
-      return { ok: true, content: lines.join("\n") };
+      const note = all.length > turns.length ? `\n(Only the latest ${MAX_TURNS} of ${all.length} turns are shown.)` : "";
+      return { ok: true, content: lines.join("\n") + note };
     },
   );
 }

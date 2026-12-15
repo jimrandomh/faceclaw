@@ -11,6 +11,13 @@ Many thanks to g2-kit-unofficial: https://github.com/Commute773/g2-kit-unofficia
 evenRealities-openCFW https://github.com/kalanihelekunihi/evenRealities-openCFW/,
 and others who contributed to documenting the G2's bluetooth protocol and firmware.
 
+Telling speakers apart uses sherpa-onnx by the k2-fsa authors (Apache License 2.0):
+https://github.com/k2-fsa/sherpa-onnx, with a WeSpeaker speaker-embedding model
+(https://github.com/wenet-e2e/wespeaker) that Faceclaw downloads on request and
+does not ship. The speaker tracker's thresholds were tuned on meetings from the
+AMI Meeting Corpus (https://groups.inf.ed.ac.uk/ami/corpus/), none of which is
+included here.
+
 G2 microphone LC3 decoding uses Google's liblc3: https://github.com/google/liblc3
 
 Even G1 support builds on ScouterKit (MIT License), by the ScouterKit authors:

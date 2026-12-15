@@ -157,7 +157,7 @@ export class IosVoiceControlBridge {
   }
   stopSpeakerTracking(): void {
     const tracker = this.speakerTracker
-    this.speakerTracker = null; this.onEnrolled = null; this.phraseSpeaker = null
+    this.speakerTracker = null; this.onEnrolled = null; this.phraseSpeaker = null; this.speakerTimeline = null
     this.attachSpeakerTracker()
     try { tracker?.stop() } catch (error) { this.log(`Speaker tracking stop: ${error}`) }
   }

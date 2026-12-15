@@ -35,7 +35,7 @@ test('the feed starts tracking once, delivers only while in front, and stops tra
   const feed = new mod.EvenHubSpeakerFeed('evenhub:com.example', (r) => got.push(r.who), () => front, bridge);
   assert.equal(feed.start(), '');
   feed.start();
-  assert.deepEqual(calls, ['start:evenhub:com.example']);
+  assert.deepEqual(calls, ['start:evenhub:com.example#1']);
   bridge.handler(slot(1, 0));
   front = false;
   bridge.handler(slot(2, 1));
@@ -44,6 +44,6 @@ test('the feed starts tracking once, delivers only while in front, and stops tra
   assert.deepEqual(got, ['wearer', 'other']);
   feed.stop();
   feed.stop();
-  assert.deepEqual(calls, ['start:evenhub:com.example', 'off', 'stop:evenhub:com.example']);
+  assert.deepEqual(calls, ['start:evenhub:com.example#1', 'off', 'stop:evenhub:com.example#1']);
   assert.equal(feed.active, false);
 });

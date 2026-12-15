@@ -148,7 +148,11 @@ the Microphones app also saves
 a voice-print for each person it hears, with their conversations, so it can name
 them next time; you can rename, merge or delete them in its phone screens.
 Voice-prints and the audio they come from are never sent anywhere by this
-feature.
+feature. Hugging Face's own privacy policy applies to the model download:
+https://huggingface.co/privacy. Apps may be told who is speaking ("the
+wearer", "another person (2)", "unknown", with times), and so may the voice
+assistant, whose answer then goes to the AI model provider you chose; neither
+is ever given a saved person's name, a voice-print or the audio.
 
 
 ## AI Assistant Transcripts

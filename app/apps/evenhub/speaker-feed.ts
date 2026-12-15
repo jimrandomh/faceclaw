@@ -33,17 +33,23 @@ type Bridge = {
   onSpeaker(listener: (slot: SpeakerSlot) => void): () => void;
 };
 
+let feedCount = 0;
+
 /** One app's feed of speaker readings, on while the app listens and its window is in front. */
 export class EvenHubSpeakerFeed {
   private off: (() => void) | null = null;
+  /** Unique per feed: two windows of one app must not release each other's hold on the tracker. */
+  private readonly holder: string;
 
   constructor(
-    private readonly holder: string,
+    holder: string,
     private readonly deliver: (reading: EvenHubSpeakerReading) => void,
     private readonly isForeground: () => boolean,
     private readonly bridge: Bridge = voiceControlBridge,
     private readonly log: (message: string) => void = () => {},
-  ) {}
+  ) {
+    this.holder = `${holder}#${++feedCount}`;
+  }
 
   get active(): boolean {
     return this.off !== null;

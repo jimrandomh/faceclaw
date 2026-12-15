@@ -54,3 +54,14 @@ test('recent_turns merges a speaker\'s slots into turns and keeps them in order'
   ]);
   assert.equal(tools.get('speakers.recent_turns')({ minutes: 0.4 }).content.split('\n').length, 3, 'minutes are clamped to at least 1');
 });
+
+test('recent_turns says when it shows only the latest turns', () => {
+  const line = new timelineModule.SpeakerTimeline();
+  const tools = setup(line);
+  for (let i = 0; i < 40; i++) {
+    say(line, i % 2 === 0 ? 1 : 2, 1, 60000 - i * 1000); // alternating speakers: 40 turns in the last minute
+  }
+  const lines = tools.get('speakers.recent_turns')({ minutes: 2 }).content.split('\n');
+  assert.equal(lines.length, 31);
+  assert.equal(lines[30], '(Only the latest 30 of 40 turns are shown.)');
+});
