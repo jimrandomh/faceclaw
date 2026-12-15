@@ -10,14 +10,21 @@ declare const android: any;
 
 /**
  * Speaker voice-print registry over FaceclawConversationStore. Matching is
- * cosine similarity on L2-normalized embeddings: >= 0.80 auto-assign ("known"), 0.50-0.80 "uncertain" (assigned
- * but flagged for review), below that a new speaker is enrolled. Centroids
- * update as a capped running mean so one long session cannot drown an
- * enrolled voice.
+ * cosine similarity on L2-normalized embeddings: >= KNOWN auto-assign and may
+ * refine the profile, UNCERTAIN..KNOWN is assigned but flagged for review and
+ * leaves the profile alone (a wrong guess would drift it), below that a new
+ * speaker is enrolled. Centroids update as a capped running mean so one long
+ * session cannot drown an enrolled voice.
+ *
+ * Thresholds are for the pinned WeSpeaker CAM++ model (mic-models.ts), measured
+ * on 1.5-3 s clips of AMI meetings: same-voice clips score 0.57-0.85 (median
+ * 0.7), different voices -0.06-0.33 (99th percentile 0.5). At 0.5 about 96-99%
+ * of same-voice clips pass and 0.1-1% of different-voice clips do; 0.35 sits
+ * just above the different-voice 90th percentile.
  */
 
-export const SPEAKER_KNOWN_THRESHOLD = 0.8;
-export const SPEAKER_UNCERTAIN_THRESHOLD = 0.5;
+export const SPEAKER_KNOWN_THRESHOLD = 0.5;
+export const SPEAKER_UNCERTAIN_THRESHOLD = 0.35;
 /** Cap on the running-mean weight of an existing centroid. */
 export const CENTROID_UPDATE_CAP = 24;
 
@@ -173,14 +180,16 @@ export class SpeakerRegistry {
 
   /**
    * Match an utterance's voice-print to a profile, enrolling a new
-   * "Speaker N" when nothing crosses the uncertain threshold. Known and
-   * uncertain matches also fold the print into the centroid.
+   * "Speaker N" when nothing crosses the uncertain threshold. Known
+   * matches also fold the print into the centroid.
    */
   assign(embedding: Float32Array): SpeakerMatch {
     const best = this.bestMatch(embedding);
     if (best && best.similarity >= SPEAKER_UNCERTAIN_THRESHOLD) {
       const previousLastHeardAt = best.profile.lastHeardAt;
-      store().updateSpeakerEmbedding(best.profile.id, encodeEmbedding(embedding), CENTROID_UPDATE_CAP);
+      if (best.similarity >= SPEAKER_KNOWN_THRESHOLD) {
+        store().updateSpeakerEmbedding(best.profile.id, encodeEmbedding(embedding), CENTROID_UPDATE_CAP);
+      }
       this.reload();
       const profile = this.byId(best.profile.id) ?? best.profile;
       return {
@@ -230,6 +239,13 @@ export class SpeakerRegistry {
     const wearer = this.wearer();
     if (!wearer?.embedding || wearer.embedding.length !== embedding.length) return false;
     return cosineSimilarity(embedding, wearer.embedding) >= SPEAKER_KNOWN_THRESHOLD;
+  }
+
+  /** Forget every stored voice-print (a different voice model made them meaningless); names and notes stay. */
+  clearVoiceprints(): void {
+    store().clearVoiceprints();
+    this.reload();
+    this.notifyChanged();
   }
 
   rename(id: number, name: string): void {

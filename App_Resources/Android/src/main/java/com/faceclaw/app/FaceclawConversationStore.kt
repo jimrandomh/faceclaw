@@ -524,6 +524,20 @@ class FaceclawConversationStore private constructor(context: Context) : SQLiteOp
     }
 
     /**
+     * Drop every stored voice-print (speakers' centroids and conversation segments'): they
+     * came from a different speaker model and do not compare with the current one's.
+     */
+    fun clearVoiceprints() {
+        try {
+            val db = writableDatabase
+            db.execSQL("UPDATE speakers SET embedding=NULL, embedding_count=0")
+            db.execSQL("UPDATE segments SET embedding=NULL")
+        } catch (t: Throwable) {
+            Log.w(TAG, "clearVoiceprints failed", t)
+        }
+    }
+
+    /**
      * Running-mean centroid update for a speaker's voice-print, capped so a
      * long session cannot drown the enrolled voice.
      */

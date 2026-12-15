@@ -5,6 +5,7 @@ import {
   MICROPHONES_WINDOW_ID,
 } from "./microphones-app";
 import { micSession } from "./mic-session";
+import { migrateSpeakerModel } from "./speaker-model-migration";
 
 /**
  * The Microphones app: per-mic control and levels, the Sonic Radar
@@ -17,6 +18,7 @@ const microphonesApp: AppDefinition = {
   title: "Microphones",
   icon: "mic",
   boot: () => {
+    migrateSpeakerModel();
     // Close out conversations and recordings a dead process left open, then
     // prune expired captions/recordings per the retention settings.
     micSession.recoverInterruptedConversations();

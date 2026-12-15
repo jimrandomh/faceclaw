@@ -104,7 +104,8 @@ class VoiceCaptureSession(
         // buffered (capped) and verified once at session end.
         const val VERIFY_MAX_SAMPLES = SAMPLE_RATE * 10
         const val VERIFY_MIN_SAMPLES = SAMPLE_RATE
-        const val DEFAULT_VERIFY_THRESHOLD = 0.8f
+        // Keep in sync with SPEAKER_KNOWN_THRESHOLD in app/apps/microphones/speakers.ts.
+        const val DEFAULT_VERIFY_THRESHOLD = 0.5f
         /** Samples per G2 packet; the decode buffer the worker reuses. */
         const val PACKET_SAMPLES = Lc3PacketFramer.SAMPLES_PER_PACKET
         // Mic array upkeep: the temples stop streaming unless their lease is renewed, and a
