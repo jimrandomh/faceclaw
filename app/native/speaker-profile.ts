@@ -4,7 +4,8 @@ import { getStringSetting, setStringSetting } from "./settings-store";
  * The wearer's enrolled voice-print, kept in the settings store as a JSON
  * array of numbers beside the id of the speaker model that made it (prints
  * from another model do not compare, so they are ignored). It never leaves
- * the phone: the settings export leaves it out (see EXPORT_EXCLUDED_KEYS).
+ * the phone: the settings export and import skip both keys (`internalKeys` in
+ * SettingsTransfer.kt; keep the names in sync).
  */
 
 export const WEARER_PRINT_KEY = "speaker.wearer-print";
