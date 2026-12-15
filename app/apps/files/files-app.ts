@@ -19,9 +19,22 @@ import {
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
+import * as defaultStyle from "./_browser-style";
 
 export const FILES_WINDOW_ID = "files";
 export const FILES_SURFACE_ID = "window:files";
+
+let browserStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_browser-style", () => {
+    browserStyle = require("./_browser-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === FILES_WINDOW_ID) window.requestRender();
+  });
+}
 
 const TEXT_FILE = /\.(txt|md|log)$/i;
 const EHPK_FILE = /\.ehpk$/i;
@@ -51,6 +64,7 @@ export type FilesAppOptions = InProcessAppOptions & {
 export function createFilesAppWindow(options: FilesAppOptions): InProcessWindow {
   let created: InProcessWindow | null = null;
   const browser = new FileBrowserLayer({
+    pathTextValue: () => browserStyle.pathValue,
     isSupportedFile: (name) =>
       TEXT_FILE.test(name) || isFontFile(name) || EHPK_FILE.test(name) ||
       (!global.isIOS && (isDecodableImageFile(name) || isPlayableVideoFile(name) || isMicRecordingFile(name))),

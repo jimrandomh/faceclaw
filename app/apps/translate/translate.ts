@@ -11,6 +11,20 @@ import { TranscriptScroll, transcriptLayout, wrapTranscribeText } from "../trans
 import { TranslationModel, type TranslationJob, type TranslationLine } from "./translation-model";
 import { resolveTranslationModel, streamTranslation } from "./translate-llm";
 import { resolveTranslateLanguage, spokenLanguageName, translateShowOriginalSetting } from "./translate-settings";
+import * as defaultStyle from "./_translation-style";
+
+let style = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_translation-style", () => {
+    style = require("./_translation-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "translate") window.requestRender();
+  });
+}
 
 const NO_MODEL_NOTICE = "No language model is set up.";
 
@@ -109,7 +123,7 @@ export class TranslateLayer implements Layer {
       const thumbHeight = Math.max(8, Math.round(track.height * layout.pageLines / lines.length));
       const thumbY = track.y + Math.round((track.height - thumbHeight) * firstLine / (lines.length - layout.pageLines));
       image.fillRect(track.x, track.y, track.width, track.height, 45);
-      image.fillRect(track.x, thumbY, track.width, thumbHeight, 140);
+      image.fillRect(track.x, thumbY, track.width, thumbHeight, style.scrollThumbValue);
     }
     return image;
   }

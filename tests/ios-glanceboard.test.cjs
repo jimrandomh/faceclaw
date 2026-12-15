@@ -143,7 +143,9 @@ function fixture() {
       paint: () => { boardStats.paints++; return new images.GrayImage(100, 80, 200); } }),
   };
   const inputMonitor = load("app/ui/input-monitor.ts", {});
+  let repaintHighlights;
   const modules = {
+    '../ui/menu-core': { setMenuHighlightRepaint: repaint => { repaintHighlights = repaint; } },
     "../ui/input-monitor": inputMonitor,
     '../remote/service': { startRemoteInput(host) { remoteHost = host; } },
     '../assistant/system-tools': { registerSystemTools() {} },
@@ -244,6 +246,7 @@ function fixture() {
   return { relay, controller, shell, battery, remoteHost, keyboard, keyboardChanged: session => shellOptions.onKeyboardInputChanged(session), settings, wake, phoneState, observers,
     watch: async kind => { await wearOptions.injectInput(kind); await render(); },
     get shellOptions() { return shellOptions; }, registered, inProcessApps, agentBridge,
+    repaintHighlights,
     get bridge() { return bridge; }, connect, wear: wearing => bridge.emitWear(wearing), settingsChanged: () => settingsChanged(), sent, previews, received, boardStats, hardware, phone, advance, render };
 }
 test('the session is told which glasses it drives, as a G2 session gets nowhere on a G1', async () => {
@@ -497,4 +500,14 @@ test('a keyboard needs a G2: other glasses never bring the bridge up', async () 
     f.bridge.listeners.firmware({ leftVersion: 'g1v0 0.5.66', rightVersion: 'g1v0 0.5.66', extension: 'Faceclaw/45' });
     assert.ok(!f.keyboard.calls.includes('ready'), f.keyboard.calls.join());
   } finally { glassesType = 'g2'; }
+});
+
+test('an iOS highlight-only update requests both frames without input', () => {
+  const f = fixture();
+  let windowFrames = 0, shellFrames = 0;
+  f.shell.foregroundWindow().requestRender = () => windowFrames++;
+  f.controller.requestShellRender = () => shellFrames++;
+  f.repaintHighlights();
+  assert.equal(windowFrames, 1);
+  assert.equal(shellFrames, 1);
 });

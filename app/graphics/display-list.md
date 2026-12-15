@@ -90,7 +90,7 @@ are of a shown screen: `evaluate` takes the fade as an argument, 1 by default.
 A list only adds motion: its content must already be in the frame's pixels
 underneath, which is what shows when the list is not replayed (Kotlin drops a
 list whose records it cannot resolve). `app/apps/glanceboard/divider-list.ts`,
-`toggle-switch-list.ts` and `app/apps/launcher/folder-transition.ts` are built
+`toggle-switch-list.ts` and `app/apps/launcher/_launcher-folder-transition.ts` are built
 that way.
 
 `maximum.time()` returns `min(milliseconds since PRESENT, maximum)`. The existing

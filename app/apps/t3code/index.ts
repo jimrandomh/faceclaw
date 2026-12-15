@@ -29,7 +29,9 @@ const t3codeApp: AppDefinition = {
    */
   boot: (ctx) => {
     const ensureWorker = () => {
-      if (hasT3BackgroundWork()) ctx.ensureWorkerHost(createWorker);
+      if (hasT3BackgroundWork()) {
+        void ctx.ensureWorkerHost(createWorker).catch((error) => ctx.appendLog(`T3 Code worker start failed: ${String(error)}`));
+      }
     };
     ensureWorker();
     stopWatchingSettings?.();

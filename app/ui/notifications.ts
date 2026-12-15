@@ -133,6 +133,8 @@ type SingleNotificationLayerOptions = {
   onClose?: (ctx: LayerContext, gone: boolean) => void;
 };
 
+type NotificationCardStyle = typeof import("../apps/notifications/_card-style");
+
 /**
  * Scrollable list of active Android notifications. Sized to its hosting
  * stack (the Notifications app viewport). Selecting one pushes the detail
@@ -140,6 +142,8 @@ type SingleNotificationLayerOptions = {
  */
 export class NotificationsListLayer implements Layer {
   private selectedKey = "";
+
+  constructor(private readonly readCardStyle: () => NotificationCardStyle) {}
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
@@ -181,6 +185,7 @@ export class NotificationsListLayer implements Layer {
     if (titleY - scrollY + font.lineHeight > 0) {
       image.drawText(font, titleX, titleY - scrollY, "Notifications", 220);
     }
+    const { selectedStroke } = this.readCardStyle();
     let cursorY = listTop - scrollY;
     for (let index = 0; index < layouts.length; index++) {
       const layout = layouts[index]!;
@@ -189,7 +194,7 @@ export class NotificationsListLayer implements Layer {
         // does not fetch icons for everything below the fold.
         const icon = iconForNotification(layout.notification.key);
         const largeIcon = largeIconForNotification(layout.notification);
-        drawNotificationCard(image, font, layout, cardX, cursorY, cardWidth, index === selectedIndex, focused, icon, largeIcon);
+        drawNotificationCard(image, font, layout, cardX, cursorY, cardWidth, index === selectedIndex, focused, icon, largeIcon, selectedStroke);
       }
       cursorY += layout.height + CARD_GAP;
       if (cursorY > height + 80) break;
@@ -442,12 +447,13 @@ function drawNotificationCard(
   focused: boolean,
   icon: GrayImage | null,
   largeIcon: GrayImage | null,
+  selectedStroke: number,
 ): void {
   // Match the shared menu highlight: faint border + black fill when
   // unselected; bright border when selected; the non-black fill only appears
   // when the app also has focus (selected-but-unfocused stays black-filled).
   const fill = selected && focused ? 15 : 1;
-  const stroke = selected ? 110 : 38;
+  const stroke = selected ? selectedStroke : 38;
   image.fillRoundedRect(x, y, width, layout.height, fill, 8);
   image.drawRoundedRect(x, y, width, layout.height, stroke, 8);
   if (icon) {

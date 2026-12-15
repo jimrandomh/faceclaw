@@ -4,10 +4,30 @@ import { menuScrollList, slidingHighlightY, type MenuScrollHighlight } from "../
 import type { InputEvent } from "./gestures";
 import { MenuHighlightMotion } from "./menu-highlight-motion";
 import { MenuScrollMotion, scrollOffsetExpression, type MenuScrollAnimation } from "./menu-scroll-motion";
+import { highlightFill, highlightStroke } from "./_menu-highlight-style";
 
 /** Selected-row fill while the menu owns input; the outline alone marks an unfocused menu's selection. */
-export const MENU_HIGHLIGHT_FILL = 15;
-export const MENU_HIGHLIGHT_STROKE = 45;
+export let MENU_HIGHLIGHT_FILL = highlightFill;
+export let MENU_HIGHLIGHT_STROKE = highlightStroke;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+let repaintMenuHighlights: (() => void) | undefined;
+
+/** Repaint the visible window and shell when the development palette changes. */
+export function setMenuHighlightRepaint(repaint: () => void): void {
+  if (typeof module !== "undefined" && module.hot) repaintMenuHighlights = repaint;
+}
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_menu-highlight-style", () => {
+    const style = require("./_menu-highlight-style") as typeof import("./_menu-highlight-style");
+    MENU_HIGHLIGHT_FILL = style.highlightFill;
+    MENU_HIGHLIGHT_STROKE = style.highlightStroke;
+    repaintMenuHighlights?.();
+  });
+}
+
 const SCROLLBAR_TRACK_VALUE = 30;
 const SCROLLBAR_THUMB_VALUE = 120;
 const SCROLLBAR_WIDTH = 3;

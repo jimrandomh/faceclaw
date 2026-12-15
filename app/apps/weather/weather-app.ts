@@ -10,9 +10,23 @@ import {
   type InProcessAppOptions,
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
+import { shell } from "../../ui/shell/shell";
+import * as defaultStyle from "./_forecast-style";
 
 export const WEATHER_WINDOW_ID = "weather";
 export const WEATHER_SURFACE_ID = "window:weather";
+
+let forecastStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_forecast-style", () => {
+    forecastStyle = require("./_forecast-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === WEATHER_WINDOW_ID) window.requestRender();
+  });
+}
 
 /** Local current conditions and forecast from the National Weather Service, or Open-Meteo outside the US. */
 export function createWeatherAppWindow(options: InProcessAppOptions): InProcessWindow {
@@ -73,7 +87,7 @@ export function createWeatherAppWindow(options: InProcessAppOptions): InProcessW
       },
     ],
     actions: options.actions,
-    baseLayer: new YieldAtRootLayer(new WeatherLayer(() => weatherBridge.snapshot(), requestUpdate)),
+    baseLayer: new YieldAtRootLayer(new WeatherLayer(() => weatherBridge.snapshot(), requestUpdate, () => forecastStyle)),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,

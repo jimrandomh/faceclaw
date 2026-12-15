@@ -1,4 +1,5 @@
 import { startRemoteInput } from "../remote/service"
+import { setMenuHighlightRepaint } from '../ui/menu-core'
 import type { KeyboardInputSession } from '../ui/shell/keyboard-input'
 import { acceptInput, resetRingInputFilter } from "../ui/input-monitor";
 import { bindIosNotifications, iosNotificationsChanged, onIosNotificationPopup, readActiveNotifications } from '../native/notification-icons.ios'
@@ -209,11 +210,18 @@ export class IosPreviewController {
     private readonly onKeyboardInputChanged: (session: KeyboardInputSession | null) => void = () => {},
     private readonly onEvenHubPhoneUiChanged: (button: PhoneUiButton | null) => void = () => {}) {
     this.ensurePreviewDisplay()
+    // Like shell.configure, replace the previous controller's callback.
+    // The glasses still need these frames while the phone preview is paused.
+    setMenuHighlightRepaint(() => {
+      shell.foregroundWindow()?.requestRender()
+      this.requestShellRender()
+    })
     shell.configure({
       actions: this.actions,
       voiceInputEnabled: true,
       onKeyboardInputChanged: session => this.onKeyboardInputChanged(session ? {
         targets: session.targets,
+        get draftText() { return session.draftText },
         setText: text => { if (this.active && !this.glassesLocked) session.setText(text) },
         send: () => { if (this.active && !this.glassesLocked) session.send() },
         sendTo: id => { if (this.active && !this.glassesLocked) session.sendTo(id) },
@@ -853,15 +861,19 @@ export class IosPreviewController {
     this.inProcessApps.set(windowId, app)
     return { app, surface }
   }
-  private ensureWorkerHost(appId: string, create: () => Worker): WorkerAppHost {
-    const existing = this.appHosts.get(appId)
+  private async ensureWorkerHost(appId: string, create: () => Worker): Promise<WorkerAppHost> {
+    let existing = this.appHosts.get(appId)
+    while (existing?.isStopping()) {
+      await existing.whenStopped()
+      existing = this.appHosts.get(appId)
+    }
     if (existing) return existing
     const worker = create()
     const navigationSensors = appId === 'navigate'
       ? new IosNavigationSensors(event => worker.postMessage({ type: 'navigation-sensors', event })) : undefined
     const host = new WorkerAppHost({
       appId, worker, navigationSensors,
-      onStopping: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId) },
+      onStopped: () => { if (this.appHosts.get(appId) === host) this.appHosts.delete(appId) },
       playBuzzerSequence: payload => this.actions.playBuzzerSequence(payload),
       openUrl: url => { void Utils.openUrl(url) },
       configureSurface: async (id, visible, heightMode) => {

@@ -72,8 +72,7 @@ const DICTATION_HOLDER = "calculator-dictation";
  */
 type Column = { x: number; width: number };
 
-/** Below the tabs' text top: their underline, and where the body starts. */
-const TAB_UNDERLINE_OFFSET = 20;
+/** Where the body starts below the tabs' text top. */
 const BODY_TOP_OFFSET = 31;
 /** Indent, on both sides, of wrapped body text (a failure's reason, a step's detail, an answer). */
 const BODY_INDENT = 8;
@@ -106,6 +105,7 @@ export class CalculatorLayer implements Layer {
   constructor(
     private readonly coordinator: MathCoordinator,
     private readonly actions: LayerActions,
+    private readonly readTabStyle: () => typeof import("./_tab-style"),
     private readonly textInput?: () => Promise<void>,
   ) {
     this.coordinator.setUsesDegrees(calculatorDegreesSetting.get());
@@ -440,12 +440,13 @@ export class CalculatorLayer implements Layer {
   /** The three modes as tabs from `y` down, plus the deg/listening status chips. */
   private paintTabs(image: GrayImage, font: UiFont, column: Column, y: number): void {
     let x = column.x;
-    const underlineY = y + TAB_UNDERLINE_OFFSET;
+    const { underlineOffset, activeUnderline } = this.readTabStyle();
+    const underlineY = y + underlineOffset;
     for (const mode of CALCULATOR_MODES) {
       const label = modeLabel(mode);
       const active = mode === this.mode;
       image.drawText(font, x, y, label, active ? 245 : 105);
-      image.drawLine(x, underlineY, x + font.measureText(label), underlineY, active ? 200 : 30);
+      image.drawLine(x, underlineY, x + font.measureText(label), underlineY, active ? activeUnderline : 30);
       x += font.measureText(label) + 18;
     }
 

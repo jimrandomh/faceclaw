@@ -43,6 +43,7 @@ import { shell, type TrayWidget } from "../../ui/shell/shell";
 import type { Viewport } from "../../ui/viewport";
 import { WindowMenuLayer } from "../../ui/window-menu";
 import { clamp } from "../../util/numeric-util";
+import * as defaultStyle from "./_timer-style";
 import {
   soonestRunningTimerRemainingMs,
   timerEngine,
@@ -85,6 +86,18 @@ import {
 
 export const TIMER_WINDOW_ID = "timer";
 export const TIMER_SURFACE_ID = "window:timer";
+
+let timerStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_timer-style", () => {
+    timerStyle = require("./_timer-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === TIMER_WINDOW_ID) window.requestRender();
+  });
+}
 
 /**
  * Width of the list column (its rows and the scrollbar's gutter), as a share
@@ -895,7 +908,8 @@ export class TimersLayer implements Layer {
     const picking = this.mode.kind !== "list";
 
     this.paintList(image, rows, selectedIndex, viewport, ctx.stack.isFocused(), picking ? LIST_DIM : 1, now);
-    image.drawLine(dividerX, padding.top, dividerX, height - padding.bottom, picking ? 20 : 40);
+    image.drawLine(dividerX, padding.top, dividerX, height - padding.bottom,
+      picking ? timerStyle.pickerDividerValue : timerStyle.listDividerValue);
 
     switch (this.mode.kind) {
       case "dial":

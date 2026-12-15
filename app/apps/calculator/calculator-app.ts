@@ -29,8 +29,22 @@ import {
 } from "./calculator";
 import { CALCULATOR_MODES, modeLabel } from "./calculator-commands";
 
+import * as defaultStyle from "./_tab-style";
+
 export const CALCULATOR_WINDOW_ID = "calculator";
 export const CALCULATOR_SURFACE_ID = "window:calculator";
+
+let tabStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_tab-style", () => {
+    tabStyle = require("./_tab-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === CALCULATOR_WINDOW_ID) window.requestRender();
+  });
+}
 
 /** One standing maths session, shared by the window and the assistant tools. */
 const coordinator = new MathCoordinator();
@@ -58,7 +72,7 @@ const CALCULATOR_TOOLS: ToolSpec[] = [
 ];
 
 export function createCalculatorAppWindow(options: InProcessAppOptions): InProcessWindow {
-  const layer = new CalculatorLayer(coordinator, options.actions);
+  const layer = new CalculatorLayer(coordinator, options.actions, () => tabStyle);
 
   const menuItems = (): MenuItem[] => [
     ...CALCULATOR_MODES.map(

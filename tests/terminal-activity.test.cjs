@@ -152,7 +152,10 @@ test('host applies activity only to its own open windows and cleans up on close'
     './geometry': { appViewport: () => ({ width: 576, height: 260 }) },
     '../../native/frame-timings': {},
     './worker-state': {},
-    './shell': { shell: { registerWindow: w => shellWindows.set(w.windowId, w) } },
+    './shell': { shell: {
+      registerWindow: w => shellWindows.set(w.windowId, w),
+      foregroundWindow: () => undefined,
+    } },
   });
   const host = new WorkerAppHost({ appId: 'terminal', worker, configureSurface: async () => {}, requestShellRender() { paints++; }, removeSurface() {} });
   const spec = { windowId: 'a', title: 'A', icon: 'terminal', iconGlyph: '1' };

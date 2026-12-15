@@ -16,9 +16,23 @@ import { spotifyMenuItem } from "./spotify-menu";
 import { Layer, type LayerContext, type PaintBelow } from "../../ui/layers";
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import type { Viewport } from "../../ui/viewport";
+import * as defaultStyle from "./_now-playing-style";
 
 export const MUSIC_WINDOW_ID = "music";
 export const MUSIC_SURFACE_ID = "window:music";
+
+let nowPlayingStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_now-playing-style", () => {
+    nowPlayingStyle = require("./_now-playing-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.windowId === MUSIC_WINDOW_ID) window.requestRender();
+  });
+}
 
 /**
  * The outline hugging the album art. It is the outermost thing the
@@ -218,7 +232,7 @@ class MusicAppLayer implements Layer {
     // The divider is fixed, so it stops at the window's bottom padding.
     const dividerX = listX + COLUMN_DIVIDER_OFFSET_X;
     const dividerBottom = height - padding.bottom - 1;
-    if (dividerBottom > listTop) image.drawLine(dividerX, listTop - 3, dividerX, dividerBottom, 45);
+    if (dividerBottom > listTop) image.drawLine(dividerX, listTop - 3, dividerX, dividerBottom, nowPlayingStyle.columnDividerValue);
     const queueX = listX + QUEUE_OFFSET_X;
     if (!queue.length) {
       image.drawText(font, queueX + LIST_TEXT_INSET, listTop + 1, "Playlist unavailable", 90);

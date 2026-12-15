@@ -35,6 +35,8 @@ function dayHeaderHeight(font: UiFont): number {
   return font.lineHeight + 4;
 }
 
+type SelectionStyle = typeof import("./_selection-style");
+
 type EventRow = {
   event: CalendarEvent;
   /** Day header text drawn above this row, or null when it shares the prior day. */
@@ -52,7 +54,10 @@ type EventRow = {
 export class CalendarLayer implements Layer {
   private selectedIndex = 0;
 
-  constructor(private readonly requestPermission: () => void) {}
+  constructor(
+    private readonly requestPermission: () => void,
+    private readonly readSelectionStyle: () => SelectionStyle,
+  ) {}
 
   paint(ctx: LayerContext): GrayImage {
     const font = getDefaultSmallFont();
@@ -95,11 +100,12 @@ export class CalendarLayer implements Layer {
       image.drawText(font, titleX, titleY - scrollY, "Calendar", 220);
     }
     const rowWidth = width - padding.left - padding.right;
+    const selectionStyle = this.readSelectionStyle();
     let cursorY = listTop - scrollY;
     for (let index = 0; index < rows.length && cursorY < height; index++) {
       const row = rows[index]!;
       if (cursorY + row.height > 0) {
-        drawEventRow(image, font, row, padding.left, cursorY, rowWidth, index === this.selectedIndex);
+        drawEventRow(image, font, row, padding.left, cursorY, rowWidth, index === this.selectedIndex ? selectionStyle : null);
       }
       cursorY += row.height + ROW_GAP;
     }
@@ -177,7 +183,7 @@ function drawEventRow(
   x: number,
   y: number,
   width: number,
-  selected: boolean,
+  selection: SelectionStyle | null,
 ): void {
   const textX = x + ROW_TEXT_INSET;
   let cursorY = y;
@@ -186,13 +192,13 @@ function drawEventRow(
     cursorY += dayHeaderHeight(font);
   }
   const bodyHeight = row.lines.length * lineStep(font) + 4;
-  if (selected) {
-    image.fillRoundedRect(x, cursorY, width, bodyHeight, 15, 6);
-    image.drawRoundedRect(x, cursorY, width, bodyHeight, 90, 6);
+  if (selection) {
+    image.fillRoundedRect(x, cursorY, width, bodyHeight, selection.rowFill, 6);
+    image.drawRoundedRect(x, cursorY, width, bodyHeight, selection.rowStroke, 6);
   }
   const maxTextWidth = width - 2 * ROW_TEXT_INSET;
   for (let index = 0; index < row.lines.length; index++) {
-    const value = index === 0 ? (selected ? 235 : 205) : 160;
+    const value = index === 0 ? (selection ? 235 : 205) : 160;
     image.drawText(font, textX, cursorY + 3 + index * lineStep(font), truncateText(font, row.lines[index]!, maxTextWidth), value);
   }
 }

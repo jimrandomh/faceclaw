@@ -10,8 +10,23 @@ import {
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
 
+import * as defaultStyle from "./_selection-style";
+import { shell } from "../../ui/shell/shell";
+
 export const CALENDAR_WINDOW_ID = "calendar";
 export const CALENDAR_SURFACE_ID = "window:calendar";
+
+let selectionStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_selection-style", () => {
+    selectionStyle = require("./_selection-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === CALENDAR_WINDOW_ID) window.requestRender();
+  });
+}
 
 /**
  * The Calendar app: a single screen listing upcoming events from the phone's
@@ -45,7 +60,7 @@ export function createCalendarAppWindow(options: InProcessAppOptions): InProcess
     drawIcon: makeImageWindowIcon(renderCalendarDateIcon, windowIcon("calendar", "Ca")),
     closeable: true,
     actions: options.actions,
-    baseLayer: new YieldAtRootLayer(new CalendarLayer(requestPermission)),
+    baseLayer: new YieldAtRootLayer(new CalendarLayer(requestPermission, () => selectionStyle)),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,

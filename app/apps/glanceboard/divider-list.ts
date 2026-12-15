@@ -2,6 +2,9 @@ import { DrawExpression as E, type DrawValue } from "../../graphics/draw-express
 import { DrawOp, type DisplayList, type ListCall } from "../../graphics/display-list";
 import { type GlanceDividerLine } from "./layout";
 
+/** The dimmest divider shade that survives 4bpp quantization. */
+export const DEFAULT_DIVIDER_VALUE = 20;
+
 /**
  * The board's dividers at the length the screen's fade has reached: each
  * grows out of its origin as the screen fades in and shrinks back into it as

@@ -12,6 +12,19 @@ import { WindowMenuLayer } from "../../ui/window-menu";
 import { createInProcessWindow, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import { VoiceDraft } from "./voice-draft";
+import * as defaultStyle from "./_conversation-style";
+
+let conversationStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_conversation-style", () => {
+    conversationStyle = require("./_conversation-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.appId === "ai-chat") window.requestRender();
+  });
+}
 
 /** The transcript's scrollbar, hugging the window's right padding, and the gap the text keeps from it. */
 const SCROLLBAR_WIDTH = 2;
@@ -94,7 +107,7 @@ class AiChatLayer implements Layer {
       const thumb = Math.max(8, Math.floor(track * visible / lines.length));
       image.fillRect(scrollbarX, historyTop + Math.floor((track - thumb) * first / this.maxFirstLine), SCROLLBAR_WIDTH, thumb, 110);
     }
-    image.fillRect(left, footerTop, width, 1, 65);
+    image.fillRect(left, footerTop, width, 1, conversationStyle.footerDividerValue);
     const state = this.draft.active ? this.draft.status : record.session?.status || this.draft.status;
     if (state) image.drawText(font, left, footerTop + 5, truncateText(font, state, width), 160);
     const pending = wrapText(font, this.draft.text || (this.draft.active ? "Listening..." : "Hold to speak; release to send"), width);

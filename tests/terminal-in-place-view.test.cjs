@@ -674,6 +674,7 @@ test('a session keeps its connection and grid when only its window\'s edges chan
 test('the shell host resizes the surface before answering with the new viewport', async () => {
   const worker = { posted: [], postMessage(message) { this.posted.push(message); } };
   const surfaces = [];
+  const visibility = [];
   const windows = [];
   let renders = 0;
   let foreground;
@@ -689,6 +690,7 @@ test('the shell host resizes the surface before answering with the new viewport'
       getWindows: () => windows,
       foregroundWindow: () => foreground,
       isWindowFocused: () => true,
+      setWindowAttention() {},
     } },
   });
   const { WorkerAppHost } = load('app/ui/shell/worker-window.ts');
@@ -699,6 +701,7 @@ test('the shell host resizes the surface before answering with the new viewport'
       surfaces.push({ surfaceId, visible, heightMode });
       return heightMode === 'min' ? Promise.resolve() : new Promise((resolve) => { finishConfigure = resolve; });
     },
+    setSurfaceVisible: (id, visible) => visibility.push([id, visible]),
     requestShellRender: () => { renders++; },
     removeSurface() {},
   });
@@ -706,6 +709,7 @@ test('the shell host resizes the surface before answering with the new viewport'
   const window = host.openWindow({ windowId: HUB, title: 'Terminal', iconLetter: 'T' });
   foreground = window;
   await tick();
+  assert.deepEqual(visibility, [[window.surfaceId, true]], 'a foreground window becomes visible once setup finishes');
   worker.posted.length = 0;
   renders = 0;
 

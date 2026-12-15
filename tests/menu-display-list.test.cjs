@@ -15,6 +15,7 @@ function load(file,modules) {
 const font={lineHeight:12,ascent:10,descent:2,measureText:text=>text.length*4,
   drawText:(image,x,y,text,value)=>{for(let i=0;i<text.length;i++) image.fillRect(x+i*4,y+2,2,6,value);}};
 const menuCore=load('app/ui/menu-core.ts',{
+  './_menu-highlight-style': require('../.test-build/app/ui/_menu-highlight-style.js'),
   '../graphics/image':graphics,'./menu-highlight-motion': require('../.test-build/app/ui/menu-highlight-motion.js'), '../graphics/menu-scroll-list': require('../.test-build/app/graphics/menu-scroll-list.js'), './menu-scroll-motion': require('../.test-build/app/ui/menu-scroll-motion.js'), '../graphics/draw-expression': require('../.test-build/app/graphics/draw-expression.js'),
 });
 const {MenuLayer,TextPageLayer,menuHeadingItem}=load('app/ui/menu.ts',{
