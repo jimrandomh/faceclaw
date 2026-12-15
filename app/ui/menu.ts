@@ -1,6 +1,6 @@
 import { GrayImage, imageFromAsciiArt, TOGGLE_SWITCH_HEIGHT, TOGGLE_SWITCH_WIDTH, type ToggleSwitchAnimation, type UiFont } from "../graphics/image";
 import { screenHeight } from "../graphics/screen-size";
-import { wrapText } from "../graphics/textwrap";
+import { truncateText, wrapText } from "../graphics/textwrap";
 import { getDefaultSmallFont } from "../graphics/ui-fonts";
 import { getStringSetting } from "../native/settings-store";
 import { clamp } from "../util/numeric-util";
@@ -108,11 +108,15 @@ export type MenuPageLayout = {
   footer?: MenuFooter;
 };
 
-/** A menu's footer line: fixed text, or read on every paint (a live value). */
-export type MenuFooter = string | (() => string);
+/** A fixed footer line, or one computed at paint time for the available width. */
+export type MenuFooter = string | ((font: UiFont, width: number) => string);
 
-function footerText(footer: MenuFooter): string {
-  return typeof footer === "function" ? footer() : footer;
+function footerText(footer: MenuFooter, font: UiFont, width: number): string {
+  return typeof footer === "function" ? footer(font, width) : footer;
+}
+
+function menuFooterHeight(font: UiFont, footer?: MenuFooter): number {
+  return footer ? MENU_FOOTER_GAP + lineStep(font) : 0;
 }
 
 export type MenuItemRenderArgs = {
@@ -407,17 +411,16 @@ export class MenuLayer implements Layer {
     },
     public readonly paintOverBase = false,
     /**
-     * Where scrolling past the first or last row leads, for a menu that is
-     * one of several lists (a column of the context menu). Default: the
-     * selection wraps to the other end.
+     * A column in a shared box fits labels to its width and hands scrolling
+     * past either end to the host. A standalone menu wraps instead.
      */
-    exits?: { top: () => void; bottom: () => void },
+    private readonly column?: { top: () => void; bottom: () => void },
   ) {
     this.menu = new Menu<MenuItem>({
       items,
-      wrap: !exits,
-      onExitTop: exits?.top,
-      onExitBottom: exits?.bottom,
+      wrap: !column,
+      onExitTop: column?.top,
+      onExitBottom: column?.bottom,
       rowGap: 1,
       getHeight: () => listRowHeight(getDefaultSmallFont()),
       isSelectable: (item) => !item.heading,
@@ -437,15 +440,16 @@ export class MenuLayer implements Layer {
             ctx: this.paintCtx!,
           });
         } else {
-          image.drawText(font, x + MENU_ROW_TEXT_INSET, y + LIST_ROW_TEXT_INSET, item.label,
+          const label = column ? truncateText(font, item.label, width - 2 * MENU_ROW_TEXT_INSET) : item.label;
+          image.drawText(font, x + MENU_ROW_TEXT_INSET, y + LIST_ROW_TEXT_INSET, label,
             disabled ? 70 : selected ? 255 : 200);
         }
       },
     });
   }
 
-  /** Start a newly opened picker on its current value. */
-  selectItem(index: number): this {
+  /** Select the nearest available row, or clear the selection with null. */
+  selectItem(index: number | null): this {
     this.menu.select(index);
     return this;
   }
@@ -482,7 +486,6 @@ export class MenuLayer implements Layer {
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
     if ("page" in this.layout) return this.paintPage(ctx, this.layout);
     const layout = this.layout;
-    const font = getDefaultSmallFont();
     const base = ctx.stack.getBaseSize();
     const image = layout.opaque ? new GrayImage(base.width, base.height, 0) : paintBelow();
     const { width } = layout;
@@ -496,8 +499,7 @@ export class MenuLayer implements Layer {
       image.height - y,
       (layout.squareCorners || this.depth !== 0) ? maxCachedImageHeight(width) : Infinity,
     );
-    const footerHeight = layout.footer ? MENU_FOOTER_GAP + lineStep(font) : 0;
-    const height = clamp(this.naturalHeight() + footerHeight, Math.min(minHeight, maxHeight), maxHeight);
+    const height = clamp(this.naturalHeight(), Math.min(minHeight, maxHeight), maxHeight);
 
     // Fill 1, not 0: identical after 4bpp quantization, but 0 is the
     // transparent color key when a menu paints on the shell surface.
@@ -507,20 +509,18 @@ export class MenuLayer implements Layer {
       if (layout.squareCorners) image.drawRect(x, y, width, height, MENU_BORDER_VALUE);
       else image.drawRoundedRect(x, y, width, height, MENU_BORDER_VALUE);
     }
-    if (layout.footer) {
-      image.drawText(font, x + 22, y + height - MENU_BODY_PADDING - font.lineHeight, footerText(layout.footer), 110);
-    }
-    this.paintColumn(ctx, image, { x, y, width, height: height - footerHeight }, ctx.stack.isFocused());
+    this.paintColumn(ctx, image, { x, y, width, height }, ctx.stack.isFocused());
     return image;
   }
 
   /**
    * The height this menu takes as a column with every row showing: its
-   * title, the rows, and the padding above and below them.
+   * title, rows, optional footer and padding.
    */
   naturalHeight(): number {
     const font = getDefaultSmallFont();
-    return this.columnChromeTop(font) + this.items.length * listRowHeight(font) + MENU_BODY_PADDING;
+    return this.columnChromeTop(font) + this.items.length * listRowHeight(font) + MENU_BODY_PADDING
+      + menuFooterHeight(font, this.layout.footer);
   }
 
   /** From a column's top edge down to its first row: the title's band, then padding. */
@@ -529,7 +529,7 @@ export class MenuLayer implements Layer {
   }
 
   /**
-   * Draw the title, the rows and their scrollbar as a column `box`, in a
+   * Draw the title, rows, scrollbar and footer as a column `box`, in a
    * menu box the caller has filled and outlined: this menu's own floating
    * box, or one that holds several menus side by side (the context menu).
    * `focused` says whether this column takes input, which decides how its
@@ -540,20 +540,34 @@ export class MenuLayer implements Layer {
     image: GrayImage,
     box: { x: number; y: number; width: number; height: number },
     focused: boolean,
+    rowBrightness = 1,
   ): void {
     const font = getDefaultSmallFont();
     const rowHeight = listRowHeight(font);
     const chromeTop = this.columnChromeTop(font);
-    const visibleRowCount = Math.max(1, ((box.height - chromeTop - MENU_BODY_PADDING) / rowHeight) | 0);
-    if (this.title) {
-      image.drawText(font, box.x + 12, box.y + 8, this.title, 220);
-    }
+    const { footer } = this.layout;
+    const bodyHeight = box.height - chromeTop - MENU_BODY_PADDING - menuFooterHeight(font, footer);
+    const visibleRowCount = Math.max(1, Math.floor(bodyHeight / rowHeight));
+    const bodyX = box.x + MENU_ROW_INSET;
     const bodyY = box.y + chromeTop;
+    const listWidth = Math.max(1, box.width - 2 * MENU_ROW_INSET);
     const listHeight = visibleRowCount * rowHeight;
+    if (this.title) {
+      const title = this.column ? truncateText(font, this.title, listWidth) : this.title;
+      image.drawText(font, bodyX, box.y + MENU_BODY_PADDING, title, 220);
+    }
+    if (footer) {
+      const text = footerText(footer, font, listWidth - MENU_ROW_TEXT_INSET);
+      image.drawText(font, bodyX + MENU_ROW_TEXT_INSET, box.y + box.height - MENU_BODY_PADDING - font.lineHeight, text, 110);
+    }
     this.paintCtx = ctx;
     try {
-      this.menu.paint(image, { x: box.x + MENU_ROW_INSET, y: bodyY, width: box.width - 2 * MENU_ROW_INSET, height: listHeight },
-        focused);
+      // Dim custom row renderers (icons, toggles, etc.) along with plain labels.
+      const rows = rowBrightness < 1 ? new GrayImage(listWidth, listHeight) : null;
+      this.menu.paint(rows ?? image, {
+        x: rows ? 0 : bodyX, y: rows ? 0 : bodyY, width: listWidth, height: listHeight,
+      }, focused);
+      if (rows) image.bitBlt(rows.dimmed(rowBrightness), bodyX, bodyY, { transparentZero: true });
     } finally {
       this.paintCtx = null;
     }
@@ -581,7 +595,8 @@ export class MenuLayer implements Layer {
     let fixedBottom = height - padding.bottom;
     if (layout.footer) {
       const footerY = height - padding.bottom - font.lineHeight;
-      image.drawText(font, x + MENU_ROW_TEXT_INSET, footerY, footerText(layout.footer), 110);
+      const text = footerText(layout.footer, font, rowsWidth - MENU_ROW_TEXT_INSET);
+      image.drawText(font, x + MENU_ROW_TEXT_INSET, footerY, text, 110);
       bottom = fixedBottom = footerY - MENU_FOOTER_GAP;
     }
     if (bottom <= top) return image;
@@ -633,7 +648,7 @@ export function openModalMenu(
   const { width, height } = ctx.stack.getBaseSize();
   const font = getDefaultSmallFont();
   const menuWidth = Math.min(320, width - 40);
-  const footerHeight = options.footer ? MENU_FOOTER_GAP + lineStep(font) : 0;
+  const footerHeight = menuFooterHeight(font, options.footer);
   const naturalHeight = menuTitleHeight(font) + 2 * MENU_BODY_PADDING + items.length * listRowHeight(font) + footerHeight;
   // 20px clear above and below, or 8 in a short window (the RayNeo iO's),
   // where those rows are worth more than the margin.

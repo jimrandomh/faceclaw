@@ -4,14 +4,16 @@
 
 * G2 firmware 46 lets you remove old keyboard pairings from the glasses under Settings > Keyboard > Bluetooth keyboard > Manage pairings. A full pairing table now has its own error message.
 * Improve BLE bandwidth usage, animation framerates and screen-wake times
-* One context menu instead of two: tap-then-hold opens a two-column menu with the app's own entries on the left and the system entries (Close window, Focus app switcher, Voice input, Brightness, Debug) on the right. A long press or another tap-then-hold switches columns, as does scrolling off the end of one
+* Terminal scroll gestures now reach apps that capture the mouse wheel. Fix missing shell history in g2mirror and after resizing tmux panes. Shift+PageUp and Shift+PageDown still browse terminal history
+* Tap-then-hold opens one context menu with app actions on the left and System actions (Close window, Focus app switcher, Voice input, Brightness, Debug) on the right. Tap the first row in either column to switch sides. A long press or another tap-then-hold switches to the same row on the other side, or its last row if the list is shorter. Scrolling past either end also changes columns. Double-tap to close
 * A long press now starts voice input (hold to talk) unless the app in front uses it. Settings > Gestures > Long press can make it open the context menu instead, and Listen until chooses when its voice input stops (release, silence or a tap)
 * While reviewing voice input, press and hold to continue dictating or describe an edit. Release to return to the menu
 * On Android, typing on the open keyboard after sending a message reopens the input dialog with a fresh draft
 * Add Settings > Gestures > Wake: choose what a double-tap, a press and hold, and a short-then-long press do while the display is off (open the app switcher, the last app, the Glanceboard, or voice input). Replaces Display > Wake into last app and the Glanceboard's Show on long press
 * Bluetooth keyboard and mouse: the middle mouse button opens the context menu. The keybinding actions "System menu" and "App menu" are now "Long press" and "Context menu"
 * Opening a menu over an app no longer re-sends the app's screen dimmed over Bluetooth
-* Added animations: Launcher folder opening, settings menu toggles, glanceboard lines
+* The launcher highlight shrinks from a full row to the selected icon and expands again when you back out
+* Added animations for opening launcher folders, toggling settings and drawing Glanceboard lines
 * Prevent a brief flash of the Glanceboard before it fades in when waking a G2
 * EvenHub apps: Persian/Farsi, Arabic and Hebrew text in installed fonts is drawn joined, right to left and right-aligned (needs a font with the Arabic Presentation Forms, such as Vazirmatn or Noto Sans Arabic)
 * Navigate: Fix "Couldn't get a GPS fix" unless another app had just used the phone's GPS. It now starts from the phone's Wi-Fi/cell position and keeps waiting for GPS instead of giving up after 10 seconds (Android)

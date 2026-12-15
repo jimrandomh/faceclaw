@@ -104,6 +104,7 @@ import {
   type TerminalConnection,
 } from "./connections";
 import { TerminalEmulator } from "./terminal-emulator";
+import { TerminalScrollback } from "./terminal-scrollback";
 import { drawSubmenuIndicator, submenuItem, type MenuItem } from "../../ui/menu";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { centeredTextY, lineStep, listRowHeight, textInkHeight } from "../../ui/metrics";
@@ -136,7 +137,8 @@ function viewGrid(): { cols: number; rows: number } {
 }
 const DEVICE_NAME = "Faceclaw G2";
 const RENDER_COALESCE_MS = 33;
-const HISTORY_PAGE = 200;
+// Bound allocations for grids announced by another viewer or a tmux pane.
+const MAX_STREAM_DIMENSION = 1024;
 // Auto-reconnect backoff: doubles per failed attempt, resets on success.
 const RECONNECT_MIN_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
@@ -241,21 +243,11 @@ type ViewWindow = BaseWindow & {
   glyph: string;
   client: TerminalClient;
   emulator: TerminalEmulator;
-  receivedData: boolean;
+  /** Created at the first snapshot, replaced on every resync. */
+  scrollback: TerminalScrollback | null;
   attachRequested: boolean;
   status: string;
   unsubscribers: Array<() => void>;
-  // Scrollback model. Absolute line indices span the archive and the emulator:
-  // indices < historyNext are archived lines; >= historyNext are emulator buffer
-  // line (index - historyNext). `archive` holds fetched lines [archiveStart,
-  // historyNext). `scrollTop` is the absolute index of the top visible line, or
-  // null to follow the live bottom.
-  historyNext: number;
-  historyOldest: number;
-  archive: string[];
-  archiveStart: number;
-  scrollTop: number | null;
-  historyFetchInFlight: boolean;
   /**
    * The websocket dropped and hasn't been reconnected yet. While the view is
    * hidden this just sits set (content resync deferred); the next
@@ -454,9 +446,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         window.client.setViewport(window.gridCols, window.gridRows);
         window.emulator.dispose();
         window.emulator = new TerminalEmulator(window.gridCols, window.gridRows);
-        window.receivedData = false;
-        window.archive = [];
-        window.scrollTop = null;
+        window.scrollback = null;
         reconnectView(window);
       }
       scheduleRender(window);
@@ -486,6 +476,10 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       // Enter ("\r") after a wrapper-side pause so paste-detecting apps
       // (e.g. Claude Code) submit instead of inserting a newline.
       if (window && window.kind === "view") {
+        if (window.scrollback && !window.scrollback.following()) {
+          window.scrollback.follow();
+          scheduleRender(window);
+        }
         if (message.submit === false) window.client.sendInput(message.text);
         else window.client.submitInput(message.text);
       } else if (window && window.kind === "hub" && window.mode === "add") {
@@ -1150,36 +1144,29 @@ function createViewWindow(
     glyph,
     client,
     emulator: new TerminalEmulator(gridCols, gridRows),
-    receivedData: false,
+    scrollback: null,
     attachRequested: false,
     status: "Connecting...",
     unsubscribers: [],
-    historyNext: 0,
-    historyOldest: 0,
-    archive: [],
-    archiveStart: 0,
-    scrollTop: null,
-    historyFetchInFlight: false,
     needsReconnect: false,
     reconnectTimer: null,
     reconnectDelayMs: RECONNECT_MIN_DELAY_MS,
   };
   window.unsubscribers.push(
-    client.onSnapshot((historyNext, historyOldest) => {
-      // A (re)snapshot resets the emulator, so reset the scroll model too:
-      // follow the bottom and drop any fetched archive (its splice may move).
-      window.historyNext = historyNext;
-      window.historyOldest = historyOldest;
-      window.archive = [];
-      window.archiveStart = historyNext;
-      window.scrollTop = null;
-      window.historyFetchInFlight = false;
-      maybePrefetchHistory(window);
+    client.onSnapshot((historyNext, historyOldest, source) => {
+      window.scrollback = new TerminalScrollback(window.emulator, window.gridRows, (before, limit) => {
+        client.requestHistory(before, limit);
+      });
+      window.scrollback.reset(historyNext, historyOldest, source);
       scheduleRender(window);
     }),
     client.onHistoryLines((reply) => {
-      applyHistoryReply(window, reply);
-      scheduleRender(window);
+      const emulator = window.emulator;
+      emulator.afterWrites(() => {
+        if (emulator !== window.emulator) return;
+        window.scrollback?.history(reply);
+        scheduleRender(window);
+      });
     }),
     client.onStateChange((state) => {
       if (state.phase === "connected" && !window.attachRequested) {
@@ -1195,13 +1182,28 @@ function createViewWindow(
       client.view();
       scheduleRender(window);
     }),
-    client.onTerminalData((data, kind) => {
+    client.onTerminalData((data, kind, grid) => {
       if (kind === "snapshot") {
-        window.emulator.reset();
+        // Diffs must be decoded at the stream's size even when a different
+        // viewer controls it. A fresh xterm also drops queued, unparsed writes
+        // from the old stream, including stale mouse-mode changes.
+        const dimension = (n: number | undefined, fallback: number) =>
+          n && Number.isInteger(n) && n > 0 && n <= MAX_STREAM_DIMENSION ? n : fallback;
+        const cols = dimension(grid?.cols, window.gridCols);
+        const rows = dimension(grid?.rows, window.gridRows);
+        if (window.scrollback || cols !== window.emulator.cols || rows !== window.emulator.rows) {
+          window.emulator.dispose();
+          window.emulator = new TerminalEmulator(cols, rows);
+        }
       }
-      window.receivedData = true;
       noteSessionUpdated(window.connectionId, window.socket);
-      window.emulator.write(data, () => scheduleRender(window));
+      const emulator = window.emulator;
+      emulator.write(data, (bufferChanged) => {
+        if (emulator !== window.emulator) return;
+        if (bufferChanged) window.scrollback?.follow();
+        if (kind === "output") window.scrollback?.output();
+        scheduleRender(window);
+      });
     }),
     client.onSessionDetached((reason) => {
       window.status = `Detached (${reason}).`;
@@ -1359,6 +1361,7 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
         label: "Send <Enter>",
         onSelect: (ctx) => {
           ctx.stack.pop();
+          window.scrollback?.follow();
           window.client.sendInput("\r");
         },
       },
@@ -1366,6 +1369,7 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
         label: "Send <Esc>",
         onSelect: (ctx) => {
           ctx.stack.pop();
+          window.scrollback?.follow();
           window.client.sendInput("\u001b");
         },
       },
@@ -1436,13 +1440,34 @@ function handleInput(window: TerminalWindow, event: InputEvent, frameId: number)
     handleHubInput(window, event, frameId);
     return;
   }
-  // View windows: scroll gestures page through scrollback; text input arrives
-  // via the separate "text-input" message.
   if (event.type === "scroll-up" || event.type === "scroll-down") {
-    handleViewScroll(window, event.type === "scroll-up" ? -1 : 1, frameId);
+    handleViewScroll(window, event.type === "scroll-up" ? -1 : 1, frameId, "gesture");
     return;
   }
   frameTimings.finishFrame(frameId, "discarded: terminal view ignored input");
+}
+
+function handleViewScroll(window: ViewWindow, direction: -1 | 1, frameId: number, source: "gesture" | "keyboard"): void {
+  const emulator = window.emulator;
+  emulator.afterWrites(() => {
+    if (emulator !== window.emulator || windows.get(window.windowId) !== window) {
+      frameTimings.finishFrame(frameId, "discarded: terminal view replaced");
+      return;
+    }
+    // The app can own wheel input. Shift+PageUp/Down always stay local,
+    // as do further gestures while reading local history.
+    const state = window.client.state();
+    if (source === "gesture" && window.scrollback?.following() && state.phase === "attached" && !state.readonly) {
+      const bytes = emulator.scrollInput(direction);
+      if (bytes) {
+        window.client.sendInput(bytes);
+        frameTimings.finishFrame(frameId, "terminal scroll sent to app");
+        return;
+      }
+    }
+    window.scrollback?.page(direction);
+    renderAndSubmit(window, frameId);
+  });
 }
 
 /**
@@ -1458,63 +1483,20 @@ function handleKey(window: TerminalWindow, event: KeyEvent): void {
     activeViewId = window.windowId;
     const page = terminalScrollbackKey(event);
     if (page !== null) {
-      handleViewScroll(window, page, 0);
+      handleViewScroll(window, page, 0, "keyboard");
       return;
     }
     const bytes = encodeTerminalKey(event, window.emulator.applicationCursorKeys());
     if (bytes === null) return;
     // Typing follows the live screen, as in any terminal emulator.
-    if (window.scrollTop !== null) {
-      window.scrollTop = null;
+    if (window.scrollback && !window.scrollback.following()) {
+      window.scrollback.follow();
       scheduleRender(window);
     }
     window.client.sendInput(bytes);
     return;
   }
   post({ type: "key-unhandled", windowId: window.windowId, event });
-}
-
-/** Top visible absolute line index when following the live bottom. */
-function followTop(window: ViewWindow): number {
-  return window.historyNext + window.emulator.bufferLength() - window.gridRows;
-}
-
-function handleViewScroll(window: ViewWindow, direction: -1 | 1, frameId: number): void {
-  const page = Math.max(1, window.gridRows - 1);
-  const bottomTop = followTop(window);
-  const minTop = window.archiveStart;
-  const currentTop = window.scrollTop ?? bottomTop;
-  const newTop = clamp(currentTop + direction * page, Math.min(minTop, bottomTop), bottomTop);
-  // Snapping to (or below) the live bottom re-locks to follow mode.
-  window.scrollTop = newTop >= bottomTop ? null : newTop;
-  maybePrefetchHistory(window);
-  renderAndSubmit(window, frameId);
-}
-
-/** Fetch an older page of archive when the view nears the top of what's loaded. */
-function maybePrefetchHistory(window: ViewWindow): void {
-  if (window.historyFetchInFlight) return;
-  if (window.archiveStart <= window.historyOldest) return; // nothing older retained
-  const top = window.scrollTop ?? followTop(window);
-  if (window.archive.length === 0 || top - window.archiveStart <= window.gridRows) {
-    window.historyFetchInFlight = true;
-    window.client.requestHistory(window.archiveStart, HISTORY_PAGE);
-  }
-}
-
-function applyHistoryReply(window: ViewWindow, reply: { start: number; oldest: number; lines: string[] }): void {
-  window.historyFetchInFlight = false;
-  window.historyOldest = reply.oldest;
-  if (!reply.lines.length) {
-    // Nothing older was returned; stop asking below what we already have.
-    window.historyOldest = window.archiveStart;
-    return;
-  }
-  // The page ends just before our request (archiveStart); prepend it.
-  if (reply.start < window.archiveStart) {
-    window.archive = reply.lines.concat(window.archive);
-    window.archiveStart = reply.start;
-  }
 }
 
 type HubItem = {
@@ -2450,21 +2432,15 @@ function drawGridRow(
 
 function paintView(window: ViewWindow): GrayImage {
   const image = new GrayImage(window.viewportWidth, window.viewportHeight, 0);
-  if (!window.receivedData) {
+  if (!window.scrollback) {
     const font = chromeFont();
     image.drawText(font, 24, 110, window.status, 170);
     return image;
   }
 
   const rows = window.gridRows;
-  const historyNext = window.historyNext;
-  const bufferLength = window.emulator.bufferLength();
-  const bottomTop = historyNext + bufferLength - rows;
-  const following = window.scrollTop === null;
-  const top = following ? bottomTop : clamp(window.scrollTop!, window.archiveStart, bottomTop);
-
-  // Draw the cursor only if its line is within the visible window.
-  const cursorScreenRow = historyNext + window.emulator.cursorRow() - top;
+  const view = window.scrollback.viewport();
+  const cursorScreenRow = view.cursor;
   if (cursorScreenRow >= 0 && cursorScreenRow < rows) {
     image.fillRect(window.emulator.cursorCol() * window.cellWidth, cursorScreenRow * window.cellHeight, window.cellWidth, window.cellHeight, 70);
   }
@@ -2483,19 +2459,12 @@ function paintView(window: ViewWindow): GrayImage {
   for (let row = 0; row < rows; row++) {
     const rowY = row * window.cellHeight;
     if (statusBannerY !== null && rowY + window.cellHeight > statusBannerY) continue;
-    const absolute = top + row;
-    let text = "";
-    if (absolute >= historyNext) {
-      const bufferIndex = absolute - historyNext;
-      if (bufferIndex >= 0 && bufferIndex < bufferLength) text = window.emulator.lineAt(bufferIndex);
-    } else if (absolute >= window.archiveStart) {
-      text = window.archive[absolute - window.archiveStart] ?? "";
-    }
+    const text = view.line(row);
     if (text.length) drawGridRow(image, window.font, window.cellWidth, rowY, text, 200);
   }
 
-  if (!following) {
-    drawScrollIndicator(image, top, window.archiveStart, bottomTop);
+  if (view.top < view.bottom) {
+    drawScrollIndicator(image, view.top, view.oldest, view.bottom);
   }
   if (statusBannerY !== null) {
     image.fillRect(0, statusBannerY, window.viewportWidth, statusBannerHeight, 0);
@@ -2666,6 +2635,8 @@ function toolSendInput(args: any): ToolResult {
   if (!text) return { ok: false, error: "send_input requires non-empty text." };
   const view = resolveActiveView();
   if (!view) return { ok: false, error: "No terminal session is open to send input to." };
+  view.scrollback?.follow();
+  scheduleRender(view);
   view.client.submitInput(text);
   return { ok: true, content: `Sent to ${view.label}.` };
 }

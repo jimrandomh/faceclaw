@@ -1,6 +1,8 @@
 import { openSocket, type SocketConnection, type SocketListener } from "./socket";
 import { toUint8Array } from "../util/array-util";
-import type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState } from "./terminal-session-types";
+import type {
+  G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, SnapshotListener, TerminalDataListener,
+} from "./terminal-session-types";
 
 declare const android: any;
 declare const java: any;
@@ -39,8 +41,6 @@ export type G2MirrorClientOptions = {
   transport?: { open: (listener: SocketListener) => SocketConnection; label: string };
 };
 
-type TerminalDataKind = "snapshot" | "output";
-
 export class G2MirrorClient {
   private ws: any = null;
   private listenerProxy: any = null;
@@ -50,15 +50,22 @@ export class G2MirrorClient {
   private sessions: G2MirrorSession[] = [];
   private attachedCommand = "";
   private serverName = "";
+  private tokenReadonly = false;
+  private sessionReadonly = false;
   // Scrollback archive extent: `historyNext` is the splice point (index of the
   // next line to be archived), `historyOldest` the oldest retained index.
   private historyNext = 0;
   private historyOldest = 0;
+  private hasHistory = false;
+  // Replies are ordered but untagged. A resize can replace the snapshot
+  // while a previous page is still on the wire.
+  private historyPending = 0;
+  private staleHistoryReplies = 0;
   private listRefreshTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private readonly stateListeners = new Set<(state: G2MirrorState) => void>();
-  private readonly terminalDataListeners = new Set<(data: Uint8Array, kind: TerminalDataKind) => void>();
-  private readonly snapshotListeners = new Set<(historyNext: number, historyOldest: number) => void>();
+  private readonly terminalDataListeners = new Set<TerminalDataListener>();
+  private readonly snapshotListeners = new Set<SnapshotListener>();
   private readonly historyLinesListeners = new Set<(reply: G2MirrorHistoryReply) => void>();
   private readonly sessionAttachedListeners = new Set<(command: string) => void>();
   private readonly sessionDetachedListeners = new Set<(reason: string) => void>();
@@ -82,6 +89,7 @@ export class G2MirrorClient {
       status: this.status,
       sessions: this.sessions.slice(),
       attachedCommand: this.attachedCommand,
+      readonly: this.tokenReadonly || this.sessionReadonly,
       serverName: this.serverName,
     };
   }
@@ -92,7 +100,7 @@ export class G2MirrorClient {
   }
 
   /** Raw VT100/xterm bytes to feed the emulator. Snapshot implies reset-first. */
-  onTerminalData(listener: (data: Uint8Array, kind: TerminalDataKind) => void): () => void {
+  onTerminalData(listener: TerminalDataListener): () => void {
     this.terminalDataListeners.add(listener);
     return () => this.terminalDataListeners.delete(listener);
   }
@@ -251,7 +259,7 @@ export class G2MirrorClient {
    * A snapshot arrived, carrying its scrollback splice point (`history_next`)
    * and the oldest retained index. Fired after the snapshot's terminal data.
    */
-  onSnapshot(listener: (historyNext: number, historyOldest: number) => void): () => void {
+  onSnapshot(listener: SnapshotListener): () => void {
     this.snapshotListeners.add(listener);
     return () => this.snapshotListeners.delete(listener);
   }
@@ -265,6 +273,7 @@ export class G2MirrorClient {
   /** Request archived lines ending just before `before`, paging backwards. */
   requestHistory(before: number, limit = 200): void {
     if (this.phase !== "attached") return;
+    this.historyPending++;
     this.send({ type: "history", before, limit });
   }
 
@@ -312,6 +321,7 @@ export class G2MirrorClient {
 
     switch (message.type) {
       case "init":
+        this.tokenReadonly = message.readonly === true;
         if (typeof message.server_name === "string" && message.server_name) {
           this.serverName = message.server_name;
         }
@@ -393,11 +403,13 @@ export class G2MirrorClient {
         // Session accepted us (relayed from the wrapper).
         this.clearListRefreshTimer();
         this.attachedCommand = String(message.command ?? "");
+        this.sessionReadonly = message.readonly === true;
         const history = message.history;
-        if (history && typeof history.next === "number") {
-          this.historyNext = Number(history.next) || 0;
-          this.historyOldest = Number(history.oldest) || 0;
-        }
+        this.hasHistory = typeof history?.next === "number";
+        this.historyNext = Number(history?.next) || 0;
+        this.historyOldest = Number(history?.oldest) || 0;
+        this.historyPending = 0;
+        this.staleHistoryReplies = 0;
         this.setState("attached", `Attached: ${this.attachedCommand || "session"}`);
         for (const listener of Array.from(this.sessionAttachedListeners)) {
           listener(this.attachedCommand);
@@ -406,14 +418,19 @@ export class G2MirrorClient {
       }
       case "snapshot": {
         const data = decodeBase64(String(message.data ?? ""));
+        this.staleHistoryReplies = this.historyPending;
         if (typeof message.history_next === "number") {
+          this.hasHistory = true;
           this.historyNext = Number(message.history_next) || 0;
         }
+        const grid = typeof message.width === "number" && typeof message.height === "number"
+          ? { cols: message.width, rows: message.height }
+          : undefined;
         for (const listener of Array.from(this.terminalDataListeners)) {
-          listener(data, "snapshot");
+          listener(data, "snapshot", grid);
         }
         for (const listener of Array.from(this.snapshotListeners)) {
-          listener(this.historyNext, this.historyOldest);
+          listener(this.historyNext, this.historyOldest, this.hasHistory ? "archive" : "local");
         }
         return;
       }
@@ -425,6 +442,11 @@ export class G2MirrorClient {
         return;
       }
       case "history_lines": {
+        if (this.historyPending > 0) this.historyPending--;
+        if (this.staleHistoryReplies > 0) {
+          this.staleHistoryReplies--;
+          return;
+        }
         const start = Number(message.start) || 0;
         const oldest = Number(message.oldest) || 0;
         const next = Number(message.next) || 0;

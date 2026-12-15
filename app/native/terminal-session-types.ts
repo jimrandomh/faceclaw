@@ -33,6 +33,8 @@ export type G2MirrorState = {
   status: string;
   sessions: G2MirrorSession[];
   attachedCommand: string;
+  /** Either the token or the session forbids input. */
+  readonly?: boolean;
   /**
    * server_name from the init success reply: a human-readable name for the
    * machine the server runs on. "" until the handshake succeeds (or when an
@@ -46,6 +48,16 @@ export type G2MirrorState = {
   retryable?: boolean;
 };
 
+/** A snapshot may be sized for another viewer, or a split tmux pane. */
+export type TerminalDataListener = (
+  data: Uint8Array,
+  kind: "snapshot" | "output",
+  grid?: { cols: number; rows: number },
+) => void;
+
+/** Screen diffs need the archive even for lines scrolled off after attachment. */
+export type SnapshotListener = (historyNext: number, historyOldest: number, historySource?: "archive" | "local") => void;
+
 /** A page of archived scrollback lines (see PROTOCOL.md "Scrollback history"). */
 export type G2MirrorHistoryReply = {
   /** Absolute index of lines[0]; the page covers [start, start + lines.length). */
@@ -56,4 +68,6 @@ export type G2MirrorHistoryReply = {
   next: number;
   /** Plain text, ANSI-stripped, oldest-to-newest. */
   lines: string[];
+  /** The capture couldn't be completed. A subsequent scroll can try again. */
+  failed?: boolean;
 };

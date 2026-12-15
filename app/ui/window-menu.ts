@@ -1,9 +1,9 @@
 import { GrayImage } from "../graphics/image";
 import { singlePlane, type Plane } from "../graphics/plane";
 import { clamp } from "../util/numeric-util";
-import { directionalFallback, type InputEvent } from "./gestures";
+import { directionalFallback, GESTURE_DOUBLE_CLICK, GESTURE_LONG_PRESS, gestureHints, type InputEvent } from "./gestures";
 import { type Layer, type LayerActions, type LayerContext, LayerStack, noopLayerActions, type PaintBelow } from "./layers";
-import { CONTEXT_MENU_DIM, maxCachedImageHeight, MENU_BORDER_VALUE, MenuLayer, type MenuItem, type MenuLayout } from "./menu";
+import { CONTEXT_MENU_DIM, maxCachedImageHeight, MENU_BORDER_VALUE, MenuLayer, type MenuFooter, type MenuItem, type MenuLayout } from "./menu";
 import type { WorkerAppReply } from "./shell/worker-window";
 import {
   initialSystemMenuIndex,
@@ -38,6 +38,12 @@ const WINDOW_MENU_MIN_HEIGHT = 150;
 const COLUMN_DIVIDER_VALUE = 40;
 /** How far the rule stops short of the box's top and bottom. */
 const COLUMN_DIVIDER_INSET = 8;
+/** Keep inactive rows readable without competing with the active column. */
+const INACTIVE_ROW_BRIGHTNESS = 0.5;
+const COLUMN_HINTS = gestureHints([[GESTURE_LONG_PRESS, "switch column"], [GESTURE_DOUBLE_CLICK, "close"]]);
+const SHORT_COLUMN_HINTS = gestureHints([[GESTURE_LONG_PRESS, "switch"], [GESTURE_DOUBLE_CLICK, "close"]]);
+const columnFooter: MenuFooter = (font, width) =>
+  font.measureText(COLUMN_HINTS) <= width ? COLUMN_HINTS : SHORT_COLUMN_HINTS;
 
 /**
  * A menu floating over a window's content: centered, at the top of the band
@@ -108,11 +114,10 @@ export function contextMenuGeometry(viewport: Viewport, columns: number, natural
 }
 
 /**
- * The context menu (see the top of this file). One column has input at a
- * time: it opens on the window's own. A long-press or another tap-then-hold
- * moves to the other column, as does scrolling off either end of one (the
- * two then read as one list, top to bottom and left to right) and, from the
- * watch, a swipe toward it. A double-tap closes the menu.
+ * Only the active column has a selection. Picking the first row, holding
+ * (long-press or tap-then-hold) or swiping across on the watch carries it to
+ * the same row in the other column. Scrolling reads the columns as one list,
+ * top to bottom and left to right. A double-tap closes the menu.
  */
 export class ContextMenuLayer implements Layer {
   readonly depth = WINDOW_MENU_DEPTH;
@@ -136,26 +141,30 @@ export class ContextMenuLayer implements Layer {
   ) {
     // Scrolling off the bottom of a column goes on at the top of the other,
     // and off the top at the other's bottom; a lone column wraps as any menu.
-    const exits = (other: () => MenuLayer, column: ContextMenuColumn) => ({
-      top: () => { other().selectLast(); this.focus = column; },
-      bottom: () => { other().selectFirst(); this.focus = column; },
-    });
-    this.app = appItems.length ? new MenuLayer(title, appItems, undefined, false, exits(() => this.system, "system")) : null;
-    const app = this.app;
+    const exits = appItems.length ? {
+      top: () => this.switchColumn("last"),
+      bottom: () => this.switchColumn("first"),
+    } : undefined;
+    const switchItem = (label: string): MenuItem => ({ label, onSelect: () => this.switchColumn() });
+    this.app = appItems.length
+      ? new MenuLayer(title, [switchItem(`${SYSTEM_MENU_TITLE} -->`), ...appItems], undefined, false, exits)
+      : null;
+    const systemItems: MenuItem[] = entries.map((entry) => ({
+      label: entry.label,
+      onSelect: (ctx) => {
+        ctx.stack.pop();
+        onSystemAction(entry.action);
+      },
+    }));
+    if (this.app) systemItems.unshift(switchItem(`<-- ${title}`));
     this.system = new MenuLayer(
       SYSTEM_MENU_TITLE,
-      entries.map((entry) => ({
-        label: entry.label,
-        onSelect: (ctx: LayerContext) => {
-          ctx.stack.pop();
-          onSystemAction(entry.action);
-        },
-      })),
-      undefined,
+      systemItems,
+      this.app ? { ...WINDOW_MENU_LAYOUT, footer: columnFooter } : undefined,
       false,
-      app ? exits(() => app, "app") : undefined,
-    ).selectItem(initialSystemMenuIndex(entries));
-    this.focus = app ? "app" : "system";
+      exits,
+    ).selectItem(this.app ? null : initialSystemMenuIndex(entries));
+    this.focus = this.app ? "app" : "system";
   }
 
   /** Which column has input. */
@@ -163,13 +172,21 @@ export class ContextMenuLayer implements Layer {
     return this.focus;
   }
 
-  private column(which: ContextMenuColumn = this.focus): MenuLayer {
-    return which === "app" && this.app ? this.app : this.system;
+  private column(): MenuLayer {
+    return this.focus === "app" && this.app ? this.app : this.system;
   }
 
-  /** Move input to the other column, which keeps the row it was on. No-op with one column. */
-  private switchColumn(): void {
-    if (this.app) this.focus = this.focus === "app" ? "system" : "app";
+  /** MenuLayer clamps a carried index to the last selectable row of a shorter column. */
+  private switchColumn(row: "same" | "first" | "last" = "same"): void {
+    if (!this.app) return;
+    const from = this.column();
+    const index = from.selectedIndex ?? 0;
+    from.selectItem(null);
+    this.focus = this.focus === "app" ? "system" : "app";
+    const to = this.column();
+    if (row === "first") to.selectFirst();
+    else if (row === "last") to.selectLast();
+    else to.selectItem(index);
   }
 
   paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
@@ -186,7 +203,9 @@ export class ContextMenuLayer implements Layer {
       if (index > 0) {
         image.drawLine(left, y + COLUMN_DIVIDER_INSET, left, y + height - 1 - COLUMN_DIVIDER_INSET, COLUMN_DIVIDER_VALUE);
       }
-      column.paintColumn(ctx, image, { x: left, y, width: columnWidth, height }, focused && column === this.column());
+      const active = column === this.column();
+      column.paintColumn(ctx, image, { x: left, y, width: columnWidth, height },
+        focused && active, active ? 1 : INACTIVE_ROW_BRIGHTNESS);
     });
     return image;
   }
@@ -202,13 +221,13 @@ export class ContextMenuLayer implements Layer {
         return;
       case "swipe-right":
         if (this.app && this.focus === "app") {
-          this.focus = "system";
+          this.switchColumn();
           return;
         }
         break;
       case "swipe-left":
         if (this.app && this.focus === "system") {
-          this.focus = "app";
+          this.switchColumn();
           return;
         }
         break;

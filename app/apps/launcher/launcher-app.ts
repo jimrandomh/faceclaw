@@ -140,6 +140,7 @@ class LauncherGridLayer implements Layer {
   private box: MenuBox | null = null;
   private readonly grid = new IconGrid<LauncherGridEntry>({
     items: () => this.entries(),
+    animateModeChange: true,
     describe: describeEntry,
     onActivate: (entry, index, ctx) => this.openEntry(entry, index, ctx),
     onBack: () => {
@@ -389,6 +390,7 @@ class LauncherFolderLayer implements Layer {
       private readonly iconCenter: { x: number; y: number } | null) {
     this.grid = new IconGrid<LauncherAppCell>({
       items: () => host.folderApps(name),
+      animateModeChange: true,
       describe: describeEntry,
       onActivate: async (entry, _index, ctx) => {
         // Close first, so the launcher never shows (even briefly) stale

@@ -62,6 +62,8 @@ export type IconGridOptions<T> = {
   items: () => readonly T[];
   /** Columns per grid row. Default 5. */
   columns?: number;
+  /** Animate the ring's switch between the full row and a single cell. */
+  animateModeChange?: boolean;
   /** How to draw an item. `selected` is true while it alone is selected (item mode, or a wide row). */
   describe: (item: T, selected: boolean) => IconGridCell;
   /**
@@ -484,9 +486,23 @@ export class IconGrid<T> {
       let y = slidingCoordinate(highlight.y - box.y, slide?.dy ?? 0, slide, timeline.startedAt);
       // A bounce carries the highlight with its row.
       if (scroll?.peak !== undefined) y = y.add(E.i32(scroll.to)).sub(offset);
-      calls.push({ op: DrawOp.ROUNDED_RECT, x: slidingCoordinate(highlight.x - box.x, slide?.dx ?? 0, slide, timeline.startedAt), y,
-        width: highlight.width, height: highlight.height, radius: highlight.radius,
-        background: focused ? highlightLevel(MENU_HIGHLIGHT_FILL) : 0, border: highlightLevel(MENU_HIGHLIGHT_STROKE), clip });
+      const x = slidingCoordinate(highlight.x - box.x, slide?.dx ?? 0, slide, timeline.startedAt);
+      const rect = { op: DrawOp.ROUNDED_RECT, y, height: highlight.height, radius: highlight.radius,
+        background: focused ? highlightLevel(MENU_HIGHLIGHT_FILL) : 0, border: highlightLevel(MENU_HIGHLIGHT_STROKE) } as const;
+      if (slide?.dw) {
+        // Rounded rects have fixed widths. Slide two full bands by their
+        // outer edges and clip them where they meet, preserving both ends'
+        // rounded corners even when the selected cell is off centre.
+        const right = slidingCoordinate(highlight.x - box.x + highlight.width, slide.dx + slide.dw, slide, timeline.startedAt);
+        const middle = x.add(right).div(E.i32(2));
+        const width = E.i32(box.width);
+        calls.push(
+          { ...rect, x, width: box.width, clip: { animated: true, x: 0, y: 0, width: middle, height: box.height } },
+          { ...rect, x: right.sub(width), width: box.width, clip: { animated: true, x: middle, y: 0, width: width.sub(middle), height: box.height } },
+        );
+      } else {
+        calls.push({ ...rect, x, width: highlight.width, clip });
+      }
     }
     // Without a scroll the rows stay put; a literal keeps every compiled call small.
     const rowsY = scroll ? E.i32(lead + firstRow * rowH).sub(offset) : lead + firstRow * rowH - scrollOffset;
@@ -555,7 +571,7 @@ export class IconGrid<T> {
       case "click":
         if (!row) return;
         if (row.kind === "cells" && this.mode === "row") {
-          this.mode = "item";
+          this.changeMode("item", from);
           this.selectedCol = Math.min(Math.floor(this.columns / 2), row.items.length - 1);
           return;
         }
@@ -563,7 +579,7 @@ export class IconGrid<T> {
         return;
       case "double-click":
         if (this.mode === "item") {
-          this.mode = "row";
+          this.changeMode("row", from);
         } else {
           this.settleAfter(this.options.onBack(ctx) === true, false);
         }
@@ -571,6 +587,12 @@ export class IconGrid<T> {
       default:
         return;
     }
+  }
+
+  /** Only an explicit ring mode change animates, not a focus change or a host reset. */
+  private changeMode(mode: GridMode, from: number | null): void {
+    this.mode = mode;
+    if (this.options.animateModeChange && from !== null) this.highlightMotion.navigate(from, false, { resize: true });
   }
 
   private async handleWatchInput(event: InputEvent, ctx: LayerContext): Promise<void> {

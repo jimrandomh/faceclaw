@@ -8,6 +8,7 @@ const HUB = 'terminal:hub';
 const MIN = bordered(552, 260);
 const MAX = bordered(552, 452);
 const font = { lineHeight: 12, measureText: (text) => text.length * 6, getGlyph: () => null };
+const terminalFont = { ...font, getGlyph: codePoint => ({ codePoint, bbxWidth: 6 }) };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // A recording stand-in for the worker's images: enough to see what a frame shows.
@@ -21,6 +22,10 @@ function fakeImageModule() {
       return new Proxy(this, { get: (target, key) => (key in target ? target[key] : () => {}) });
     }
     drawText(_font, x, y, text) { this.texts.push(text); this.positions.push([text, x, y]); }
+    drawGlyph(_font, glyph, x, y) {
+      const row = y / terminalFont.lineHeight;
+      this.texts[row] = (this.texts[row] ?? '').padEnd(x / glyph.bbxWidth) + String.fromCodePoint(glyph.codePoint);
+    }
     // The selected row is drawn in place, then the box over it: bracket the text it covers.
     drawMenuHighlight(x, y, width, height) {
       this.texts = this.texts.map((text, i) => {
@@ -33,7 +38,7 @@ function fakeImageModule() {
 }
 
 // Runs the real worker against the shell's message protocol, stubbing only what
-// sits behind it: the websocket client, the emulator, the display and the menu host.
+// sits behind it: the websocket client, the display and the menu host.
 function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } = {}) {
   const replies = [], clients = [], frames = [], menus = [];
   const global = { postMessage: (message) => replies.push(message) };
@@ -44,11 +49,12 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
       this.stopped = false;
       this.attached = null;
       this.sent = [];
+      this.requests = [];
       this.listeners = { state: [], bell: [], activity: [] };
       this.statusText = 'Connected.';
       clients.push(this);
     }
-    state() { return { phase: this.stopped ? 'idle' : 'connected', status: this.statusText, serverName: 'host', sessions: sessions.map((title) => ({ socket: title, title, cwdHint: '' })) }; }
+    state() { return { phase: this.stopped ? 'idle' : this.attached ? 'attached' : 'connected', readonly: this.readonly, status: this.statusText, serverName: 'host', sessions: sessions.map((title) => ({ socket: title, title, cwdHint: '' })) }; }
     start() { this.stopped = false; this.listeners.state.forEach((listener) => listener(this.state())); }
     stop() { this.stopped = true; }
     setViewport(cols, rows) { this.viewport = [cols, rows]; }
@@ -57,26 +63,16 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
     submitInput(text) { this.sent.push(text); }
     listSessions() {}
     view() {}
-    requestHistory() {}
+    requestHistory(before) { this.requests.push(before); }
     onStateChange(listener) { this.listeners.state.push(listener); return () => {}; }
     onBell(listener) { this.listeners.bell.push(listener); return () => {}; }
     onTitle() { return () => {}; }
     onActivity(listener) { this.listeners.activity.push(listener); return () => {}; }
-    onSnapshot() { return () => {}; }
-    onHistoryLines() { return () => {}; }
+    onSnapshot(listener) { this.snapshot = listener; return () => {}; }
+    onHistoryLines(listener) { this.history = listener; return () => {}; }
     onSessionAttached() { return () => {}; }
-    onTerminalData() { return () => {}; }
+    onTerminalData(listener) { this.data = listener; return () => {}; }
     onSessionDetached() { return () => {}; }
-  }
-
-  class FakeEmulator {
-    dispose() { this.disposed = true; }
-    write() {}
-    reset() {}
-    bufferLength() { return 0; }
-    lineAt() { return ''; }
-    cursorRow() { return 0; }
-    cursorCol() { return 0; }
   }
 
   // Click runs the first item, the way the real menu does at its initial selection.
@@ -109,7 +105,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
     '../../graphics/glyph-wire': { prepareFrameDraws: () => null },
     '../../graphics/ui-fonts': {
       getDefaultSmallFont: () => font,
-      getTerminalFontConfig: () => ({ font, cellWidth: 6, cellHeight: 12 }),
+      getTerminalFontConfig: () => ({ font: terminalFont, cellWidth: 6, cellHeight: 12 }),
     },
     '../../graphics/icons': { TERMINAL_ICON_GLYPHS: ['1', '2', '3'] },
     '../../native/frame-timings': {
@@ -149,7 +145,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
       connectionStringHostLabel: () => 'host',
       saveConnections() {}, updateConnection() {},
     },
-    './terminal-emulator': { TerminalEmulator: FakeEmulator },
+    '@xterm/headless': require('@xterm/headless'),
     '../../ui/menu': { drawSubmenuIndicator() {}, submenuItem: (label, onSelect) => ({ label, onSelect }) },
     '../../ui/window-menu': { WindowMenu: FakeWindowMenu, WindowMenuLayer: class {} },
     '../../ui/shell/geometry': { appViewportSize: () => MAX },
@@ -192,6 +188,219 @@ function hubShowingSession() {
   t.clearReplies();
   return t;
 }
+
+// A five-row view using the real asynchronous xterm parser.
+function scrollSession() {
+  const t = hubShowingList();
+  t.input('click');
+  t.answerHeight(bordered(120, 60));
+  const view = t.clients[1];
+  return {
+    ...t, view,
+    async snapshot(text, next = 0, source = 'archive', grid) {
+      view.data(Buffer.from(text), 'snapshot', grid);
+      view.snapshot(next, 0, source);
+      await tick();
+    },
+    async output(text) {
+      view.data(Buffer.from(text), 'output');
+      await tick();
+    },
+    lines() {
+      t.send({ type: 'render', windowId: HUB, focused: true });
+      return t.lastFrame().texts;
+    },
+    shiftPage(key) {
+      t.send({ type: 'key', windowId: HUB, focused: true, event: { phase: 'down', key, modifiers: { shift: true } } });
+    },
+  };
+}
+
+test('wheel input follows tracking and encoding across snapshots, split mode changes and alternate buffers', async () => {
+  const t = scrollSession();
+  // A g2mirror snapshot can report mouse modes without an alternate buffer.
+  await t.snapshot('app\x1b[?1003h\x1b[?1006h');
+  t.input('scroll-up');
+  t.input('scroll-down');
+  assert.deepEqual(t.view.sent, ['\x1b[<64;10;3M', '\x1b[<65;10;3M']);
+  await t.output('\x1b[?1006l\x1b[?1000h');
+  t.input('scroll-up');
+  assert.equal(t.view.sent.at(-1), '\x1b[M`*#');
+  await t.output('\x1b[?1049h\x1b[?1002;10');
+  await t.output('06h');
+  t.input('scroll-down');
+  assert.equal(t.view.sent.at(-1), '\x1b[<65;10;3M');
+  await t.output('\x1b[?1002l');
+  t.input('scroll-up');
+  assert.equal(t.view.sent.at(-1), '\x1b[5~');
+  await t.output('\x1b[?1049l');
+  t.input('scroll-down');
+  assert.equal(t.view.sent.length, 5, 'no key sent to the shell');
+  await t.snapshot('new shell\x1b[?1000h');
+  t.input('scroll-down');
+  assert.equal(t.view.sent.at(-1), '\x1b[Ma*#', 'new snapshot cleared SGR mode');
+  await t.snapshot('shell');
+  t.input('scroll-up');
+  assert.equal(t.view.sent.length, 6);
+  assert.deepEqual(t.view.requests, []);
+});
+
+test('gesture routing waits for queued mouse mode changes and ignores the previous snapshot', async () => {
+  const t = scrollSession();
+  await t.snapshot('app');
+  t.view.data(Buffer.from('\x1b[?1002;1006h'), 'output');
+  t.input('scroll-up');
+  t.view.data(Buffer.from('\x1b[?1002l'), 'output');
+  t.input('scroll-down');
+  await tick();
+  assert.deepEqual(t.view.sent, ['\x1b[<64;10;3M']);
+  t.view.data(Buffer.from('\x1b[?1002h'), 'output');
+  t.input('scroll-up');
+  await t.snapshot('new shell');
+  assert.equal(t.view.sent.length, 1);
+});
+
+test('Shift+PageUp, read-only sessions and gestures already in scrollback stay local', async () => {
+  const t = scrollSession();
+  await t.snapshot('live\x1b[?1000;1006h', 5);
+  t.shiftPage('PageUp');
+  t.view.history({ start: 0, oldest: 0, next: 5, lines: ['a', 'b', 'c', 'd', 'e'] });
+  assert.deepEqual(t.lines(), ['b', 'c', 'd', 'e', 'live'], 'gesture before prefetch reply is honored');
+  t.input('scroll-up');
+  assert.deepEqual(t.lines(), ['a', 'b', 'c', 'd', 'e']);
+  t.shiftPage('PageDown');
+  t.input('scroll-down');
+  assert.deepEqual(t.lines(), ['live']);
+  t.view.readonly = true;
+  t.input('scroll-up');
+  assert.deepEqual(t.lines(), ['b', 'c', 'd', 'e', 'live']);
+  t.view.readonly = false;
+  t.send({ type: 'text-input', windowId: HUB, text: 'ls' });
+  assert.deepEqual(t.lines(), ['live']);
+  assert.deepEqual(t.view.sent, ['ls']);
+});
+
+test('g2mirror screen diffs scroll through the live archive even with no history at attach', async () => {
+  const t = scrollSession();
+  await t.snapshot('');
+  // Real wrapper output for lines 1..10 in a five-row terminal: redrawn
+  // from the home position, never actually scrolling xterm.
+  await t.output('5\r\n6\r\n7\r\n8\r\n');
+  await t.output('\x1b[H7\r\n8\r\n9\r\n10\r\n');
+  assert.deepEqual(t.lines(), ['7', '8', '9', '10']);
+  t.input('scroll-up');
+  t.input('scroll-up');
+  t.input('scroll-down');
+  assert.deepEqual(t.view.requests, [Number.MAX_SAFE_INTEGER]);
+  t.view.history({ start: 4, oldest: 0, next: 6, lines: ['5', '6'] });
+  assert.deepEqual(t.view.requests, [Number.MAX_SAFE_INTEGER, 4]);
+  t.view.history({ start: 0, oldest: 0, next: 6, lines: ['1', '2', '3', '4'] });
+  assert.deepEqual(t.lines(), ['3', '4', '5', '6', '7']);
+  await t.output('\x1b[H8\r\n9\r\n10\r\n11\r\n');
+  assert.deepEqual(t.lines(), ['3', '4', '5', '6', '7'], 'reading position stays put');
+  t.input('scroll-down');
+  t.view.history({ start: 6, oldest: 0, next: 7, lines: ['7'] });
+  assert.deepEqual(t.lines(), ['7', '8', '9', '10', '11']);
+  t.input('scroll-down');
+  assert.deepEqual(t.lines(), ['8', '9', '10', '11']);
+  assert.deepEqual(t.view.sent, []);
+});
+
+test('raw output joins the pre-attach archive to local scrollback and follows again at the bottom', async () => {
+  const t = scrollSession();
+  await t.snapshot('3\r\n4\r\n5\r\n6\r\n7', 2, 'local');
+  t.view.history({ start: 0, oldest: 0, next: 2, lines: ['1', '2'] });
+  await t.output('\r\n8\r\n9');
+  t.input('scroll-up');
+  assert.deepEqual(t.lines(), ['1', '2', '3', '4', '5']);
+  await t.output('\r\n10');
+  assert.deepEqual(t.lines(), ['1', '2', '3', '4', '5']);
+  t.input('scroll-down');
+  assert.deepEqual(t.lines(), ['5', '6', '7', '8', '9']);
+  t.input('scroll-down');
+  await t.output('\r\n11');
+  assert.deepEqual(t.lines(), ['7', '8', '9', '10', '11']);
+  assert.deepEqual(t.view.requests, [2]);
+});
+
+test('a taller stream uses its actual grid and can page to the hidden top', async () => {
+  const t = scrollSession();
+  await t.snapshot('1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7', 0, 'archive', { cols: 30, rows: 7 });
+  assert.deepEqual(t.lines(), ['3', '4', '5', '6', '7']);
+  t.input('scroll-up');
+  assert.deepEqual(t.lines(), ['1', '2', '3', '4', '5']);
+  t.input('scroll-down');
+  assert.deepEqual(t.lines(), ['3', '4', '5', '6', '7']);
+});
+
+test('entering a full-screen program keeps witnessed shell history available to Shift+PageUp', async () => {
+  const t = scrollSession();
+  await t.snapshot('1\r\n2\r\n3\r\n4\r\n5', 0, 'local');
+  await t.output('\r\n6\r\n7\r\n8\r\n9');
+  await t.output('\x1b[?1049h\x1b[Happ\x1b[?1000;1006h');
+  t.shiftPage('PageUp');
+  assert.deepEqual(t.lines(), ['1', '2', '3', '4', 'app']);
+  await t.output('\x1b[?1000;1006l\x1b[?1049l');
+  assert.deepEqual(t.lines(), ['5', '6', '7', '8', '9']);
+  assert.deepEqual(t.view.sent, []);
+});
+
+test('a cancelled scroll cannot pull the user back from live output on a late reply', async () => {
+  const t = scrollSession();
+  await t.snapshot('');
+  await t.output('live');
+  t.input('scroll-up');
+  t.input('scroll-down');
+  t.view.history({ start: 0, oldest: 0, next: 1, lines: ['old'] });
+  assert.deepEqual(t.lines(), ['live']);
+  t.input('scroll-up');
+  assert.deepEqual(t.lines(), ['old', 'live']);
+  assert.deepEqual(t.view.requests, [Number.MAX_SAFE_INTEGER]);
+});
+
+test('empty pages stop fetching and an evicted archive leaves locally witnessed rows intact', async () => {
+  const t = scrollSession();
+  await t.snapshot('a\r\nb\r\nc\r\nd\r\ne', 4, 'local');
+  t.view.history({ start: 4, oldest: 0, next: 4, lines: [] });
+  assert.deepEqual(t.view.requests, [4]);
+  await t.output('\r\nf\r\ng');
+  t.input('scroll-up');
+  assert.deepEqual(t.view.requests, [4, 4]);
+  t.view.history({ start: 6, oldest: 6, next: 6, lines: [] });
+  assert.deepEqual(t.lines(), ['a', 'b', 'c', 'd', 'e']);
+  t.input('scroll-down');
+  assert.deepEqual(t.lines(), ['c', 'd', 'e', 'f', 'g']);
+});
+
+test('g2mirror discards outstanding history on resnapshot and falls back for wrappers without history', () => {
+  const load = loader({ setInterval, clearInterval }, { './socket': {} });
+  const { G2MirrorClient } = load('app/native/g2mirror-client.ts');
+  const sent = [], snapshots = [], history = [];
+  let socket;
+  const client = new G2MirrorClient({ transport: { open(listener) {
+    socket = listener;
+    return { sendText: text => sent.push(JSON.parse(text)), close() {} };
+  } } });
+  client.onSnapshot((next, oldest, source) => snapshots.push([next, oldest, source]));
+  client.onHistoryLines(reply => history.push(reply.start));
+  client.start();
+  const reply = message => socket.onTextMessage(JSON.stringify(message));
+  reply({ type: 'init', readonly: true });
+  reply({ type: 'connect', history: { next: 10, oldest: 1 } });
+  assert.equal(client.state().readonly, true);
+  reply({ type: 'snapshot', history_next: 10 });
+  client.requestHistory(10);
+  reply({ type: 'snapshot', history_next: 12 });
+  client.requestHistory(Number.MAX_SAFE_INTEGER);
+  assert.equal(sent.at(-1).before, Number.MAX_SAFE_INTEGER);
+  reply({ type: 'history_lines', start: 2, next: 10, oldest: 2, lines: [] });
+  reply({ type: 'history_lines', start: 3, next: 12, oldest: 3, lines: [] });
+  assert.deepEqual(history, [3]);
+  reply({ type: 'connect' });
+  reply({ type: 'snapshot' });
+  assert.deepEqual(snapshots, [[10, 1, 'archive'], [12, 1, 'archive'], [0, 0, 'local']]);
+  client.stop();
+});
 
 test('selecting a session shows it in the same window, at the height the shell answers with', () => {
   const t = hubShowingList();

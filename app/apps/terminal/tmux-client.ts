@@ -32,11 +32,11 @@
  * characters in its output with "_" (listings, titles, captures).
  *
  * Requires tmux 3.2+ (control-mode pause/continue and per-window sizes);
- * older versions get a message asking for an upgrade. 3.8's history_added /
- * history_collected make scrollback paging exact; before that it assumes
+ * older versions get a message asking for an upgrade. 3.8's history_collected
+ * makes scrollback paging exact; before that it assumes
  * the history hasn't hit its limit since the snapshot.
  */
-import type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState } from "./terminal-client";
+import type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, TerminalDataListener } from "./terminal-client";
 
 export const TMUX_MIN_VERSION: [number, number] = [3, 2];
 
@@ -336,9 +336,12 @@ const SNAPSHOT_FIELDS = [
   "#{pane_width}",
   "#{pane_height}",
   "#{history_size}",
-  "#{history_added}",
   "#{history_collected}",
   "#{history_generation}",
+  "#{mouse_standard_flag}",
+  "#{mouse_button_flag}",
+  "#{mouse_all_flag}",
+  "#{mouse_sgr_flag}",
 ];
 
 export type PaneState = {
@@ -355,18 +358,20 @@ export type PaneState = {
   scrollLower: number;
   width: number;
   height: number;
-  /** Absolute index of the next line to enter the history (history_added, else history_size). */
+  /** Absolute index of the next line to enter the history. */
   historyNext: number;
   /** Oldest retained absolute index (history_collected, else 0). */
   historyOldest: number;
   generation: string;
+  mouseTracking: 1000 | 1002 | 1003 | null;
+  sgrMouse: boolean;
 };
 
 export function parsePaneState(line: string): PaneState | null {
   const f = line.split("|");
   if (f.length < SNAPSHOT_FIELDS.length || !f[0]!.startsWith("%")) return null;
   const n = (index: number) => parseInt(f[index]!, 10) || 0;
-  const exact = f[14] !== "";
+  const historyOldest = n(14);
   return {
     paneId: f[0]!,
     cursorX: n(1),
@@ -381,9 +386,13 @@ export function parsePaneState(line: string): PaneState | null {
     scrollLower: n(10),
     width: n(11),
     height: n(12),
-    historyNext: exact ? n(14) : n(13),
-    historyOldest: exact ? n(15) : 0,
-    generation: f[16] ?? "",
+    // A resize can move rows into or out of history without touching
+    // history_added. Only history_size matches capture-pane's negative range.
+    historyNext: historyOldest + n(13),
+    historyOldest,
+    generation: f[15] ?? "",
+    mouseTracking: n(18) ? 1003 : n(17) ? 1002 : n(16) ? 1000 : null,
+    sgrMouse: f[19] === "1",
   };
 }
 
@@ -406,6 +415,8 @@ export function snapshotBytes(state: PaneState, visible: string[], normalScreen:
   if (!state.cursorVisible) out += "\x1b[?25l";
   if (state.appCursorKeys) out += "\x1b[?1h";
   if (state.appKeypad) out += "\x1b=";
+  if (state.mouseTracking) out += `\x1b[?${state.mouseTracking}h`;
+  if (state.sgrMouse) out += "\x1b[?1006h";
   if (!state.wrap) out += "\x1b[?7l";
   if (state.insert) out += "\x1b[4h";
   return encodeUtf8(out);
@@ -452,6 +463,7 @@ export class TmuxClient {
   private sizeDirty = false;
   private snapshotInFlight = false;
   private snapshotGeneration = "";
+  private snapshotId = 0;
   private pausedPanes = new Set<string>();
   private pending: PendingCommands[] = [];
   private block: { time: string; number: string; ours: boolean; lines: string[] } | null = null;
@@ -459,7 +471,7 @@ export class TmuxClient {
   private readonly localBellMemory: BellMemory = new Map();
 
   private readonly stateListeners = new Set<(state: G2MirrorState) => void>();
-  private readonly terminalDataListeners = new Set<(data: Uint8Array, kind: "snapshot" | "output") => void>();
+  private readonly terminalDataListeners = new Set<TerminalDataListener>();
   private readonly snapshotListeners = new Set<(historyNext: number, historyOldest: number) => void>();
   private readonly historyListeners = new Set<(reply: G2MirrorHistoryReply) => void>();
   private readonly attachedListeners = new Set<(command: string) => void>();
@@ -484,7 +496,7 @@ export class TmuxClient {
   onStateChange(listener: (state: G2MirrorState) => void): () => void {
     return subscribe(this.stateListeners, listener);
   }
-  onTerminalData(listener: (data: Uint8Array, kind: "snapshot" | "output") => void): () => void {
+  onTerminalData(listener: TerminalDataListener): () => void {
     return subscribe(this.terminalDataListeners, listener);
   }
   onSnapshot(listener: (historyNext: number, historyOldest: number) => void): () => void {
@@ -966,6 +978,7 @@ export class TmuxClient {
   private snapshot(): void {
     const pane = this.attachedPane;
     if (!pane || this.snapshotInFlight) return;
+    this.snapshotId++;
     this.snapshotInFlight = true;
     this.sizeDirty = false;
     const generation = this.generation;
@@ -987,20 +1000,22 @@ export class TmuxClient {
       }
       this.snapshotGeneration = state.generation;
       const data = snapshotBytes(state, blocks[3]!.lines, blocks[4]!.ok ? blocks[4]!.lines : []);
-      for (const listener of this.terminalDataListeners) listener(data, "snapshot");
+      for (const listener of this.terminalDataListeners) listener(data, "snapshot", { cols: state.width, rows: state.height });
       for (const listener of this.snapshotListeners) listener(state.historyNext, state.historyOldest);
     });
   }
 
   private async fetchHistory(pane: PaneRow, before: number, limit: number): Promise<void> {
     const generation = this.generation;
+    const snapshotId = this.snapshotId;
+    const current = () => generation === this.generation && snapshotId === this.snapshotId && this.viewing;
     const stateCommand = `display -p -t ${pane.paneId} '${SNAPSHOT_FIELDS.join("|")}'`;
     let state = parsePaneState((await this.commandAsync([stateCommand]))[0]?.lines[0] ?? "");
     // Absolute index a is at capture-pane line (a - historyNext). If more
     // lines scroll into the history between our two requests, the offsets go
     // stale; the second request re-reads the state with the capture, so
     // retry until they agree.
-    for (let attempt = 0; attempt < 3 && state && generation === this.generation; attempt++) {
+    for (let attempt = 0; attempt < 3 && state && current(); attempt++) {
       if (state.generation !== this.snapshotGeneration) {
         // History was cleared or reflowed: our indices mean nothing now.
         this.snapshot();
@@ -1016,19 +1031,21 @@ export class TmuxClient {
         stateCommand,
         `capture-pane -p -t ${pane.paneId} -S ${start - state.historyNext} -E ${end - 1 - state.historyNext}`,
       ]);
-      if (generation !== this.generation || blocks.length < 2) return;
+      if (!current() || blocks.length < 2) break;
       const after = parsePaneState(blocks[0]!.lines[0] ?? "");
-      if (after && after.historyNext === state.historyNext && after.generation === state.generation) {
+      if (after && after.historyNext === state.historyNext && after.generation === state.generation && blocks[1]!.ok) {
         this.emitHistory({
           start,
           oldest: state.historyOldest,
           next: state.historyNext,
-          lines: blocks[1]!.ok ? blocks[1]!.lines.slice(0, end - start) : [],
+          lines: blocks[1]!.lines.slice(0, end - start),
         });
         return;
       }
       state = after;
     }
+    // Don't leave the view waiting forever when output kept racing capture-pane.
+    if (current()) this.emitHistory({ start: before, oldest: 0, next: 0, lines: [], failed: true });
   }
 
   private emitHistory(reply: G2MirrorHistoryReply): void {
