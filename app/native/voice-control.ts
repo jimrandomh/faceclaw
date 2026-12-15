@@ -7,6 +7,8 @@ import { newRecordingPath } from "./mic-recording";
 import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
 import { pcmLevel } from "../util/audio-level";
+import { type SpeakerSlot, type SpeakerTimeline } from "./speaker-timeline";
+import { SPEAKER_TRACKING_UNAVAILABLE, type SpeakerTrackingOptions } from "./speaker-tracking";
 
 declare const com: any;
 
@@ -445,6 +447,25 @@ export class FaceclawVoiceControlBridge {
       ...options?.captureInfo,
     };
   }
+
+  // Speaker tracking is built on the iPhone first (voice-control.ios.ts); Android's capture does not feed it yet.
+  onSpeaker(_listener: (slot: SpeakerSlot) => void): () => void {
+    return () => {};
+  }
+
+  onSpeakerStatus(_listener: (status: string) => void): () => void {
+    return () => {};
+  }
+
+  get speakers(): SpeakerTimeline | null {
+    return null;
+  }
+
+  startSpeakerTracking(_options: SpeakerTrackingOptions): string {
+    return SPEAKER_TRACKING_UNAVAILABLE;
+  }
+
+  stopSpeakerTracking(): void {}
 
   /** Subscribe to decoded raw mic PCM (16 kHz mono S16LE). */
   onRawPcm(listener: RawPcmListener): () => void {

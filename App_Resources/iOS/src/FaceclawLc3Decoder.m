@@ -7,6 +7,7 @@
     int _lastCounter;
 }
 @property(nonatomic) NSUInteger packets, duplicates, missing, errors;
+@property(nonatomic) NSInteger angleDegrees, ssr;
 @end
 @implementation FaceclawLc3Decoder
 - (instancetype)init {
@@ -36,6 +37,9 @@
             int status = lc3_decode(_decoder, bytes + frame * 40, 40, LC3_PCM_FORMAT_S16, pcm + frame * 160, 1);
             if (status < 0) { _errors++; return nil; }
         }
+        // Trailer (Lc3PacketFramer.SSR_OFFSET / ANGLE_OFFSET): two signed 16-bit little-endian values after the LC3 bytes.
+        _ssr = (int16_t)(bytes[200] | (bytes[201] << 8));
+        _angleDegrees = (int16_t)(bytes[202] | (bytes[203] << 8));
         _packets++; return out;
     }
 }

@@ -1,6 +1,7 @@
 import { Utils } from "@nativescript/core";
 
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
+import { SPEAKER_MODEL } from "../../native/speaker-model-def";
 
 declare const com: any;
 declare const java: any;
@@ -42,24 +43,24 @@ type MicModel = {
 // `main`: the speaker model was re-exported twice in Nov-Dec 2026 (its score
 // used to depend on clip length, sherpa-onnx #4201 and #4405), and a moving URL
 // then fails the pinned hash.
-const SPEAKER_MODELS_COMMIT = "7829dca2f727a909e19d85983779c16db91a8f98";
 const SEGMENTATION_MODEL_COMMIT = "9403a6902bb58e3d5ae8c7e77c3422de279db2e0";
 // Settings key prefix recording the sha256 of each installed model file.
 const INSTALLED_KEY_PREFIX = "microphones.model-installed.";
+
 export const MIC_MODELS: MicModel[] = [
   {
     id: "speaker-embedding",
-    label: "Speaker voices (WeSpeaker English)",
-    baseUrl: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/" + SPEAKER_MODELS_COMMIT + "/",
+    label: SPEAKER_MODEL.label,
+    baseUrl: SPEAKER_MODEL.url.slice(0, SPEAKER_MODEL.url.lastIndexOf("/") + 1),
     files: [
       {
-        name: "speaker-embedding.onnx",
-        remoteName: "wespeaker_en_voxceleb_CAM%2B%2B.onnx",
-        sha256: "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833",
-        sizeBytes: 29281675,
+        name: SPEAKER_MODEL.fileName,
+        remoteName: SPEAKER_MODEL.url.slice(SPEAKER_MODEL.url.lastIndexOf("/") + 1),
+        sha256: SPEAKER_MODEL.sha256,
+        sizeBytes: SPEAKER_MODEL.sizeBytes,
       },
     ],
-    totalBytes: 29281675,
+    totalBytes: SPEAKER_MODEL.sizeBytes,
   },
   {
     id: "diarization-segmentation",

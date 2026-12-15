@@ -1,6 +1,7 @@
 #import "FaceclawSpeech.h"
 #import "FaceclawLc3Decoder.h"
 #import "FaceclawSpeechTranscript.h"
+#import "FaceclawSpeakerEmbedder.h"
 #import <FaceclawKit/FaceclawKit.h>
 #import <Speech/Speech.h>
 #import <AVFoundation/AVFoundation.h>
@@ -45,6 +46,13 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
 - (instancetype)init {
     if ((self = [super init])) _audioQueue = dispatch_queue_create("com.faceclaw.glasses-speech", DISPATCH_QUEUE_SERIAL);
     return self;
+}
++ (void)bindSpeakerTracker:(id)tracker {
+    FaceclawKitIosSpeakerTracker *target = tracker;
+    target.loader = ^NSString *(NSString *path) {
+        return [FaceclawSpeakerEmbedder loadModelAtPath:path] ? nil : [NSString stringWithFormat:@"could not load %@", path.lastPathComponent];
+    };
+    target.embedder = ^NSData *(NSData *pcm) { return [FaceclawSpeakerEmbedder embedPcm16:pcm]; };
 }
 + (NSInteger)microphoneAuthorizationStatus { return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]; }
 + (void)requestMicrophoneAuthorization:(void (^)(NSInteger))completion {
@@ -166,6 +174,7 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
     NSUInteger generation = self.generation;
     SFSpeechAudioBufferRecognitionRequest *request = self.request;
     FaceclawKitVoiceEndpointDetector *detector = self.endpointDetector;
+    FaceclawKitIosSpeakerTracker *speakerTracker = self.speakerTracker;
     __weak FaceclawSpeech *weakSelf = self;
     [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
         FaceclawSpeech *owner = weakSelf;
@@ -182,7 +191,10 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
             if (owner.generation != generation) return;
             if (converter) {
                 NSData *pcm = resampleToPcm(converter, copy);
-                if (pcm.length) [owner deliverPcm:pcm generation:generation];
+                if (pcm.length) {
+                    [speakerTracker acceptPcm:pcm angleDegrees:0 ssr:0];
+                    [owner deliverPcm:pcm generation:generation];
+                }
             } else [request appendAudioPCMBuffer:copy];
             double sum = 0;
             if (copy.floatChannelData) {
@@ -230,11 +242,13 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
     FaceclawLc3Decoder *decoder = self.decoder;
     SFSpeechAudioBufferRecognitionRequest *request = self.request;
     FaceclawKitVoiceEndpointDetector *endpointDetector = self.endpointDetector;
+    FaceclawKitIosSpeakerTracker *speakerTracker = self.speakerTracker;
     BOOL pcmOutput = self.pcmOutput;
     NSData *copy = [packet copy];
     dispatch_async(self.audioQueue, ^{ @autoreleasepool {
         if (self.generation != generation) return;
         NSData *pcm = [decoder decodePacket:copy];
+        if (pcm.length) [speakerTracker acceptPcm:pcm angleDegrees:(int32_t)decoder.angleDegrees ssr:(int32_t)decoder.ssr];
         double rms = 0;
         BOOL speechEnded = NO;
         if (pcm.length) {

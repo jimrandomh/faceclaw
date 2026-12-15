@@ -8,4 +8,9 @@
 @property(nonatomic, readonly) NSUInteger duplicates;
 @property(nonatomic, readonly) NSUInteger missing;
 @property(nonatomic, readonly) NSUInteger errors;
+/** The glasses DSP's reading from the last decoded packet's trailer: direction of arrival in
+ * degrees (0 ahead, positive to the right), and signal-strength ratio. Same fields as the
+ * Android decoder's lastAngleDegrees and lastSsr (Lc3PacketFramer). */
+@property(nonatomic, readonly) NSInteger angleDegrees;
+@property(nonatomic, readonly) NSInteger ssr;
 @end

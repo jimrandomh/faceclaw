@@ -17,9 +17,12 @@ int main(void) { @autoreleasepool {
             for (int i = 0; i < 160; i++) input[i] = (int16_t)(12000 * sin(2 * M_PI * 440 * (packetIndex * 800 + frame * 160 + i) / 16000));
             assert(lc3_encode(encoder, LC3_PCM_FORMAT_S16, input, 1, 40, bytes + frame * 40) == 0);
         }
+        bytes[200] = 0x34; bytes[201] = 0x12; // SSR 0x1234
+        bytes[202] = 0xE2; bytes[203] = 0xFF; // angle -30 degrees (signed)
         bytes[204] = (uint8_t)(250 + packetIndex); // Cross counter wrap.
         NSData *pcm = [decoder decodePacket:packet];
         assert(pcm.length == 1600);
+        assert(decoder.ssr == 0x1234 && decoder.angleDegrees == -30);
         const int16_t *out = pcm.bytes;
         for (int i = 0; i < 800; i++) { energy += (double)out[i] * out[i]; samples++; }
         assert([decoder decodePacket:packet] == nil); // Other arm's relay.

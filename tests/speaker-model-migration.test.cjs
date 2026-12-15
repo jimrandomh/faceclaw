@@ -45,6 +45,6 @@ test('the pinned speaker model is a fixed commit, with a matching size and hash'
   const fs = require('node:fs');
   const source = fs.readFileSync('app/apps/microphones/mic-models.ts', 'utf8');
   assert.doesNotMatch(source, /resolve\/main\//);
-  assert.match(source, /00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833/);
-  assert.match(source, /29281675/);
+  assert.match(fs.readFileSync("app/native/speaker-model-def.ts", "utf8"), /00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833/);
+  assert.match(fs.readFileSync("app/native/speaker-model-def.ts", "utf8"), /29281675/);
 });

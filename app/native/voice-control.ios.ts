@@ -5,8 +5,10 @@ import { createCloudSttClient, usesCloudStt, type VoiceProviderSelection } from 
 import { createSpeechAnalyzerClient, speechAnalyzerSupported } from './speech-analyzer-stt.ios'
 import { MicRecorder } from './mic-recorder.ios'
 import { pcmLevel } from '../util/audio-level'
+import { SpeakerTimeline, type SpeakerEvent, type SpeakerSlot } from './speaker-timeline'
 
 declare const FaceclawSpeech: any
+declare const FaceclawKitIosSpeakerTracker: any
 export type IosMicrophoneSession = {
   setMicrophone(enabled: boolean, listener?: (packet: Uint8Array) => void): Promise<void>
   /**
@@ -97,6 +99,13 @@ export class IosVoiceControlBridge {
   private rawWatchTimer: ReturnType<typeof setTimeout> | null = null
   private rawPackets = 0
   private rawLog: (message: string) => void = () => {}
+  // Speaker tracking (shared Kotlin SpeakerTracker through FaceclawKitIosSpeakerTracker): whichever
+  // FaceclawSpeech is capturing feeds it the audio it decodes, with the glasses' direction readings.
+  private speakerTracker: any = null
+  private speakerTimeline: SpeakerTimeline | null = null
+  private readonly speakerListeners = new Set<(slot: SpeakerSlot) => void>()
+  private readonly speakerStatusListeners = new Set<(status: string) => void>()
+  private onEnrolled: ((print: Float32Array) => void) | null = null
 
   onStatus(listener: (state: VoiceControlState) => void): () => void {
     this.statuses.add(listener); listener({ status: this.status, listening: this.capturing, detail: '' }); return () => { this.statuses.delete(listener) }
@@ -108,10 +117,64 @@ export class IosVoiceControlBridge {
   onSpeechPause(_listener: () => void): () => void { return () => {} }
   /** The mic level (see pcmLevel) of each PCM chunk; only cloud captures and the raw tap supply PCM. */
   onMicLevel(listener: (level: number) => void): () => void { this.levels.add(listener); return () => { this.levels.delete(listener) } }
+  /** Each half second of who spoke (wall-clock times), while speaker tracking runs. */
+  onSpeaker(listener: (slot: SpeakerSlot) => void): () => void { this.speakerListeners.add(listener); return () => { this.speakerListeners.delete(listener) } }
+  /** Progress and trouble of speaker tracking ("Loading voice model...", "Speaker voice model missing"). */
+  onSpeakerStatus(listener: (status: string) => void): () => void { this.speakerStatusListeners.add(listener); return () => { this.speakerStatusListeners.delete(listener) } }
+  /** What was heard of who spoke, for apps that ask later; null while speaker tracking is off. */
+  get speakers(): SpeakerTimeline | null { return this.speakerTimeline }
+  get speakerTrackingActive(): boolean { return this.speakerTracker !== null }
+  /**
+   * Track speakers in the audio of whatever capture runs (this does not start one): the model is loaded on
+   * the tracker's own thread. `wearerPrint` is the enrolled voice-print (null for none); with `enrolling` the
+   * speech is collected into one instead and handed to `onEnrolled`. Returns an actionable error, or ''.
+   */
+  startSpeakerTracking(options: { modelPath: string; wearerPrint: Float32Array | null; enrolling?: boolean; onEnrolled?: (print: Float32Array) => void }): string {
+    this.stopSpeakerTracking()
+    try {
+      const tracker = FaceclawKitIosSpeakerTracker.new()
+      FaceclawSpeech.bindSpeakerTracker(tracker)
+      tracker.eventHandler = (json: string) => this.receiveSpeaker(json)
+      this.speakerTimeline = new SpeakerTimeline()
+      this.onEnrolled = options.enrolling ? options.onEnrolled ?? null : null
+      this.speakerTracker = tracker
+      this.attachSpeakerTracker()
+      tracker.startModelPathWearerPrintEnrolling(options.modelPath, options.wearerPrint ? Array.prototype.join.call(options.wearerPrint, ',') : '', Boolean(options.enrolling))
+      return ''
+    } catch (error) {
+      this.stopSpeakerTracking()
+      return `Could not start speaker tracking: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  stopSpeakerTracking(): void {
+    const tracker = this.speakerTracker
+    this.speakerTracker = null; this.onEnrolled = null
+    this.attachSpeakerTracker()
+    try { tracker?.stop() } catch (error) { this.log(`Speaker tracking stop: ${error}`) }
+  }
+  /** Give both speech captures the tracker (or none), so whichever is capturing feeds it. */
+  private attachSpeakerTracker(): void {
+    if (this.native) this.native.speakerTracker = this.speakerTracker
+    if (this.rawNative) this.rawNative.speakerTracker = this.speakerTracker
+  }
+  private receiveSpeaker(json: string): void {
+    const event = JSON.parse(json) as { speaker?: SpeakerEvent; enrolled?: string; status?: string }
+    if (event.speaker && this.speakerTimeline) {
+      const slot = this.speakerTimeline.add(event.speaker, Date.now())
+      for (const fn of [...this.speakerListeners]) fn(slot)
+    } else if (event.enrolled !== undefined) {
+      const print = Float32Array.from(event.enrolled.split(',').map(Number))
+      const done = this.onEnrolled; this.onEnrolled = null
+      done?.(print)
+    } else if (event.status !== undefined) {
+      for (const fn of [...this.speakerStatusListeners]) fn(event.status)
+    }
+  }
   private setStatus(status: string): void { this.status = status; for (const fn of [...this.statuses]) fn({ status, listening: this.capturing, detail: '' }) }
   private ensureNative(): any {
     if (!this.native) {
       this.native = FaceclawSpeech.new()
+      this.native.speakerTracker = this.speakerTracker
       this.native.eventHandler = (json: string) => this.receive(JSON.parse(json))
       this.native.pcmHandler = (pcm: NSData) => {
         // Copied: bufferFromData doesn't retain pcm, and STT clients queue chunks.
@@ -388,6 +451,7 @@ export class IosVoiceControlBridge {
   private ensureRawNative(): any {
     if (!this.rawNative) {
       this.rawNative = FaceclawSpeech.new()
+      this.rawNative.speakerTracker = this.speakerTracker
       // A PCM capture only ends on its own when decoding failed or fell behind.
       this.rawNative.eventHandler = (json: string) => {
         const event = JSON.parse(json)
