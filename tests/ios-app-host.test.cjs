@@ -112,7 +112,7 @@ test('iOS settings prompts honor password input and report cancellation', async 
 
 test('iOS host forwards hands-free capture mode to the voice bridge', async () => {
   const captures = [];
-  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => id === '../native/ios-voice-input'
+  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => id === '../native/speaker-auto' ? { startAutoSpeakerTracking: () => '', stopAutoSpeakerTracking() {} } : id === '../native/ios-voice-input'
     ? { iosVoiceInput: { startGlassesCapture: (_session, _voice, _log, endpointing) => captures.push(endpointing) } }
     : id === '../ui/dashboard-settings' ? voiceSettings : {} });
   const host = Object.create(IosPreviewController.prototype);
@@ -204,6 +204,7 @@ test('iOS bandwidth footer toggles live, polls only in foreground and resets its
     '../assistant/system-tools': { registerSystemTools() {} },
     '../assistant/window-tools': { registerWindowTools() {} },
     '../assistant/navigate-tools': { registerNavigateTools() {} },
+    '../assistant/speaker-tools': { registerSpeakerTools() {} },
     '../assistant/roam-tools': { registerRoamTools() {} },
     "../native/ios-navigation-sensors": {},
     '../native/notification-icons.ios': { bindIosNotifications() {}, iosNotificationsChanged() {}, onIosNotificationPopup: () => () => {}, readActiveNotifications: () => [] },
@@ -351,7 +352,7 @@ test('iOS preview voice uses the phone microphone, while connected capture stays
     startPhoneCapture: async (voice, _log, endpointing) => calls.push(['phone', voice.provider, endpointing]),
     startGlassesCapture: async (_session, voice, _log, endpointing) => calls.push(['glasses', voice.provider, endpointing]) };
   const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', {
-    require: id => id === '../native/ios-voice-input' ? { iosVoiceInput: bridge } : id === '../ui/dashboard-settings' ? voiceSettings : {},
+    require: id => id === '../native/speaker-auto' ? { startAutoSpeakerTracking: () => '', stopAutoSpeakerTracking() {} } : id === '../native/ios-voice-input' ? { iosVoiceInput: bridge } : id === '../ui/dashboard-settings' ? voiceSettings : {},
   });
   const host = Object.create(IosPreviewController.prototype);
   host.active = true; host.glassesLocked = false; host.communicator = null; host.state = { phase: 'disconnected' };
@@ -394,7 +395,7 @@ test('iOS continuous capture is shared by windows and restarts after a disconnec
   const waits = () => Array.from(timers.values(), timer => timer.ms);
   const fireTimers = () => { for (const [id, timer] of [...timers]) { timers.delete(id); timer.callback(); } };
   const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', {
-    require: id => id === '../native/ios-voice-input' ? { iosVoiceInput: bridge } : id === '../ui/dashboard-settings' ? settings
+    require: id => id === '../native/speaker-auto' ? { startAutoSpeakerTracking: () => '', stopAutoSpeakerTracking() {} } : id === '../native/ios-voice-input' ? { iosVoiceInput: bridge } : id === '../ui/dashboard-settings' ? settings
       : id === '../ui/shell/voice-activity' ? { voiceActivity: { setActive: (active, holder) => claims.push([active, holder]) } }
       : id === '../native/cloud-stt-provider' ? { transcriptionKey: voice => `${voice.provider}:${voice.language}` } : {},
     setTimeout(callback, ms) { const id = ++timerId; timers.set(id, { callback, ms }); return id; },

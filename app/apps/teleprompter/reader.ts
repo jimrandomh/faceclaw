@@ -2,6 +2,7 @@ import { GrayImage, type UiFont } from "../../graphics/image";
 import { truncateText } from "../../graphics/textwrap";
 import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { voiceControlBridge, type VoiceTranscriptEvent } from "../../native/voice-control";
+import { isOtherSpeech } from "../../native/speaker-attribution";
 import { type InputEvent } from "../../ui/gestures";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { type MenuItem } from "../../ui/menu";
@@ -259,7 +260,8 @@ export class TeleprompterReaderLayer implements Layer {
   }
 
   private onTranscript(event: VoiceTranscriptEvent): void {
-    if (!this.tracking) return;
+    // Only the reader's own voice moves the script, when the phone can tell whose it is.
+    if (!this.tracking || isOtherSpeech(event.speaker)) return;
     if (this.tracker.feed(event.text)) {
       this.autoScrollPending = true;
       this.hooks.requestRender();

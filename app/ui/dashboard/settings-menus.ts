@@ -116,6 +116,8 @@ import { compatibleModelDiscoveryMenuItem } from "../openai-compatible-model-pic
 import { keyboardSettingsMenuItem } from "../keyboard-settings";
 import { keybindingsMenuItem } from "../keybinding-settings";
 import { isVeniceApiBaseUrl } from "../../native/openai-chat";
+import { speakerTrackingSupported } from "../../native/speaker-tracking";
+import { speakerVoiceMenuItems } from "./speaker-menu";
 
 /** The Settings section the Notifications app's "Settings" menu item opens. */
 export const NOTIFICATIONS_SETTINGS_SECTION = "Notifications";
@@ -346,8 +348,9 @@ function voiceRows(): () => MenuItem[] {
   ];
   // No downloadable on-device models on iOS: its on-device option is Apple's recognizer.
   const models = global.isIOS ? [] : [asrModelMenuItem("moonshine"), asrModelMenuItem("whisper-base-en")];
-  const plain = [...top, ...models];
-  const withWhisperServer = [...top, ...whisperServer, ...models];
+  const speakers = speakerTrackingSupported() ? [menuHeadingItem("My voice"), ...speakerVoiceMenuItems()] : [];
+  const plain = [...top, ...models, ...speakers];
+  const withWhisperServer = [...top, ...whisperServer, ...models, ...speakers];
   return () => (voiceProviderSetting.get() === "whisper-server" ? withWhisperServer : plain);
 }
 

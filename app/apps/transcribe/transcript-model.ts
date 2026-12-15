@@ -1,10 +1,13 @@
 import type { Viewport } from "../../ui/viewport";
+import { speakerLabel, type SpeakerAttribution } from "../../native/speaker-attribution";
 
 type TranscriptEvent = {
   text: string;
   isFinal: boolean;
   transcribeText?: string;
   paragraphBreakAfter?: boolean;
+  /** Who spoke it, when known: a new speaker starts a new paragraph, labelled. */
+  speaker?: SpeakerAttribution;
 };
 
 /** Text accumulation belongs to this app, not the shared dictation stream. */
@@ -13,20 +16,37 @@ export class TranscriptModel {
   private live = "";
   private separator = " ";
   private breakAfterLive = false;
+  // The speaker label the last paragraph carried, and the one the live text starts with.
+  private lastLabel = "";
+  private liveBreak = false;
 
   get text(): string {
-    return this.finalized && this.live ? this.finalized + this.separator + this.live : this.finalized || this.live;
+    return this.finalized && this.live ? this.finalized + (this.liveBreak ? "\n" : this.separator) + this.live : this.finalized || this.live;
+  }
+
+  /** The text with its speaker's label when this speaker is not the last paragraph's. */
+  private labelled(text: string, speaker: SpeakerAttribution | undefined): { text: string; newSpeaker: boolean; label: string } {
+    const label = speakerLabel(speaker);
+    const newSpeaker = label !== "" && label !== this.lastLabel;
+    return { text: newSpeaker && text ? `${label}: ${text}` : text, newSpeaker, label };
   }
 
   accept(event: TranscriptEvent): void {
-    const text = (event.transcribeText ?? event.text).trim();
+    const raw = (event.transcribeText ?? event.text).trim();
+    const { text, newSpeaker, label } = this.labelled(raw, event.speaker);
     if (!event.isFinal) {
       this.live = text;
+      this.liveBreak = newSpeaker && text !== "";
       return;
     }
+    // A final with no words keeps the live text, which already carries its label.
     const finalText = text || this.live;
-    if (finalText) this.finalized = this.finalized ? this.finalized + this.separator + finalText : finalText;
+    if (finalText) {
+      this.finalized = this.finalized ? this.finalized + (newSpeaker ? "\n" : this.separator) + finalText : finalText;
+      if (label) this.lastLabel = label;
+    }
     this.live = "";
+    this.liveBreak = false;
     if (finalText) this.separator = event.paragraphBreakAfter || this.breakAfterLive ? "\n" : " ";
     this.breakAfterLive = false;
   }

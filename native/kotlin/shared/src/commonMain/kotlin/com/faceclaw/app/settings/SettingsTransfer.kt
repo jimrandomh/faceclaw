@@ -43,8 +43,12 @@ object SettingsTransfer {
     private const val MAX_ENTRIES = 4096
     private const val MAX_KEY_CHARS = 512
 
-    /** Bookkeeping that is never exported or imported. */
-    private val internalKeys = setOf("ios.settings.changeToken")
+    /**
+     * Bookkeeping and private data that is never exported or imported. The speaker keys hold the
+     * wearer's voice-print; keep them in sync with WEARER_PRINT_KEY and WEARER_PRINT_MODEL_KEY in
+     * app/native/speaker-profile.ts.
+     */
+    private val internalKeys = setOf("ios.settings.changeToken", "speaker.wearer-print", "speaker.wearer-print-model")
 
     // Platform-local: values that would be wrong, or would clobber something correct, on another
     // phone. Everything else is portable, including settings only one platform currently uses,

@@ -67,6 +67,7 @@ import { permissionsIncludeMicrophone, permissionsInclude } from "./permissions"
 import { evenHubMicRouter, type EvenHubMicClient } from "./mic-router";
 import { evenHubImuRouter, type EvenHubImuClient } from "./imu-router";
 import { evenHubCompassRouter, type EvenHubCompassClient, type EvenHubCompassReading } from "./compass-router";
+import { EvenHubSpeakerFeed } from "./speaker-feed";
 import { type ImuReading } from "../../native/imu";
 import { toolRegistry, type ToolResult, type ToolSpec } from "../../assistant/tool-registry";
 import { getCurrentLocation } from "../../native/location";
@@ -280,7 +281,7 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
 (function () {
   if (window.getFaceclawExtensions) return;
   var VERSION = ${JSON.stringify(versionString)};
-  var API_VERSION = 1;
+  var API_VERSION = 2;
   var pending = {};
   var nextId = 1;
   window.__fcExtResolve = function (id, ok, value) {
@@ -381,6 +382,7 @@ export function buildFaceclawExtensionsScript(versionString: string): string {
     requestApiKeyAccess: function (services) { return call("requestApiKeyAccess", [services || []]); },
     playBuzzer: function (steps) { return call("playBuzzer", [steps || []]); },
     addCompassListener: counted("compass", "setCompass"),
+    addSpeakerListener: counted("speaker", "setSpeaker"),
     createLayout: function (layout) { return call("createLayout", [layout || {}]); },
     replaceLayout: function (layout) { return call("replaceLayout", [layout || {}]); },
     setAssistantTools: setAssistantTools,
@@ -461,6 +463,8 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
   private imuRequested = false;
   /** The app has activated the compass (extension addCompassListener). */
   private compassRequested = false;
+  /** Who-is-speaking readings for the app (extension addSpeakerListener); on while it has a listener. */
+  private readonly speakerFeed: EvenHubSpeakerFeed;
   /** Non-null while the app has an active location subscription. */
   private locationTracker: LocationTracker | null = null;
   /** The shell window id, for tool registration (falls back to packageId). */
@@ -506,6 +510,13 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
     this.distDir = distDir;
     this.remoteUrl = remoteUrl;
     this.log = log;
+    this.speakerFeed = new EvenHubSpeakerFeed(
+      `evenhub:${manifest.packageId}`,
+      (reading) => this.pushExtEvent("speaker", reading),
+      () => this.foreground,
+      undefined,
+      log,
+    );
   }
 
   // ----- webview wiring -----
@@ -1256,6 +1267,9 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       case "setCompass":
         this.setCompass(params[0] === true);
         return null;
+      case "setSpeaker":
+        this.setSpeaker(params[0] === true);
+        return null;
       case "createLayout":
       case "replaceLayout":
         return this.applyExtensionLayout(asRecord(params[0]));
@@ -1368,6 +1382,21 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       this.compassRequested = false;
       evenHubCompassRouter.releaseCompass(this);
     }
+  }
+
+  // ----- speakers (extension addSpeakerListener) -----
+
+  /** Gated on a declared microphone permission, like audioControl: the labels come from the microphone's audio. */
+  private setSpeaker(enable: boolean): void {
+    if (!enable) {
+      this.speakerFeed.stop();
+      return;
+    }
+    if (!permissionsIncludeMicrophone(this.manifest.permissions)) {
+      this.log("evenhub: addSpeakerListener denied (app declares no microphone permission)");
+      return;
+    }
+    this.speakerFeed.start();
   }
 
   // ----- extended layout -----
@@ -1528,6 +1557,7 @@ export class EvenHubSession implements EvenHubMicClient, EvenHubImuClient, EvenH
       this.compassRequested = false;
       evenHubCompassRouter.releaseCompass(this);
     }
+    this.speakerFeed.stop();
     if (this.hasAppTools) {
       this.hasAppTools = false;
       toolRegistry.removeAppTools(this.windowId);

@@ -4,6 +4,7 @@ import { lineStep } from "../../ui/metrics";
 import { MicLevelMeter, paintListeningHeader, RECORDING_FAILED_NOTICE } from "../../ui/listening-header";
 import { writeTextToDownloads } from "../../native/file-access";
 import { voiceControlBridge } from "../../native/voice-control";
+import { isWearerSpeech } from "../../native/speaker-attribution";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { type InputEvent } from "../../ui/gestures";
 import { type LlmStreamHandle } from "../../assistant/llm-protocol";
@@ -48,6 +49,8 @@ export class TranslateLayer implements Layer {
     this.requestRender = requestRender;
     this.meter.start(requestRender, isVisible);
     this.unsubscribeTranscript = voiceControlBridge.onTranscript((event) => {
+      // What the wearer says is not translated, when the phone can tell it is theirs.
+      if (isWearerSpeech(event.speaker)) return;
       if (this.model.accept(event)) {
         // The request in flight translates text the transcript has replaced.
         this.activeHandle?.cancel();

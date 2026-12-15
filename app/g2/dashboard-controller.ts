@@ -78,6 +78,7 @@ import { registerSystemTools } from "../assistant/system-tools";
 import { updateGlassesPresence } from "./glasses-presence";
 import { timerEngine } from "../apps/timer/timer-engine";
 import { registerNavigateTools } from "../assistant/navigate-tools";
+import { registerSpeakerTools } from "../assistant/speaker-tools";
 import { registerRoamTools } from "../assistant/roam-tools";
 import { syncAssistantBridge } from "../assistant/bridge-sync";
 import { registerWindowTools } from "../assistant/window-tools";
@@ -110,6 +111,7 @@ import { installedEvenCardApp } from "../apps/evenhub/widget/cards";
 import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from "../apps/notifications/notifications-app";
 import { isInstalledPackagePresent } from "../apps/evenhub/updates";
 import { wearerVerificationOptions } from "../apps/microphones/speakers";
+import { CONTINUOUS_HOLDER, startAutoSpeakerTracking, stopAutoSpeakerTracking } from "../native/speaker-auto";
 import { micSession } from "../apps/microphones/mic-session";
 import { micArrayCaptureConfig, micControlSupported } from "../apps/microphones/mic-control";
 import { encodeMicControl } from "../apps/microphones/mic-protocol";
@@ -437,6 +439,7 @@ class DashboardController {
     // The always-available assistant tools (calendar, media, notifications,
     // glasses state) register once at startup, independent of any connection.
     registerSystemTools();
+    registerSpeakerTools();
     // nav.* tools launch the Navigate app on demand, so they need launchApp.
     registerNavigateTools((appId) => this.launchApp(appId));
     // roam.* tools launch the Roam app on demand likewise.
@@ -2206,6 +2209,9 @@ class DashboardController {
     this.continuousClients.set(client, options);
     this.syncContinuousRecording();
     this.retargetContinuousCapture();
+    // Who is speaking, for the apps that label or filter by speaker (a no-op without the voice model).
+    const speakerProblem = startAutoSpeakerTracking(voiceControlBridge, CONTINUOUS_HOLDER);
+    if (speakerProblem) this.appendLog(`Speaker tracking: ${speakerProblem}`);
     this.ensureContinuousCapture(true);
   }
 
@@ -2217,6 +2223,7 @@ class DashboardController {
       this.retargetContinuousCapture();
       return;
     }
+    stopAutoSpeakerTracking(voiceControlBridge, CONTINUOUS_HOLDER);
     try {
       voiceControlBridge.stopContinuousCapture();
     } finally {

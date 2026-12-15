@@ -167,6 +167,13 @@ class FaceclawVoiceController(context: Context) {
 
     private val session = VoiceCaptureSession(host)
 
+    // Who is speaking, tracked on its own thread from the audio of whatever capture runs.
+    private val speakerTrack = SpeakerTrackSession(object : SpeakerTrackHost {
+        override val dispatcher get() = host.dispatcher
+
+        override fun speakerEmbedder(modelPath: String): SpeakerEmbedder? = host.speakerEmbedder(modelPath)
+    })
+
     // The recording of this controller's live captures (see startRecording). It outlives any one
     // capture, and is only handed to the session while recording is enabled.
     private var recording: MicRecordingWriter? = null
@@ -174,6 +181,27 @@ class FaceclawVoiceController(context: Context) {
 
     fun setListener(listener: FaceclawVoiceControllerListener?) {
         session.setListener(listener)
+    }
+
+    fun setSpeakerListener(listener: FaceclawSpeakerListener?) {
+        speakerTrack.setListener(listener)
+    }
+
+    /**
+     * Track who speaks in the audio of any capture (this starts none). [wearerPrint] is the enrolled
+     * voice-print, or null; with [enrolling] the speech is collected into a voice-print instead.
+     */
+    fun startSpeakerTracking(modelPath: String?, wearerPrint: FloatArray?, enrolling: Boolean) {
+        speakerTrack.stop()
+        speakerTrack.configure(modelPath, wearerPrint)
+        speakerTrack.setEnrolling(enrolling)
+        speakerTrack.start()
+        session.setSpeakerTrack(speakerTrack)
+    }
+
+    fun stopSpeakerTracking() {
+        session.setSpeakerTrack(null)
+        speakerTrack.stop()
     }
 
     fun setCommunicator(communicator: FaceclawBleCommunicator?) {

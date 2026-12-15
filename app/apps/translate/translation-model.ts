@@ -1,6 +1,7 @@
+import { speakerLabel, type SpeakerAttribution } from "../../native/speaker-attribution";
 import { wrapTranscribeText } from "../transcribe/transcript-model";
 
-type TranscriptEvent = { text: string; isFinal: boolean };
+type TranscriptEvent = { text: string; isFinal: boolean; speaker?: SpeakerAttribution };
 
 /**
  * One block of speech (up to a pause) and its English translation. The last
@@ -19,6 +20,8 @@ export type TranslationSegment = {
   streaming: string | null;
   /** A source whose translation failed; not retried until the source changes. */
   failedSource: string | null;
+  /** Who spoke it ("Me", "Speaker 2"), or "" when the phone could not tell. */
+  label: string;
 };
 
 export type TranslationTurn = { source: string; translation: string };
@@ -48,8 +51,13 @@ const PROVISIONAL_GRAY = 170;
 const ORIGINAL_GRAY = 120;
 const LIVE_GRAY = 90;
 
-function newSegment(source: string, final: boolean): TranslationSegment {
-  return { source, final, translation: "", translatedSource: null, streaming: null, failedSource: null };
+function newSegment(source: string, final: boolean, label: string): TranslationSegment {
+  return { source, final, translation: "", translatedSource: null, streaming: null, failedSource: null, label };
+}
+
+/** `text` with its speaker's label in front, when it has one. */
+function labelled(label: string, text: string): string {
+  return label ? `${label}: ${text}` : text;
 }
 
 /** Whether a block's current source still needs a translation request. */
@@ -81,19 +89,23 @@ export class TranslationModel {
     const text = event.text.trim();
     const last = this.segments[this.segments.length - 1];
     const live = last && !last.final ? last : null;
+    const label = speakerLabel(event.speaker);
     if (!event.isFinal) {
-      if (live) live.source = text;
-      else if (text) this.segments.push(newSegment(text, false));
+      if (live) {
+        live.source = text;
+        if (label) live.label = label;
+      } else if (text) this.segments.push(newSegment(text, false, label));
       return false;
     }
     const finalText = text || live?.source || "";
     if (!live) {
-      if (finalText && !this.mergeIntoWaiting(finalText)) this.segments.push(newSegment(finalText, true));
+      if (finalText && !this.mergeIntoWaiting(finalText, label)) this.segments.push(newSegment(finalText, true, label));
       return false;
     }
+    if (label) live.label = label;
     const moot = this.active?.segment === live && this.active.source !== finalText;
     if (moot) this.abandonActive();
-    if (!finalText || (this.active?.segment !== live && live.translatedSource === null && this.mergeIntoWaiting(finalText, live))) {
+    if (!finalText || (this.active?.segment !== live && live.translatedSource === null && this.mergeIntoWaiting(finalText, live.label, live))) {
       this.segments.pop();
       return moot;
     }
@@ -146,12 +158,13 @@ export class TranslationModel {
   /**
    * Append a final to the block before `before` (default: the end) when that
    * block is final but still waiting for its first request. Returns whether
-   * it did.
+   * it did. A block from another speaker is never merged.
    */
-  private mergeIntoWaiting(finalText: string, before?: TranslationSegment): boolean {
+  private mergeIntoWaiting(finalText: string, label: string, before?: TranslationSegment): boolean {
     const index = (before ? this.segments.indexOf(before) : this.segments.length) - 1;
     const waiting = this.segments[index];
     if (!waiting?.final || waiting.translatedSource !== null || waiting.failedSource !== null) return false;
+    if (label && waiting.label && label !== waiting.label) return false;
     if (this.active?.segment === waiting) return false;
     waiting.source = `${waiting.source} ${finalText}`;
     return true;
@@ -179,8 +192,9 @@ export class TranslationModel {
    */
   lines(measure: (text: string) => number, maxWidth: number, showOriginal: boolean): TranslationLine[] {
     const lines: TranslationLine[] = [];
-    const push = (text: string, gray: number) => {
-      for (const line of wrapTranscribeText(measure, text, maxWidth)) lines.push({ text: line, gray });
+    // The speaker's label goes in front of the first text a block shows.
+    const push = (text: string, gray: number, label: string) => {
+      for (const line of wrapTranscribeText(measure, labelled(label, text), maxWidth)) lines.push({ text: line, gray });
     };
     for (const segment of this.segments) {
       if (!segment.source) continue;
@@ -189,8 +203,9 @@ export class TranslationModel {
       const streaming = segment.streaming?.trim() ?? "";
       const translation = streaming.length >= finished.length ? streaming : finished;
       // A settled, empty translation is noise the model chose to drop.
-      if (showOriginal || (!translation && !settled)) push(segment.source, segment.final ? ORIGINAL_GRAY : LIVE_GRAY);
-      if (translation) push(translation, settled ? TRANSLATION_GRAY : PROVISIONAL_GRAY);
+      const showsOriginal = showOriginal || (!translation && !settled);
+      if (showsOriginal) push(segment.source, segment.final ? ORIGINAL_GRAY : LIVE_GRAY, segment.label);
+      if (translation) push(translation, settled ? TRANSLATION_GRAY : PROVISIONAL_GRAY, showsOriginal ? "" : segment.label);
     }
     return lines;
   }
@@ -201,9 +216,10 @@ export class TranslationModel {
       .filter((segment) => segment.final)
       .map((segment) => {
         const translation = segment.translation.trim();
-        if (!translation && segment.failedSource === segment.source) return `${segment.source}\n→ (not translated)`;
-        if (!translation || translation === segment.source.trim()) return segment.source;
-        return `${segment.source}\n→ ${translation}`;
+        const source = labelled(segment.label, segment.source);
+        if (!translation && segment.failedSource === segment.source) return `${source}\n→ (not translated)`;
+        if (!translation || translation === segment.source.trim()) return source;
+        return `${source}\n→ ${translation}`;
       })
       .join("\n\n");
   }

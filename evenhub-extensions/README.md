@@ -117,6 +117,7 @@ The [API reference](https://github.com/jimrandomh/faceclaw/blob/main/evenhub-ext
 | `requestApiKeyAccess(services)` | Ask the user, on the glasses, to share those keys with the app. |
 | `playBuzzer(steps)` | Play a tone sequence on the glasses' buzzer. |
 | `addCompassListener(fn)` | Turn on the magnetometer and receive headings. |
+| `addSpeakerListener(fn)` | Hear who is speaking: the wearer, another person, or unknown. Level 2. |
 | `createLayout(layout)` / `replaceLayout(layout)` | Build the page on the full 576×452 canvas, with no container limit, and optionally keep content across layouts. |
 | `setAssistantTools(tools)` | Offer tools to Faceclaw's voice assistant. |
 | `addTouchDownListener(fn)` | Hear the moment a finger touches the ring or watch, before the gesture is known. |
@@ -270,6 +271,30 @@ relative, or let the user set their own zero.
 
 Readings arrive only while the app is in the foreground. The sensor turns off
 when the last listener unsubscribes.
+
+### Speakers
+
+`addSpeakerListener` (level 2) tells the app who is speaking, once per half
+second, as a `SpeakerReading`: `who` is `wearer`, `other`, `unknown` or
+`silence`, and `id` numbers each other person (1, 2, ...) in the order they were
+first heard. The app never gets a name, a voice-print or audio: Faceclaw works
+it out on the phone.
+
+```ts
+const fc = getFaceclawExtensions();
+if (fc && fc.apiVersion >= 2) {
+  const stop = fc.addSpeakerListener((r) => {
+    if (r.who === "wearer") showMyTurn();
+    else if (r.who === "other") showTheirTurn(r.id);
+  });
+}
+```
+
+The app must declare the `microphone` permission. The wearer is only named
+`wearer` once they have enrolled their voice in Faceclaw's Settings > Voice;
+until then their speech is `unknown` or `other`. Readings need the speaker voice
+model downloaded, arrive about a second after the speech, and are delivered only
+while the app is in the foreground and some capture is listening.
 
 ### Voice-assistant tools
 

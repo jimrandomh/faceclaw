@@ -109,6 +109,7 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
       compatibleModelDiscoveryMenuItem: () => ({ label: 'Discover models' }),
     },
     './sse': {},
+    '../../apps/microphones/mic-settings': { wearerCommandsOnlySetting: { id: 'wearer-only', label: 'My voice only' } },
   });
   const panel = load('app/ui/dashboard/settings-menus.ts').createSettingsPanelLayer();
   const section = panel.sections.find(item => item.label === 'Assistant');

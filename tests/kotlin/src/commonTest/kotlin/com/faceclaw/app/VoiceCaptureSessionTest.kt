@@ -129,6 +129,33 @@ class VoiceCaptureSessionTest {
     }
 
     @Test
+    fun capturedAudioReachesTheSpeakerTrackUntilItIsRemoved() {
+        val platform = testPlatform()
+        val statuses = mutableListOf<String>()
+        val statusLatch = Latch(1, platform)
+        val track = SpeakerTrackSession(object : SpeakerTrackHost {
+            override val dispatcher = CallbackDispatcher { it() }
+            override fun speakerEmbedder(modelPath: String): SpeakerEmbedder? = null
+        }, platform, "voice-test-track") { m, e -> error("$m: $e") }
+        track.setListener(object : FaceclawSpeakerListener {
+            override fun onSpeaker(kind: Int, id: Int, startMs: Long, endMs: Long, confidence: Float, angleDegrees: Int, ssr: Int) {}
+            override fun onEnrolled(embedding: FloatArray?) {}
+            override fun onStatus(status: String?) { statuses.add(status ?: ""); statusLatch.countDown() }
+        })
+        val session = session(FakeHost(platform), platform, "voice-test-track-feed")
+        // No model: the track reports it as soon as it runs, and stops itself; audio is dropped, not queued.
+        track.configure(null, null)
+        track.start()
+        session.setSpeakerTrack(track)
+        assertTrue(statusLatch.await(2000))
+        assertEquals(listOf(SpeakerTrackSession.MODEL_MISSING), statuses)
+        session.processPcmChunk(ShortArray(800), 800, 0, 0, false)
+        session.setSpeakerTrack(null)
+        session.processPcmChunk(ShortArray(800), 800, 0, 0, false)
+        assertTrue(!track.running)
+    }
+
+    @Test
     fun beamGateWrapsAroundAndClampsHalfWidth() {
         val session = session(FakeHost(testPlatform()), testPlatform(), "voice-test-beam")
         session.setBeamFilter(true, 170, 30)

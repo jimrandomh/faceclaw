@@ -10,6 +10,7 @@ import { launchInstalledPackage, closeRunningPackage, onPhoneShownChanged, phone
 import { registerSystemTools } from '../assistant/system-tools'
 import { registerWindowTools } from '../assistant/window-tools'
 import { registerNavigateTools } from '../assistant/navigate-tools'
+import { registerSpeakerTools } from '../assistant/speaker-tools'
 import { registerRoamTools } from '../assistant/roam-tools'
 import { stopAssistantBridge, syncAssistantBridge } from '../assistant/bridge-sync'
 import { IosNavigationSensors } from '../native/ios-navigation-sensors'
@@ -17,6 +18,7 @@ import { bindCompassSession, receiveCompassEvent } from '../native/compass.ios'
 import { bindBandwidthBenchmarkSession } from '../native/bandwidth-benchmark.ios'
 import { Dialogs, File, knownFolders, path, Utils, type ImageSource } from '@nativescript/core'
 import { iosVoiceInput } from '../native/ios-voice-input'
+import { CONTINUOUS_HOLDER, startAutoSpeakerTracking, stopAutoSpeakerTracking } from '../native/speaker-auto'
 import { CaptureRestartBackoff } from '../native/capture-restart'
 import { voiceActivity } from '../ui/shell/voice-activity'
 import { nightscoutBridge } from '../native/nightscout-bridge'
@@ -308,6 +310,7 @@ export class IosPreviewController {
     // The header's EvenHub phone-UI button hides while that UI is showing.
     onPhoneShownChanged(() => this.syncEvenHubPhoneUi())
     registerSystemTools()
+    registerSpeakerTools()
     registerWindowTools({ apps: () => ALL_APPS.filter(app => app.isSupported?.() !== false && !iosAppUnavailableReason(app.appId)),
       launchApp: id => this.launchApp(id), requestShellRender: () => this.requestShellRender() })
     registerNavigateTools(id => this.launchApp(id))
@@ -1256,6 +1259,7 @@ export class IosPreviewController {
     this.cancelContinuousRetry()
     this.continuousRetryBackoff.reset()
     this.syncContinuousClaim()
+    stopAutoSpeakerTracking(iosVoiceInput, CONTINUOUS_HOLDER)
     void iosVoiceInput.stopContinuousCapture().catch(error => this.logBluetooth(`Stop continuous capture: ${String(error)}`))
   }
   /** Connecting or losing the glasses moves continuous capture to the new audio source. */
@@ -1334,6 +1338,8 @@ export class IosPreviewController {
     const log = (message: string) => this.logBluetooth(message)
     // Claimed before the capture starts so other mic users stand down first, as on Android.
     voiceActivity.setActive(true, CONTINUOUS_CAPTURE_HOLDER)
+    const speakerProblem = startAutoSpeakerTracking(iosVoiceInput, CONTINUOUS_HOLDER)
+    if (speakerProblem) log(`Speaker tracking: ${speakerProblem}`)
     this.cancelContinuousRetry()
     this.continuousRetryBackoff.started(Date.now())
     const communicator = this.communicator

@@ -48,7 +48,7 @@ test('the shim implements exactly the members the package declares', () => {
 test('version and api level are available synchronously', () => {
   const { fc } = page();
   assert.equal(fc.getVersion(), 'Faceclaw/9.9.9');
-  assert.equal(fc.apiVersion, 1);
+  assert.equal(fc.apiVersion, 2);
 });
 
 test('calls resolve with the host value and reject with an Error', async () => {
@@ -90,6 +90,18 @@ test('the compass is enabled for the first listener and disabled after the last'
   off2();
   assert.deepEqual(readings, [90]);
   assert.deepEqual(posted.map((p) => p.args), [['setCompass', true], ['setCompass', false]]);
+});
+
+test('speaker readings are switched on for the first listener and off after the last', () => {
+  const { win, fc, posted } = page();
+  const seen = [];
+  const off1 = fc.addSpeakerListener((r) => seen.push(r.who));
+  const off2 = fc.addSpeakerListener(() => {});
+  win.__fcExtEvent('speaker', { who: 'wearer', id: 0 });
+  off1();
+  off2();
+  assert.deepEqual(seen, ['wearer']);
+  assert.deepEqual(posted.map((p) => p.args), [['setSpeaker', true], ['setSpeaker', false]]);
 });
 
 test('assistant tools send specs to the host and run handlers on invoke', async () => {

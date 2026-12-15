@@ -23,7 +23,11 @@ class SettingsTransferTest {
         "onboarding.complete" to true,
         "evenhub:com.example.app:ls:state" to """{"level":3}""",
         "ios.settings.changeToken" to "bookkeeping",
+        "speaker.wearer-print" to "[0.1,0.2]",
+        "speaker.wearer-print-model" to "wespeaker-test",
     )
+
+    private val neverTransferred = setOf("ios.settings.changeToken", "speaker.wearer-print", "speaker.wearer-print-model")
 
     @Test
     fun exportSplitsPortableAndPlatformSettingsAndExpandsJsonLosslessly() {
@@ -39,7 +43,7 @@ class SettingsTransferTest {
             setOf("notifications.sources", "deviceIdentity.pairedAtMs", "deviceAddress.left", "onboarding.complete"),
             local.keys,
         )
-        assertTrue("ios.settings.changeToken" !in settings && "ios.settings.changeToken" !in local)
+        assertTrue(neverTransferred.none { it in settings || it in local })
         // Compact JSON becomes structure; anything that wouldn't round-trip exactly stays a string.
         assertEquals("g2mirror://token@host:8737", settings["terminal.connections"].asArray()!![0].asObject()!!["url"])
         assertEquals(JsonNumber("3"), settings["evenhub:com.example.app:ls:state"].asObject()!!["level"])
@@ -57,7 +61,7 @@ class SettingsTransferTest {
         val plan = SettingsTransfer.planImport(SettingsTransfer.export(androidSettings, "android"), "android")
         assertEquals("android", plan.sourcePlatform)
         assertTrue(plan.skipped.isEmpty())
-        val expected = androidSettings - "ios.settings.changeToken"
+        val expected = androidSettings - neverTransferred
         assertEquals(expected.keys, plan.values.keys)
         for ((key, value) in expected) {
             val want: Any? = when (value) {
