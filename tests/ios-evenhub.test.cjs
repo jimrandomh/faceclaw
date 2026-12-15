@@ -87,7 +87,7 @@ function sessionHarness(overrides = {}, playBuzzer = () => {}, { packageId = 'te
     '../../graphics/evenhub-font': { EvenHubFont: { get: () => ({ drawText() {}, drawTextWrapped() {}, lineHeight: 20 }) } },
     '../../ui/dashboard-settings': {}, '../../ui/sound-effects': {}, './api-key-dialog': {},
     './mic-router': { evenHubMicRouter: {} }, './imu-router': { evenHubImuRouter: {} },
-    './compass-router': { evenHubCompassRouter: {} }, '../../assistant/tool-registry': {},
+    './compass-router': { evenHubCompassRouter: {} }, './speaker-feed': { EvenHubSpeakerFeed: class { stop() {} } }, '../../assistant/tool-registry': {},
     '../../native/location': {}, '../../native/location-tracker': {}, '../../native/location-permissions': {},
     '../../native/image-rgba': { decodeImageRgba: () => null }, ...overrides,
   });

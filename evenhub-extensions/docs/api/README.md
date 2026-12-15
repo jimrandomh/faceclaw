@@ -42,7 +42,7 @@ carry them out.
 
 | Property | Modifier | Type | Description |
 | ------ | ------ | ------ | ------ |
-| <a id="property-apiversion"></a> `apiVersion` | `readonly` | `number` | The extension API level the host implements. It is `1` for the API described here (Faceclaw 0.8.3 and later), and increases by one each time members are added. Members added later are documented with the level that introduced them, so an app can check for them before calling: `if (fc.apiVersion >= 2) fc.someNewerMethod();` |
+| <a id="property-apiversion"></a> `apiVersion` | `readonly` | `number` | The extension API level the host implements. It is `1` for Faceclaw 0.8.3 and later, `2` once speaker readings are available, and increases by one each time members are added. Members added later are documented with the level that introduced them, so an app can check for them before calling: `if (fc.apiVersion >= 2) fc.someNewerMethod();` |
 
 #### Methods
 
@@ -195,6 +195,37 @@ headings and when to trust them.
 A function that unsubscribes `listener`.
 
 () => `void`
+
+##### addSpeakerListener()
+
+```ts
+addSpeakerListener(listener): () => void;
+```
+
+Find out who is speaking near the glasses: the wearer, or another person. Faceclaw works this out
+on the phone from the microphone's audio and tells the app only the result (see
+[SpeakerReading](#speakerreading)); the audio and voice-prints stay on the phone.
+
+Needs the `microphone` permission in the app's manifest, and the speaker voice model downloaded
+in Faceclaw's Settings > Voice. Without either, no readings arrive. Readings are only delivered
+while the app is the foreground window, and only while some capture is listening (the app's own
+microphone, or a transcript such as Transcribe).
+
+###### Parameters
+
+| Parameter | Type | Description |
+| ------ | ------ | ------ |
+| `listener` | (`reading`) => `void` | Called with each reading. |
+
+###### Returns
+
+A function that unsubscribes `listener`.
+
+() => `void`
+
+###### Since
+
+apiVersion 2
 
 ##### createLayout()
 
@@ -892,3 +923,24 @@ The assistant sees the tool namespaced by the app's package name, as
 | <a id="property-parameters"></a> `parameters?` | [`JsonSchema`](#jsonschema) | `{ type: "object", properties: {} }` | JSON Schema for the arguments object the assistant will pass to `handler`. It must describe an object (`type: "object"`), with any `properties` an object and any `required` an array of names, and must not use `oneOf`, `anyOf` or `allOf` at the top level. These are the schemas the assistant's model providers accept. |
 | <a id="property-availability"></a> `availability?` | `"open"` \| `"foreground"` | `"foreground"` | When the tool can be called: `"foreground"` only while the app owns the visible window, or `"open"` any time the app is running, including in the background. |
 | <a id="property-handler"></a> `handler` | (`args`) => `unknown` | `undefined` | Called when the assistant invokes the tool. Return a string, or any JSON-serializable value, to report back to the assistant. Throw (or reject) to report an error. May be async, but must finish within 10 seconds, or the assistant is told the tool timed out. |
+
+## Speakers
+
+### SpeakerReading
+
+Who was speaking during a stretch of audio, from [FaceclawExtensions.addSpeakerListener](#addspeakerlistener).
+Faceclaw sends one reading per half second. It never contains a name, a voice-print or audio.
+
+#### Since
+
+apiVersion 2
+
+#### Properties
+
+| Property | Type | Description |
+| ------ | ------ | ------ |
+| <a id="property-who"></a> `who` | `"wearer"` \| `"other"` \| `"unknown"` \| `"silence"` | `wearer` is the person wearing the glasses (only once they have enrolled their voice in Faceclaw's Settings > Voice). `other` is anyone else, told apart by `id`. `unknown` is speech the tracker could not place. `silence` means nobody spoke. |
+| <a id="property-id"></a> `id` | `number` | For `other`: which other voice this is, 1, 2, ... in the order they were first heard since the microphone started. Numbers are not kept between sessions. 0 for everything else. |
+| <a id="property-startms"></a> `startMs` | `number` | Start of the stretch, in milliseconds since the Unix epoch (same clock as `Date.now()`). |
+| <a id="property-endms"></a> `endMs` | `number` | End of the stretch, in the same clock. A reading arrives about a second after `endMs`. |
+| <a id="property-confidence"></a> `confidence` | `number` | How well the voice matched, from 0 to 1. |

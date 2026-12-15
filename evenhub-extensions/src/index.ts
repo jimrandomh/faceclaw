@@ -221,6 +221,35 @@ export interface CompassReading {
   trueHeadingDegrees?: number;
 }
 
+// ---- Speakers ----
+
+/**
+ * Who was speaking during a stretch of audio, from {@link FaceclawExtensions.addSpeakerListener}.
+ * Faceclaw sends one reading per half second. It never contains a name, a voice-print or audio.
+ *
+ * @since apiVersion 2
+ * @group Speakers
+ */
+export interface SpeakerReading {
+  /**
+   * `wearer` is the person wearing the glasses (only once they have enrolled their voice in
+   * Faceclaw's Settings > Voice). `other` is anyone else, told apart by `id`. `unknown` is speech
+   * the tracker could not place. `silence` means nobody spoke.
+   */
+  who: "wearer" | "other" | "unknown" | "silence";
+  /**
+   * For `other`: which other voice this is, 1, 2, ... in the order they were first heard since the
+   * microphone started. Numbers are not kept between sessions. 0 for everything else.
+   */
+  id: number;
+  /** Start of the stretch, in milliseconds since the Unix epoch (same clock as `Date.now()`). */
+  startMs: number;
+  /** End of the stretch, in the same clock. A reading arrives about a second after `endMs`. */
+  endMs: number;
+  /** How well the voice matched, from 0 to 1. */
+  confidence: number;
+}
+
 // ---- Fonts ----
 
 /**
@@ -532,8 +561,8 @@ export interface AssistantTool<Args = any> {
  */
 export interface FaceclawExtensions {
   /**
-   * The extension API level the host implements. It is `1` for the API
-   * described here (Faceclaw 0.8.3 and later), and increases by one each time
+   * The extension API level the host implements. It is `1` for Faceclaw 0.8.3
+   * and later, `2` once speaker readings are available, and increases by one each time
    * members are added. Members added later are documented with the level that
    * introduced them, so an app can check for them before calling:
    *
@@ -615,6 +644,22 @@ export interface FaceclawExtensions {
    * @returns A function that unsubscribes `listener`.
    */
   addCompassListener(listener: (reading: CompassReading) => void): () => void;
+
+  /**
+   * Find out who is speaking near the glasses: the wearer, or another person. Faceclaw works this out
+   * on the phone from the microphone's audio and tells the app only the result (see
+   * {@link SpeakerReading}); the audio and voice-prints stay on the phone.
+   *
+   * Needs the `microphone` permission in the app's manifest, and the speaker voice model downloaded
+   * in Faceclaw's Settings > Voice. Without either, no readings arrive. Readings are only delivered
+   * while the app is the foreground window, and only while some capture is listening (the app's own
+   * microphone, or a transcript such as Transcribe).
+   *
+   * @since apiVersion 2
+   * @param listener - Called with each reading.
+   * @returns A function that unsubscribes `listener`.
+   */
+  addSpeakerListener(listener: (reading: SpeakerReading) => void): () => void;
 
   /**
    * Build the app's page from an extended layout. This is a superset of the

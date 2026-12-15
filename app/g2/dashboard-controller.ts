@@ -111,7 +111,7 @@ import { installedEvenCardApp } from "../apps/evenhub/widget/cards";
 import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from "../apps/notifications/notifications-app";
 import { isInstalledPackagePresent } from "../apps/evenhub/updates";
 import { wearerVerificationOptions } from "../apps/microphones/speakers";
-import { startAutoSpeakerTracking, stopAutoSpeakerTracking } from "../native/speaker-auto";
+import { CONTINUOUS_HOLDER, startAutoSpeakerTracking, stopAutoSpeakerTracking } from "../native/speaker-auto";
 import { micSession } from "../apps/microphones/mic-session";
 import { micArrayCaptureConfig, micControlSupported } from "../apps/microphones/mic-control";
 import { encodeMicControl } from "../apps/microphones/mic-protocol";
@@ -2210,7 +2210,7 @@ class DashboardController {
     this.syncContinuousRecording();
     this.retargetContinuousCapture();
     // Who is speaking, for the apps that label or filter by speaker (a no-op without the voice model).
-    const speakerProblem = startAutoSpeakerTracking(voiceControlBridge);
+    const speakerProblem = startAutoSpeakerTracking(voiceControlBridge, CONTINUOUS_HOLDER);
     if (speakerProblem) this.appendLog(`Speaker tracking: ${speakerProblem}`);
     this.ensureContinuousCapture(true);
   }
@@ -2223,7 +2223,7 @@ class DashboardController {
       this.retargetContinuousCapture();
       return;
     }
-    stopAutoSpeakerTracking(voiceControlBridge);
+    stopAutoSpeakerTracking(voiceControlBridge, CONTINUOUS_HOLDER);
     try {
       voiceControlBridge.stopContinuousCapture();
     } finally {
