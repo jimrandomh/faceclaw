@@ -158,6 +158,7 @@ function fixture() {
     '../native/bandwidth-benchmark.ios': { bindBandwidthBenchmarkSession() {} },
     '@nativescript/core': { File: { fromPath: () => ({ writeTextSync() {} }) },
       knownFolders: { documents: () => ({ path: '/tmp' }) }, path },
+    '../native/speaker-auto': { startAutoSpeakerTracking: () => '', stopAutoSpeakerTracking() {} },
     '../native/ios-voice-input': { iosVoiceInput: { handleSessionEnded() {}, stopPhoneCapture() {}, setRawSession() {}, recordTo() {}, onSpeechEnd: () => () => {} } },
     '../native/cloud-stt-provider': { transcriptionKey: voice => voice.provider },
     '../ui/shell/voice-activity': { voiceActivity: { setActive() {}, isActive: () => false, subscribe: () => () => {} } },

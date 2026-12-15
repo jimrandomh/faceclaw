@@ -14,8 +14,9 @@ function harness(failStart = false) {
     FaceclawKitIosSpeakerTracker: { new: () => { const t = { started: [], stopped: 0, fail: failStart,
       startModelPathWearerPrintEnrolling(...args) { this.started.push(args); if (this.fail) throw new Error('model gone'); }, stop() { this.stopped++; } }; trackers.push(t); return t; } },
     NSData: {}, interop: {}, setTimeout, clearTimeout,
-    require: name => name === './speaker-timeline' ? timeline : {} };
+    require: name => name === './speaker-timeline' ? timeline : name === './speaker-attribution' ? attribution : {} };
   const timeline = (() => { const out = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/native/speaker-timeline.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: out }); return out; })();
+  const attribution = (() => { const out = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/native/speaker-attribution.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: out, require: () => ({}) }); return out; })();
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/native/voice-control.ios.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, sandbox);
   return { bridge: new sandbox.exports.IosVoiceControlBridge(), trackers, bound, speechInstances };
 }

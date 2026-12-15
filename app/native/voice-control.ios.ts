@@ -6,6 +6,7 @@ import { createSpeechAnalyzerClient, speechAnalyzerSupported } from './speech-an
 import { MicRecorder } from './mic-recorder.ios'
 import { pcmLevel } from '../util/audio-level'
 import { SpeakerTimeline, type SpeakerEvent, type SpeakerSlot } from './speaker-timeline'
+import { PhraseSpeaker } from './speaker-attribution'
 
 declare const FaceclawSpeech: any
 declare const FaceclawKitIosSpeakerTracker: any
@@ -106,6 +107,7 @@ export class IosVoiceControlBridge {
   private readonly speakerListeners = new Set<(slot: SpeakerSlot) => void>()
   private readonly speakerStatusListeners = new Set<(status: string) => void>()
   private onEnrolled: ((print: Float32Array) => void) | null = null
+  private phraseSpeaker: PhraseSpeaker | null = null
 
   onStatus(listener: (state: VoiceControlState) => void): () => void {
     this.statuses.add(listener); listener({ status: this.status, listening: this.capturing, detail: '' }); return () => { this.statuses.delete(listener) }
@@ -136,6 +138,7 @@ export class IosVoiceControlBridge {
       FaceclawSpeech.bindSpeakerTracker(tracker)
       tracker.eventHandler = (json: string) => this.receiveSpeaker(json)
       this.speakerTimeline = new SpeakerTimeline()
+      this.phraseSpeaker = new PhraseSpeaker(() => this.speakerTimeline)
       this.onEnrolled = options.enrolling ? options.onEnrolled ?? null : null
       this.speakerTracker = tracker
       this.attachSpeakerTracker()
@@ -148,7 +151,7 @@ export class IosVoiceControlBridge {
   }
   stopSpeakerTracking(): void {
     const tracker = this.speakerTracker
-    this.speakerTracker = null; this.onEnrolled = null
+    this.speakerTracker = null; this.onEnrolled = null; this.phraseSpeaker = null
     this.attachSpeakerTracker()
     try { tracker?.stop() } catch (error) { this.log(`Speaker tracking stop: ${error}`) }
   }
@@ -524,7 +527,8 @@ export class IosVoiceControlBridge {
   }
   private receiveCloudTranscript(event: CloudSttTranscriptEvent): void {
     if (!this.capturing && !this.finalizing) return
-    for (const fn of [...this.transcripts]) fn(event)
+    const speaker = this.phraseSpeaker?.attribute(event.isFinal, Date.now())
+    for (const fn of [...this.transcripts]) fn(speaker ? { ...event, speaker } : event)
     // Push-to-talk commits once, so the first final after it is the last.
     // In continuous capture, earlier pause segments (paragraphBreakAfter) may still arrive.
     if (event.isFinal && this.cloudEndStatus !== null && !(this.continuous && event.paragraphBreakAfter)) this.completeCloud()
@@ -541,7 +545,8 @@ export class IosVoiceControlBridge {
     if (!this.capturing && !this.finalizing) return
     if (event.kind === 'transcript') {
       this.log(`Voice: ${event.final ? 'final' : 'partial'} transcript (${event.text?.length ?? 0} characters)`)
-      for (const fn of [...this.transcripts]) fn({ text: event.text ?? '', isFinal: !!event.final })
+      const speaker = this.phraseSpeaker?.attribute(!!event.final, Date.now())
+      for (const fn of [...this.transcripts]) fn({ text: event.text ?? '', isFinal: !!event.final, ...(speaker ? { speaker } : {}) })
     } else if (event.kind === 'status') this.setStatus(event.message ?? '')
     else if (event.kind === 'audio') {
       this.log(`Voice audio: ${event.seconds?.toFixed(1)}s, packets=${event.packets}, RMS=${event.rms?.toFixed(4)}, missing=${event.missing}, errors=${event.errors}`)

@@ -8,6 +8,7 @@ import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
 import { pcmLevel } from "../util/audio-level";
 import { type SpeakerSlot, type SpeakerTimeline } from "./speaker-timeline";
+import { type SpeakerAttribution } from "./speaker-attribution";
 import { SPEAKER_TRACKING_UNAVAILABLE, type SpeakerTrackingOptions } from "./speaker-tracking";
 
 declare const com: any;
@@ -44,6 +45,8 @@ export type VoiceTranscriptEvent = CloudSttTranscriptEvent & {
    */
   text: string;
   isFinal: boolean;
+  /** Who spoke the phrase, when speaker tracking is running and has heard enough; absent otherwise. */
+  speaker?: SpeakerAttribution;
 };
 
 export type PushToTalkOptions = {
@@ -459,6 +462,10 @@ export class FaceclawVoiceControlBridge {
 
   get speakers(): SpeakerTimeline | null {
     return null;
+  }
+
+  get speakerTrackingActive(): boolean {
+    return false;
   }
 
   startSpeakerTracking(_options: SpeakerTrackingOptions): string {

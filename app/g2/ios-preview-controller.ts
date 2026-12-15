@@ -17,6 +17,7 @@ import { bindCompassSession, receiveCompassEvent } from '../native/compass.ios'
 import { bindBandwidthBenchmarkSession } from '../native/bandwidth-benchmark.ios'
 import { Dialogs, File, knownFolders, path, Utils, type ImageSource } from '@nativescript/core'
 import { iosVoiceInput } from '../native/ios-voice-input'
+import { startAutoSpeakerTracking, stopAutoSpeakerTracking } from '../native/speaker-auto'
 import { CaptureRestartBackoff } from '../native/capture-restart'
 import { voiceActivity } from '../ui/shell/voice-activity'
 import { nightscoutBridge } from '../native/nightscout-bridge'
@@ -1256,6 +1257,7 @@ export class IosPreviewController {
     this.cancelContinuousRetry()
     this.continuousRetryBackoff.reset()
     this.syncContinuousClaim()
+    stopAutoSpeakerTracking(iosVoiceInput)
     void iosVoiceInput.stopContinuousCapture().catch(error => this.logBluetooth(`Stop continuous capture: ${String(error)}`))
   }
   /** Connecting or losing the glasses moves continuous capture to the new audio source. */
@@ -1334,6 +1336,8 @@ export class IosPreviewController {
     const log = (message: string) => this.logBluetooth(message)
     // Claimed before the capture starts so other mic users stand down first, as on Android.
     voiceActivity.setActive(true, CONTINUOUS_CAPTURE_HOLDER)
+    const speakerProblem = startAutoSpeakerTracking(iosVoiceInput)
+    if (speakerProblem) log(`Speaker tracking: ${speakerProblem}`)
     this.cancelContinuousRetry()
     this.continuousRetryBackoff.started(Date.now())
     const communicator = this.communicator
