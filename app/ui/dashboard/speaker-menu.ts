@@ -1,3 +1,4 @@
+import { wearerCommandsOnlySetting } from "../../apps/microphones/mic-settings";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { SpeakerCheck, type SpeakerCheckState } from "../../native/speaker-check";
 import { clearWearerPrint, loadWearerPrint, saveWearerPrint } from "../../native/speaker-profile";
@@ -13,6 +14,7 @@ import {
 } from "../../native/speaker-model";
 import { SPEAKER_MODEL_MB } from "../../native/speaker-model-def";
 import { voiceControlBridge } from "../../native/voice-control";
+import { toggleSettingMenuItem } from "../dashboard-settings";
 import type { LayerContext } from "../layers";
 import { drawRightValueMenuItem, openModalMenu, type MenuItem } from "../menu";
 
@@ -131,5 +133,5 @@ function listenRow(): MenuItem {
 
 /** The speaker rows, to sit with the other Voice settings. */
 export function speakerVoiceMenuItems(): MenuItem[] {
-  return [modelRow(), enrolRow(), listenRow()];
+  return [modelRow(), enrolRow(), listenRow(), toggleSettingMenuItem(wearerCommandsOnlySetting)];
 }

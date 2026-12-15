@@ -6,7 +6,7 @@ import { createSpeechAnalyzerClient, speechAnalyzerSupported } from './speech-an
 import { MicRecorder } from './mic-recorder.ios'
 import { pcmLevel } from '../util/audio-level'
 import { SpeakerTimeline, type SpeakerEvent, type SpeakerSlot } from './speaker-timeline'
-import { PhraseSpeaker } from './speaker-attribution'
+import { PhraseSpeaker, isNotWearerSpeech, type SpeakerAttribution } from './speaker-attribution'
 
 declare const FaceclawSpeech: any
 declare const FaceclawKitIosSpeakerTracker: any
@@ -108,6 +108,12 @@ export class IosVoiceControlBridge {
   private readonly speakerStatusListeners = new Set<(status: string) => void>()
   private onEnrolled: ((print: Float32Array) => void) | null = null
   private phraseSpeaker: PhraseSpeaker | null = null
+  /**
+   * "My voice only": while it answers true, transcripts the speaker tracker says are someone else's are
+   * dropped (no words reach apps, partial or final). Works only while speaker tracking runs; speech it
+   * cannot attribute yet passes.
+   */
+  wearerOnly: (() => boolean) | null = null
 
   onStatus(listener: (state: VoiceControlState) => void): () => void {
     this.statuses.add(listener); listener({ status: this.status, listening: this.capturing, detail: '' }); return () => { this.statuses.delete(listener) }
@@ -528,10 +534,14 @@ export class IosVoiceControlBridge {
   private receiveCloudTranscript(event: CloudSttTranscriptEvent): void {
     if (!this.capturing && !this.finalizing) return
     const speaker = this.phraseSpeaker?.attribute(event.isFinal, Date.now())
-    for (const fn of [...this.transcripts]) fn(speaker ? { ...event, speaker } : event)
+    // A dropped event still counts below: a dropped final must still end a push-to-talk capture.
+    if (this.hearsSpeaker(speaker)) for (const fn of [...this.transcripts]) fn(speaker ? { ...event, speaker } : event)
     // Push-to-talk commits once, so the first final after it is the last.
     // In continuous capture, earlier pause segments (paragraphBreakAfter) may still arrive.
     if (event.isFinal && this.cloudEndStatus !== null && !(this.continuous && event.paragraphBreakAfter)) this.completeCloud()
+  }
+  private hearsSpeaker(speaker: SpeakerAttribution | undefined): boolean {
+    return !(this.wearerOnly?.() && isNotWearerSpeech(speaker))
   }
   private emitEnd(): void {
     for (const fn of [...this.ends]) fn()
@@ -546,7 +556,7 @@ export class IosVoiceControlBridge {
     if (event.kind === 'transcript') {
       this.log(`Voice: ${event.final ? 'final' : 'partial'} transcript (${event.text?.length ?? 0} characters)`)
       const speaker = this.phraseSpeaker?.attribute(!!event.final, Date.now())
-      for (const fn of [...this.transcripts]) fn({ text: event.text ?? '', isFinal: !!event.final, ...(speaker ? { speaker } : {}) })
+      if (this.hearsSpeaker(speaker)) for (const fn of [...this.transcripts]) fn({ text: event.text ?? '', isFinal: !!event.final, ...(speaker ? { speaker } : {}) })
     } else if (event.kind === 'status') this.setStatus(event.message ?? '')
     else if (event.kind === 'audio') {
       this.log(`Voice audio: ${event.seconds?.toFixed(1)}s, packets=${event.packets}, RMS=${event.rms?.toFixed(4)}, missing=${event.missing}, errors=${event.errors}`)

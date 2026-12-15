@@ -51,6 +51,11 @@ export function isWearerSpeech(speaker: SpeakerAttribution | undefined): boolean
   return speaker !== undefined && speaker.who === "wearer" && speaker.share >= CONFIDENT_SHARE;
 }
 
+/** Whether the phone is fairly sure this transcript is someone else's: the wearer has under the leftover share of it. */
+export function isNotWearerSpeech(speaker: SpeakerAttribution | undefined): boolean {
+  return speaker !== undefined && speaker.wearerShare < 1 - CONFIDENT_SHARE;
+}
+
 /** The label a transcript shows for a speaker ("Me", "Speaker 2"), or "" when it should show none. */
 export function speakerLabel(speaker: Pick<SpeakerAttribution, "who" | "id"> | undefined): string {
   if (!speaker) return "";

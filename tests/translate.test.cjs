@@ -250,3 +250,16 @@ test('the spoken language defaults to auto-detect and resolves to an ISO 639-1 c
   assert.ok(settings.translateLanguageSetting.values.slice(1).every(code => /^[a-z]{2}$/.test(code)));
   assert.equal(settings.translateLanguageSetting.values.includes('en'), false, 'English is the target, not a source');
 });
+
+test('blocks carry the speaker label; another speaker is never merged into a waiting block', () => {
+  const model = new TranslationModel();
+  const other = id => ({ who: 'other', id, share: 1, wearerShare: 0 });
+  model.accept({ text: 'Ciao', isFinal: true, speaker: other(2) });
+  model.accept({ text: 'come stai', isFinal: true, speaker: other(2) }); // same voice, request not started: merges
+  model.accept({ text: 'Bene', isFinal: true, speaker: other(3) }); // new voice: its own block
+  assert.deepEqual(plain(model.segments.map(segment => [segment.source, segment.label])), [['Ciao come stai', 'Speaker 2'], ['Bene', 'Speaker 3']]);
+  model.complete(model.nextJob(), 'Hello how are you');
+  assert.deepEqual(plain(model.lines(measure, 100, false).map(line => line.text)), ['Speaker 2: Hello how are you', 'Speaker 3: Bene']);
+  assert.deepEqual(plain(model.lines(measure, 100, true).map(line => line.text)), ['Speaker 2: Ciao come stai', 'Hello how are you', 'Speaker 3: Bene']);
+  assert.equal(model.savedText(), 'Speaker 2: Ciao come stai\n→ Hello how are you\n\nSpeaker 3: Bene');
+});

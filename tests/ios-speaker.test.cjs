@@ -78,3 +78,24 @@ test('a failure to start is an error message and leaves nothing attached', () =>
   assert.equal(h.speechInstances[0].speakerTracker, null);
   assert.equal(h.trackers[0].stopped, 1);
 });
+
+test('"My voice only" drops transcripts of other people, and still ends a push-to-talk capture', () => {
+  const h = harness();
+  h.bridge.startSpeakerTracking({ modelPath: '/m', wearerPrint: null });
+  const heard = [];
+  h.bridge.onTranscript(event => heard.push(event.text));
+  // Two seconds of someone else (kind 2), reported up to now.
+  const now = Date.now();
+  for (let age = 1500; age >= 0; age -= 500) h.bridge.speakers.add({ kind: 2, id: 1, startMs: 0, endMs: 500, confidence: 0.9, angle: 0, ssr: 0 }, now - age);
+  h.bridge.capturing = true;
+  h.bridge.cloudEndStatus = 'done';
+  let completed = 0;
+  h.bridge.completeCloud = () => { completed++; };
+  h.bridge.receiveCloudTranscript({ text: 'hello', isFinal: false });
+  assert.deepEqual(heard, ['hello']); // setting off: everything passes
+  h.bridge.wearerOnly = () => true;
+  h.bridge.receiveCloudTranscript({ text: 'not for you', isFinal: false });
+  h.bridge.receiveCloudTranscript({ text: 'not for you', isFinal: true });
+  assert.deepEqual(heard, ['hello']);
+  assert.equal(completed, 1);
+});

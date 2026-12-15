@@ -1,3 +1,4 @@
+import { wearerCommandsOnlySetting } from "../apps/microphones/mic-settings";
 import { loadWearerPrint } from "./speaker-profile";
 import { speakerModelId, speakerModelPath } from "./speaker-model";
 import { speakerTrackingSupported, type SpeakerTrackingOptions } from "./speaker-tracking";
@@ -5,11 +6,12 @@ import { speakerTrackingSupported, type SpeakerTrackingOptions } from "./speaker
 /**
  * Speaker tracking for the ordinary continuous captures (Transcribe, Translate, Teleprompter): started with
  * the capture when the speaker model is downloaded, using the wearer's voice-print if one is enrolled, and
- * stopped with it. It leaves alone a tracking session something else started (the My voice check).
+ * stopped with it. While the "My voice only" setting is on, the bridge drops other people's speech. It leaves alone a tracking session something else started (the My voice check).
  */
 
 type Bridge = {
   readonly speakerTrackingActive: boolean;
+  wearerOnly: (() => boolean) | null;
   startSpeakerTracking(options: SpeakerTrackingOptions): string;
   stopSpeakerTracking(): void;
 };
@@ -21,6 +23,7 @@ export function startAutoSpeakerTracking(bridge: Bridge): string {
   if (!speakerTrackingSupported() || bridge.speakerTrackingActive) return "";
   const modelPath = speakerModelPath();
   if (!modelPath) return "";
+  bridge.wearerOnly = () => wearerCommandsOnlySetting.get();
   const problem = bridge.startSpeakerTracking({ modelPath, wearerPrint: loadWearerPrint(speakerModelId()) });
   startedHere = problem === "";
   return problem;
@@ -29,5 +32,6 @@ export function startAutoSpeakerTracking(bridge: Bridge): string {
 export function stopAutoSpeakerTracking(bridge: Bridge): void {
   if (!startedHere) return;
   startedHere = false;
+  bridge.wearerOnly = null;
   bridge.stopSpeakerTracking();
 }

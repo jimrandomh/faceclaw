@@ -468,6 +468,9 @@ export class FaceclawVoiceControlBridge {
     return false;
   }
 
+  /** iPhone only: "My voice only" through the speaker tracker (see voice-control.ios.ts). */
+  wearerOnly: (() => boolean) | null = null;
+
   startSpeakerTracking(_options: SpeakerTrackingOptions): string {
     return SPEAKER_TRACKING_UNAVAILABLE;
   }

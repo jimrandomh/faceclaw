@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 const load = loader();
 const { SpeakerTimeline, SLOT_REPORT_LAG_MS } = load('app/native/speaker-timeline.ts');
-const { PhraseSpeaker, isOtherSpeech, isWearerSpeech, speakerLabel } = load('app/native/speaker-attribution.ts');
+const { PhraseSpeaker, isOtherSpeech, isWearerSpeech, isNotWearerSpeech, speakerLabel } = load('app/native/speaker-attribution.ts');
 const { TranscriptModel } = load('app/apps/transcribe/transcript-model.ts');
 
 // Half-second slots starting at wall time t0: [kind, id] each.
@@ -35,6 +35,9 @@ test('apps act only on a confident attribution', () => {
   assert.equal(isOtherSpeech(undefined), false);
   assert.equal(isWearerSpeech({ who: 'wearer', id: 0, share: 0.7, wearerShare: 0.7 }), true);
   assert.equal(isWearerSpeech({ who: 'unknown', id: 0, share: 1, wearerShare: 0 }), false);
+  assert.equal(isNotWearerSpeech({ who: 'other', id: 1, share: 0.9, wearerShare: 0.1 }), true);
+  assert.equal(isNotWearerSpeech({ who: 'other', id: 1, share: 0.5, wearerShare: 0.45 }), false);
+  assert.equal(isNotWearerSpeech(undefined), false);
   assert.deepEqual(['wearer', 'other', 'unknown'].map((who) => speakerLabel({ who, id: 2 })), ['Me', 'Speaker 2', '']);
 });
 
