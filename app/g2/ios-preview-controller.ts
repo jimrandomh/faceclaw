@@ -10,6 +10,7 @@ import { launchInstalledPackage, closeRunningPackage, onPhoneShownChanged, phone
 import { registerSystemTools } from '../assistant/system-tools'
 import { registerWindowTools } from '../assistant/window-tools'
 import { registerNavigateTools } from '../assistant/navigate-tools'
+import { registerSpeakerTools } from '../assistant/speaker-tools'
 import { registerRoamTools } from '../assistant/roam-tools'
 import { stopAssistantBridge, syncAssistantBridge } from '../assistant/bridge-sync'
 import { IosNavigationSensors } from '../native/ios-navigation-sensors'
@@ -309,6 +310,7 @@ export class IosPreviewController {
     // The header's EvenHub phone-UI button hides while that UI is showing.
     onPhoneShownChanged(() => this.syncEvenHubPhoneUi())
     registerSystemTools()
+    registerSpeakerTools()
     registerWindowTools({ apps: () => ALL_APPS.filter(app => app.isSupported?.() !== false && !iosAppUnavailableReason(app.appId)),
       launchApp: id => this.launchApp(id), requestShellRender: () => this.requestShellRender() })
     registerNavigateTools(id => this.launchApp(id))

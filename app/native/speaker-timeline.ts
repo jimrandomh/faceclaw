@@ -55,6 +55,19 @@ export function speakerWho(kind: number): SpeakerWho | null {
   }
 }
 
+/** One speaker's turn: their speech slots in a row, not separated by more than TURN_GAP_MS or by anyone else. */
+export type SpeakerTurn = {
+  who: SpeakerWho;
+  id: number;
+  startMs: number;
+  endMs: number;
+  /** Milliseconds of speech in the turn. */
+  speechMs: number;
+};
+
+/** Two stretches of the same speaker this close together are one turn. */
+export const TURN_GAP_MS = 2000;
+
 export type SpeakerSpan = {
   who: SpeakerWho;
   id: number;
@@ -102,6 +115,27 @@ export class SpeakerTimeline {
       if (slot.kind !== SPEAKER_KIND.silence) return slot;
     }
     return null;
+  }
+
+  /** The turns that ended after `sinceMs`, oldest first. Silence and unlabelled gaps never start or end one by themselves. */
+  turns(sinceMs: number): SpeakerTurn[] {
+    const turns: SpeakerTurn[] = [];
+    let last: SpeakerTurn | null = null;
+    let lastKey = "";
+    for (const slot of this.slots) {
+      if (slot.kind === SPEAKER_KIND.silence || slot.endMs <= sinceMs) continue;
+      const key = `${slot.kind}:${slot.id}`;
+      const slotMs = slot.endMs - slot.startMs;
+      if (last && key === lastKey && slot.startMs - last.endMs <= TURN_GAP_MS) {
+        last.endMs = slot.endMs;
+        last.speechMs += slotMs;
+      } else {
+        last = { who: speakerWho(slot.kind)!, id: slot.id, startMs: slot.startMs, endMs: slot.endMs, speechMs: slotMs };
+        lastKey = key;
+        turns.push(last);
+      }
+    }
+    return turns;
   }
 
   /**

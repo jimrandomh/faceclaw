@@ -204,6 +204,7 @@ test('iOS bandwidth footer toggles live, polls only in foreground and resets its
     '../assistant/system-tools': { registerSystemTools() {} },
     '../assistant/window-tools': { registerWindowTools() {} },
     '../assistant/navigate-tools': { registerNavigateTools() {} },
+    '../assistant/speaker-tools': { registerSpeakerTools() {} },
     '../assistant/roam-tools': { registerRoamTools() {} },
     "../native/ios-navigation-sensors": {},
     '../native/notification-icons.ios': { bindIosNotifications() {}, iosNotificationsChanged() {}, onIosNotificationPopup: () => () => {}, readActiveNotifications: () => [] },

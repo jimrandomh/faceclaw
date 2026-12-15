@@ -149,6 +149,7 @@ function fixture() {
     '../assistant/system-tools': { registerSystemTools() {} },
     '../assistant/window-tools': { registerWindowTools() {} },
     '../assistant/navigate-tools': { registerNavigateTools() {} },
+    '../assistant/speaker-tools': { registerSpeakerTools() {} },
     '../assistant/roam-tools': { registerRoamTools() {} },
     '../assistant/bridge-sync': { syncAssistantBridge: () => agentBridge.push('sync'), stopAssistantBridge: () => agentBridge.push('stop') },
     "../native/ios-navigation-sensors": {},
