@@ -11,8 +11,8 @@ import { SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "./
 export function languageMenuItem<T extends string>(options: {
   label: string;
   current: () => SpokenLanguage | T;
-  /** The choice besides the languages, listed first. */
-  other: { value: T; label: string };
+  /** A choice besides the languages, listed first. */
+  other?: { value: T; label: string };
   understood: (language: SpokenLanguage) => boolean;
   onPick: (language: SpokenLanguage | T) => void;
 }): MenuItem {
@@ -23,7 +23,7 @@ export function languageMenuItem<T extends string>(options: {
     onSelect: (ctx) => openLanguages(ctx),
     render: ({ image, x, y, width }) => {
       const language = currentLanguage();
-      drawRightValueMenuItem(image, getDefaultSmallFont(), x, y, width, label, language ? SPOKEN_LANGUAGES[language].name : other.label);
+      drawRightValueMenuItem(image, getDefaultSmallFont(), x, y, width, label, language ? SPOKEN_LANGUAGES[language].name : other?.label ?? "");
     },
   };
 
@@ -40,9 +40,9 @@ export function languageMenuItem<T extends string>(options: {
     const first = new Set<SpokenLanguage>([currentLanguage() ?? "en", "en"]);
     const codes = [...first, ...SPOKEN_LANGUAGE_CODES.filter((code) => !first.has(code))];
     const items = [
-      row(other.value, other.label, other.label, true),
+      ...(other ? [row(other.value, other.label, other.label, true)] : []),
       ...codes.map((code) => row(code, SPOKEN_LANGUAGES[code].own, SPOKEN_LANGUAGES[code].name, options.understood(code))),
     ];
-    openModalMenu(ctx, label, items, currentLanguage() ? 1 : 0);
+    openModalMenu(ctx, label, items, other && currentLanguage() ? 1 : 0);
   }
 }

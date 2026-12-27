@@ -1,0 +1,62 @@
+import { hasWords } from "../util/unicode-class";
+
+export type HeardFinal = { text: string; end: number; language: string; confidence: number };
+
+/** Transcribers of the same audio settle a phrase within this much of each other's end (s). */
+const END_SLACK_S = 1;
+/** This confident, a transcriber has heard its own language (0.84 and up; 0.46 at most for another's). */
+const SURE = 0.7;
+/** How long one that is sure waits for the others to settle the same phrase. */
+const WAIT_MS = 1000;
+/** Below this no transcriber made sense of it: noise, or a language that isn't listened for. */
+const HEARD_NOTHING = 0.3;
+
+/**
+ * Tells which of several languages is spoken: a transcriber for each hears
+ * all of the audio, and phrase by phrase the most confident one is right.
+ * (Figures from synthesized speech in English, French, Russian and Spanish.)
+ */
+export class HeardLanguagePicker {
+  private pending: HeardFinal[] = [];
+  private settledTo = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly languages: readonly string[],
+    /** What was said and in which language; both empty when it was no speech in any of them. */
+    private readonly onPhrase: (text: string, language: string) => void) {}
+
+  accept(final: HeardFinal): void {
+    // A slower one's version of a phrase that is settled already.
+    if (final.end <= this.settledTo + END_SLACK_S / 2 || !hasWords(final.text)) return;
+    this.pending.push(final);
+    const latest = Math.max(...this.pending.map((one) => one.end));
+    if (this.languages.every((language) => this.pending.some((one) => one.language === language && one.end >= latest - END_SLACK_S))) this.settle();
+    else if (final.confidence >= SURE) this.timer ??= setTimeout(() => this.settle(), WAIT_MS);
+  }
+
+  /** Decide on what has been heard so far. */
+  settle(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    const pending = this.pending;
+    if (!pending.length) return;
+    this.pending = [];
+    this.settledTo = Math.max(...pending.map((one) => one.end));
+    let best = "", bestConfidence = HEARD_NOTHING;
+    for (const language of this.languages) {
+      const heard = pending.filter((one) => one.language === language);
+      const length = heard.reduce((sum, one) => sum + one.text.length, 0);
+      const confidence = length ? heard.reduce((sum, one) => sum + one.confidence * one.text.length, 0) / length : 0;
+      if (confidence < bestConfidence) continue;
+      best = language;
+      bestConfidence = confidence;
+    }
+    this.onPhrase(pending.filter((one) => one.language === best).map((one) => one.text.trim()).join(" "), best);
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = [];
+  }
+}

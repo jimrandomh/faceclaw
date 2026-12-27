@@ -1,18 +1,78 @@
-import { MULTILINGUAL_PROVIDERS, multilingualProvider, type MultilingualProvider } from "../../speech/engine";
-import { SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
+import { cannotHear, chooseEngine, MULTILINGUAL_PROVIDERS, type MultilingualProvider } from "../../speech/engine";
+import { joinLanguages, SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
 import { ConfigSettingBoolean, ConfigSettingEnum, isVoiceProviderSetUp, voiceProviderSetting } from "../../ui/dashboard-settings";
+import type { TranscriptionChoice } from "../../ui/layers";
+import type { Route } from "./translation-model";
+
+/** Whatever is spoken, translated into the wearer's language. */
+export const ANY_LANGUAGE = "auto";
+
+/** The other person's language. */
+export const translateLanguageSetting = new ConfigSettingEnum<SpokenLanguage | typeof ANY_LANGUAGE>({
+  id: "translate-language",
+  label: "They speak",
+  storageKey: "translate.language",
+  defaultValue: ANY_LANGUAGE,
+  values: [ANY_LANGUAGE, ...SPOKEN_LANGUAGE_CODES],
+  formatValue: (value) => (value === ANY_LANGUAGE ? "Any language" : SPOKEN_LANGUAGES[value].name),
+});
+
+/** The wearer's language. */
+export const translateToSetting = new ConfigSettingEnum<SpokenLanguage>({
+  id: "translate-to",
+  label: "I speak",
+  storageKey: "translate.to",
+  defaultValue: "en",
+  values: SPOKEN_LANGUAGE_CODES,
+  formatValue: (value) => SPOKEN_LANGUAGES[value].name,
+});
+
+/** Whose speech is translated: the other person's, both (each into the other's language), or the wearer's. */
+export type Direction = "to-me" | "both" | "to-them";
+const DIRECTIONS = ["to-me", "both", "to-them"] as const satisfies readonly Direction[];
+
+export const translateDirectionSetting = new ConfigSettingEnum<Direction>({
+  id: "translate-direction",
+  label: "Direction",
+  storageKey: "translate.direction",
+  defaultValue: "to-me",
+  values: DIRECTIONS,
+  formatValue: directionLabel,
+  isDisabled: (value) => !directions().includes(value),
+});
+
+/** The directions there are: nothing can be translated into "any language". */
+function directions(): readonly Direction[] {
+  return translateLanguageSetting.get() === ANY_LANGUAGE ? ["to-me"] : DIRECTIONS;
+}
+
+export function currentDirection(): Direction {
+  const chosen = translateDirectionSetting.get();
+  return directions().includes(chosen) ? chosen : "to-me";
+}
+
+/** The one a tap changes to; the same one when there is no other. */
+export function nextDirection(): Direction {
+  const all = directions();
+  return all[(all.indexOf(currentDirection()) + 1) % all.length]!;
+}
+
+/** "Spanish ↔ English" */
+export function directionLabel(direction: Direction): string {
+  const they = translateLanguageSetting.displayValue(), me = translateToSetting.displayValue();
+  if (direction === "both") return `${they} ↔ ${me}`;
+  return direction === "to-me" ? `${they} → ${me}` : `${me} → ${they}`;
+}
+
+/** The languages spoken in a direction, each with the one it is translated into. */
+export function spokenRoutes(direction: Direction): Route[] {
+  const they = translateLanguageSetting.get(), me = translateToSetting.get();
+  if (they === ANY_LANGUAGE) return [{ from: "", to: me }];
+  const toMe = { from: they, to: me }, toThem = { from: me, to: they };
+  return direction === "both" ? [toMe, toThem] : [direction === "to-me" ? toMe : toThem];
+}
 
 export type TranslateProvider = "auto" | MultilingualProvider;
-
-/**
- * The provider Translate transcribes with, or null when none is set up. Auto
- * uses the main Transcription Provider when it is multilingual, else the
- * first multilingual provider that is set up.
- */
-export function resolveTranslateProvider(choice: TranslateProvider = translateProviderSetting.get()): MultilingualProvider | null {
-  if (choice !== "auto") return isVoiceProviderSetUp(choice) ? choice : null;
-  return multilingualProvider();
-}
 
 export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>({
   id: "translate-provider",
@@ -22,38 +82,30 @@ export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>
   values: ["auto", ...MULTILINGUAL_PROVIDERS],
   formatValue: (value) => {
     if (value !== "auto") return voiceProviderSetting.displayValue(value);
-    const resolved = resolveTranslateProvider("auto");
-    return `Auto (${resolved ? voiceProviderSetting.displayValue(resolved) : "none set up"})`;
+    const engine = chooseEngine(...spokenLanguages(currentDirection()));
+    return `Auto (${engine ? voiceProviderSetting.displayValue(engine.provider) : "none set up"})`;
   },
   isDisabled: (value) => value !== "auto" && !isVoiceProviderSetUp(value),
   description:
-    "Speech-to-text for Translate. Only cloud providers recognize any language (the on-device engines don't), so each needs its API key in Settings > API Keys, or for Whisper server its URL (choose Whisper server in Settings > Voice to set it). Auto uses the main Transcription Provider when it is one of these.",
+    "Speech-to-text for Translate. Auto uses the main Transcription Provider when it recognizes any language, else the phone itself for the languages it knows, else a provider with an API key in Settings > API Keys (or a Whisper server, set up in Settings > Voice).",
 });
 
-/** Speech is translated into English, so that isn't one to choose. */
-type SourceLanguage = Exclude<SpokenLanguage, "en">;
-const isSource = (language: SpokenLanguage): language is SourceLanguage => language !== "en";
+const spokenLanguages = (direction: Direction): SpokenLanguage[] => spokenRoutes(direction).flatMap(({ from }) => from || []);
 
-export const translateLanguageSetting = new ConfigSettingEnum<"auto" | SourceLanguage>({
-  id: "translate-language",
-  label: "Spoken language",
-  storageKey: "translate.language",
-  defaultValue: "auto",
-  values: ["auto", ...SPOKEN_LANGUAGE_CODES.filter(isSource)],
-  formatValue: (value) => (value === "auto" ? "Auto-detect" : SPOKEN_LANGUAGES[value].name),
-  description:
-    "The language being spoken. Auto-detect can mistake it, especially in short or noisy speech, and then transcribes nonsense in the wrong language; naming it makes transcription much more reliable. ElevenLabs then transcribes only that language.",
-});
-
-/** The language to tell the transcription provider (ISO 639-1), or "" to let it detect one. */
-export function resolveTranslateLanguage(): SourceLanguage | "" {
-  const value = translateLanguageSetting.get();
-  return value === "auto" ? "" : value;
+/** What transcribes the languages spoken (any one, when none are named), or null when nothing here can. */
+export function translateEngine(languages: readonly SpokenLanguage[]): TranscriptionChoice | null {
+  const chosen = translateProviderSetting.get();
+  if (chosen === "auto") return chooseEngine(...languages);
+  return isVoiceProviderSetUp(chosen) ? { provider: chosen, language: joinLanguages(languages) } : null;
 }
 
-/** The English name of a spoken language, for the translation prompt. */
-export function spokenLanguageName(language: SpokenLanguage): string {
-  return SPOKEN_LANGUAGES[language].name;
+export const directionEngine = (direction: Direction): TranscriptionChoice | null => translateEngine(spokenLanguages(direction));
+
+/** Why nothing transcribes a direction, and what would change that. */
+export function cannotListen(direction: Direction): string {
+  const chosen = translateProviderSetting.get();
+  if (chosen === "auto") return cannotHear(...spokenLanguages(direction));
+  return `${voiceProviderSetting.displayValue(chosen)} isn't set up.\n\nAdd its API key or URL in Settings, or choose another provider under Translate settings.`;
 }
 
 export const translateShowOriginalSetting = new ConfigSettingBoolean({

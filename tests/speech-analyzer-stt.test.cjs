@@ -170,3 +170,46 @@ test('the wrapped client holds audio until the model is ready, then streams it',
   wrapped.stop();
   assert.equal(native.cancelled, 1);
 });
+
+const spoken = (language, text, confidence, end) => ({ kind: 'transcript', text, final: true, start: 0, end, speechEnd: end, language, confidence });
+
+test('of two languages listened for, the one heard with more confidence is kept', () => {
+  const h = client('ru,en');
+  assert.equal(h.native.language, 'ru,en');
+  h.native.emit({ kind: 'transcript', text: 'Доброе', final: false, language: 'ru', confidence: null });
+  h.native.emit({ kind: 'transcript', text: 'Dob', final: false, language: 'en', confidence: null });
+  assert.deepEqual(h.events, [{ text: '…', isFinal: false }], 'only that something is being said, once');
+  h.native.emit(spoken('en', 'Dobroye utro', 0.34, 2.1));
+  h.native.emit(spoken('ru', 'Доброе утро', 0.85, 2));
+  h.native.emit(spoken('ru', 'Гуд морнинг', 0.27, 5));
+  h.native.emit(spoken('en', 'Good morning', 0.95, 5.1));
+  assert.deepEqual(h.events.slice(1), [
+    { text: '', isFinal: false },
+    { text: 'Доброе утро', language: 'ru', isFinal: true, paragraphBreakAfter: true },
+    { text: 'Good morning', language: 'en', isFinal: true, paragraphBreakAfter: true },
+  ]);
+});
+
+test('a sure one waits only so long for the other, whose late version is dropped', () => {
+  const { SpeechAnalyzerSttClient, timers } = load();
+  const events = [];
+  const c = new SpeechAnalyzerSttClient({ apiKey: '', language: 'fr,en', onTranscript: event => events.push(event.text), onStatus() {}, onError() {} });
+  c.start();
+  const native = FakeAnalyzer.instances[0];
+  native.emit(spoken('fr', 'Bonjour à tous', 0.9, 3));
+  assert.deepEqual(events, []);
+  for (const run of [...timers]) run();
+  assert.deepEqual(events, ['Bonjour à tous']);
+  native.emit(spoken('en', 'Bone jaw to', 0.4, 3.2));
+  assert.deepEqual(events, ['Bonjour à tous']);
+});
+
+test('noise that no transcriber is confident of adds nothing, and the end leaves no dots behind', () => {
+  const h = client('ru,en');
+  h.native.emit({ kind: 'transcript', text: 'hm', final: false, language: 'en', confidence: null });
+  h.native.emit(spoken('en', '.', null, 1));
+  h.native.emit(spoken('ru', 'ну', 0.1, 1));
+  h.c.finish();
+  h.native.emit({ kind: 'finished' });
+  assert.deepEqual(h.events, [{ text: '…', isFinal: false }, { text: '', isFinal: false }, { text: '', isFinal: true }]);
+});

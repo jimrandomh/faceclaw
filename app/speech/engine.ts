@@ -2,7 +2,7 @@ import type { Transcription } from "../native/cloud-stt-provider";
 import { phoneSpeechLanguages } from "../native/phone-languages";
 import { isVoiceProviderSetUp, voiceProviderSetting, whisperServerLanguageSetting, type VoiceProvider } from "../ui/dashboard-settings";
 import type { TranscriptionChoice } from "../ui/layers";
-import { SPOKEN_LANGUAGES, type SpokenLanguage } from "./languages";
+import { joinLanguages, SPOKEN_LANGUAGES, type SpokenLanguage } from "./languages";
 
 /** The transcription providers that recognize any spoken language, in picker order. */
 export const MULTILINGUAL_PROVIDERS = ["elevenlabs", "whisper", "soniox", "whisper-server"] as const satisfies readonly VoiceProvider[];
@@ -19,22 +19,25 @@ export function multilingualProvider(): MultilingualProvider | null {
   return MULTILINGUAL_PROVIDERS.find(isVoiceProviderSetUp) ?? null;
 }
 
-/** The phone's own engine for a language, or null when it doesn't know it. */
-function phoneEngine(language: SpokenLanguage): TranscriptionChoice | null {
-  if (!phoneSpeechLanguages().includes(language)) return null;
+/** The phone's own engine, or null when it doesn't know every language. */
+function phoneEngine(languages: readonly SpokenLanguage[]): TranscriptionChoice | null {
+  const known = phoneSpeechLanguages();
+  if (!languages.length || !languages.every((language) => known.includes(language))) return null;
   // Android has two on-device engines.
   const main = voiceProviderSetting.get();
-  return { provider: main === "onboard-whisper" ? main : "onboard", language };
+  return { provider: main === "onboard-whisper" ? main : "onboard", language: joinLanguages(languages) };
 }
 
 /**
- * What transcribes a language: the Transcription Provider if it knows it, else
- * the phone, else any provider set up that does. Null when nothing here can.
+ * What transcribes a language, or several any of which may be spoken, or (none
+ * given) whatever is: the Transcription Provider if it knows them, else the
+ * phone, else any provider set up that does. Null when nothing here can.
  */
-export function chooseEngine(language: SpokenLanguage): TranscriptionChoice | null {
+export function chooseEngine(...languages: SpokenLanguage[]): TranscriptionChoice | null {
+  const language = joinLanguages(languages);
   const provider = multilingualProvider();
   if (provider && provider === voiceProviderSetting.get()) return { provider, language };
-  return phoneEngine(language) ?? (provider && { provider, language });
+  return phoneEngine(languages) ?? (provider && { provider, language });
 }
 
 /** What transcribes when no language is asked for, by Settings > Voice. */
@@ -58,8 +61,11 @@ export function listeningStatus(status: string, name: string, language: string, 
   return isMultilingual(running.provider) ? `${name} via ${SERVICE_NAMES[running.provider]}` : name;
 }
 
-/** Why a language can't be transcribed, and what would change that. */
-export function cannotHear(language: SpokenLanguage): string {
-  return `This phone can't transcribe ${SPOKEN_LANGUAGES[language].name} by itself.\n\n` +
-    "Add an ElevenLabs, OpenAI or Soniox key in Settings > API Keys, or your own Whisper server in Settings > Voice.";
+/** Why nothing here transcribes what chooseEngine was asked for, and what would change that. */
+export function cannotHear(...languages: SpokenLanguage[]): string {
+  const known = phoneSpeechLanguages();
+  const names = languages.filter((language) => !known.includes(language)).map((language) => SPOKEN_LANGUAGES[language].name);
+  return (names.length ? `This phone can't transcribe ${names.join(" or ")} by itself.\n\nAdd`
+    : "This phone can't tell by itself which language is spoken.\n\nChoose it in the app menu, or add") +
+    " an ElevenLabs, OpenAI or Soniox key in Settings > API Keys, or your own Whisper server in Settings > Voice.";
 }

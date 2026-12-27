@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 
 const { TranslationModel } = loader()('app/apps/translate/translation-model.ts');
-const { buildTranslateUserMessage } = loader()('app/prompts.ts');
+const { buildTranslateUserMessage, translateSystemPrompt } = loader()('app/prompts.ts');
 
+const TO_ENGLISH = { from: '', to: 'en' };
 // One character per pixel, so wrapping is predictable.
 const measure = text => text.length;
 // Values built inside the loader's sandbox have its prototypes; compare as plain data.
@@ -35,7 +36,7 @@ function settingsHarness({ main = 'onboard', setUp = [] } = {}) {
 }
 
 test('finals translate in order; finals arriving mid-request merge into one waiting block', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: 'Hola, ¿qué', isFinal: false });
   model.accept({ text: 'Hola, ¿qué tal?', isFinal: true });
   assert.equal(model.segments.length, 1);
@@ -61,7 +62,7 @@ test('finals translate in order; finals arriving mid-request merge into one wait
 });
 
 test('the live block is translated provisionally, redone as it grows, and settles on a matching final', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: '今日は', isFinal: false });
   const first = model.nextJob();
   assert.equal(first.source, '今日は');
@@ -86,7 +87,7 @@ test('the live block is translated provisionally, redone as it grows, and settle
 });
 
 test('a final that differs from the request in flight makes it moot; a matching one keeps it', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: 'Bonjour', isFinal: false });
   const stale = model.nextJob();
   assert.equal(model.accept({ text: 'Bonjour à tous', isFinal: true }), true);
@@ -107,7 +108,7 @@ test('a final that differs from the request in flight makes it moot; a matching 
 });
 
 test('small revisions of a live block wait for a bigger change; its final is always redone', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: 'abcdef', isFinal: false });
   model.complete(model.nextJob(), 'one');
   model.accept({ text: 'abcdeg', isFinal: false });
@@ -121,7 +122,7 @@ test('small revisions of a live block wait for a bigger change; its final is alw
 });
 
 test('an empty final keeps the live partial it replaces', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: 'Bonjour', isFinal: false });
   model.accept({ text: '', isFinal: true });
   assert.equal(model.segments[0].source, 'Bonjour');
@@ -129,7 +130,7 @@ test('an empty final keeps the live partial it replaces', () => {
 });
 
 test('context skips failed, dropped and provisional turns and stays bounded', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   const translate = (source, translation) => {
     model.accept({ text: source, isFinal: true });
     const job = model.nextJob();
@@ -146,7 +147,7 @@ test('context skips failed, dropped and provisional turns and stays bounded', ()
   assert.deepEqual(plain(context.at(-1)), { source: 'frase 5', translation: 'sentence 5' });
   assert.ok(context.every(turn => turn.translation));
 
-  const long = new TranslationModel();
+  const long = new TranslationModel(() => TO_ENGLISH);
   for (let i = 0; i < 3; i++) {
     long.accept({ text: 'x'.repeat(500), isFinal: true });
     long.complete(long.nextJob(), 'y'.repeat(500));
@@ -156,7 +157,7 @@ test('context skips failed, dropped and provisional turns and stays bounded', ()
 
   // A final whose redo failed still shows its provisional translation, but
   // that translates other text, so it isn't context.
-  const stale = new TranslationModel();
+  const stale = new TranslationModel(() => TO_ENGLISH);
   stale.accept({ text: 'Ich gehe', isFinal: false });
   stale.complete(stale.nextJob(), 'I go');
   stale.accept({ text: 'Ich gehe nach Hause', isFinal: true });
@@ -167,7 +168,7 @@ test('context skips failed, dropped and provisional turns and stays bounded', ()
 });
 
 test('display lines: settled bright, provisional dimmer, originals dim until translated or when shown', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   model.accept({ text: 'Guten Morgen', isFinal: true });
   model.complete(model.nextJob(), 'Good morning');
   model.accept({ text: 'Wie geht es?', isFinal: true });
@@ -195,7 +196,7 @@ test('display lines: settled bright, provisional dimmer, originals dim until tra
 });
 
 test('saved text pairs each final original with its translation', () => {
-  const model = new TranslationModel();
+  const model = new TranslationModel(() => TO_ENGLISH);
   for (const [source, translation] of [['Ciao', 'Hello'], ['Okay.', 'Okay.'], ['boh', null]]) {
     model.accept({ text: source, isFinal: true });
     const job = model.nextJob();
@@ -206,49 +207,79 @@ test('saved text pairs each final original with its translation', () => {
   assert.equal(model.savedText(), 'Ciao\n→ Hello\n\nOkay.\n\nboh\n→ (not translated)');
 });
 
-test('the user message carries earlier turns as context, then the speech', () => {
-  assert.equal(buildTranslateUserMessage('Hola', []), 'Translate this speech into English:\n<speech>Hola</speech>');
-  const message = buildTranslateUserMessage('¿Y tú?', [{ source: 'Bien', translation: 'Fine' }]);
-  assert.match(message, /context only/);
-  assert.match(message, /<speech>Bien<\/speech>\n<english>Fine<\/english>\n\nTranslate this speech/);
-  assert.ok(message.endsWith('<speech>¿Y tú?</speech>'));
-  assert.equal(buildTranslateUserMessage('こんにちは', [], 'Japanese'),
-    'Translate this Japanese speech into English:\n<speech>こんにちは</speech>');
+test('blocks of a conversation go their own way, and only those that go the same way are merged', () => {
+  const model = new TranslationModel((text, language) => language === 'ru' || /[а-я]/.test(text) ? { from: 'ru', to: 'en' } : { from: 'en', to: 'ru' });
+  model.accept({ text: 'Привет', isFinal: true });
+  model.nextJob();
+  model.accept({ text: 'Hello', isFinal: true });
+  model.accept({ text: 'there', isFinal: true });
+  model.accept({ text: 'Как дела?', isFinal: true });
+  assert.deepEqual(plain(model.segments.map(({ source, route }) => [source, route.to])), [['Привет', 'en'], ['Hello there', 'ru'], ['Как дела?', 'en']]);
 });
 
-test('Auto picks the main provider when it is multilingual, else the first one set up', () => {
-  let settings = settingsHarness({ main: 'soniox', setUp: ['elevenlabs', 'soniox'] });
-  assert.equal(settings.resolveTranslateProvider(), 'soniox');
-  assert.equal(settings.translateProviderSetting.displayValue('auto'), 'Auto (Soniox)');
+test('a live block that turns out to be the other language is translated anew', () => {
+  const model = new TranslationModel((text) => /[а-я]/.test(text) ? { from: 'ru', to: 'en' } : { from: 'en', to: 'ru' });
+  model.accept({ text: 'meeting', isFinal: false });
+  const wrong = model.nextJob();
+  assert.equal(model.accept({ text: 'meeting завтра во сколько', isFinal: false }), true, 'the request in flight is moot');
+  assert.equal(model.isActive(wrong), false);
+  assert.equal(model.nextJob().segment.route.to, 'en');
+});
 
-  settings = settingsHarness({ main: 'onboard', setUp: ['soniox', 'whisper'] });
-  assert.equal(settings.resolveTranslateProvider(), 'whisper');
+test('punctuation alone is neither translated nor saved', () => {
+  const model = new TranslationModel(() => TO_ENGLISH);
+  model.accept({ text: '…', isFinal: false });
+  assert.equal(model.nextJob(), null);
+  model.accept({ text: '...', isFinal: true });
+  assert.equal(model.nextJob(), null);
+  assert.equal(model.savedText(), '');
+});
+
+test('the prompt says where the speech goes, and in a conversation where it goes instead', () => {
+  assert.equal(buildTranslateUserMessage('Hola', [], 'English'), 'Translate this speech into English:\n<speech>Hola</speech>');
+  const message = buildTranslateUserMessage('¿Y tú?', [{ source: 'Bien', translation: 'Fine' }], 'English');
+  assert.match(message, /context only/);
+  assert.match(message, /<speech>Bien<\/speech>\n<translation>Fine<\/translation>\n\nTranslate this speech/);
+  assert.ok(message.endsWith('<speech>¿Y tú?</speech>'));
+  assert.equal(buildTranslateUserMessage('Hello', [], 'Farsi', 'English'), 'Translate this English speech into Farsi:\n<speech>Hello</speech>');
+  assert.match(translateSystemPrompt('Farsi'), /fluent Farsi .*Text that is already Farsi stays as it is\./);
+  // Neither the engine nor the letters told which of the two it is.
+  assert.equal(buildTranslateUserMessage('Hola', [], 'English', '', 'Spanish'),
+    'Translate this speech into English, or into Spanish if it is English:\n<speech>Hola</speech>');
+  assert.match(translateSystemPrompt('English', 'Spanish'), /Text that is already English goes into Spanish instead\./);
+});
+
+test('Auto transcribes any language with the main provider when it is multilingual, else the first one set up', () => {
+  const auto = (options) => settingsHarness(options).translateEngine([])?.provider ?? null;
+  assert.equal(auto({ main: 'soniox', setUp: ['elevenlabs', 'soniox'] }), 'soniox');
+  assert.equal(auto({ main: 'onboard', setUp: ['soniox', 'whisper'] }), 'whisper');
   // The main provider counts only when it is set up.
-  settings = settingsHarness({ main: 'elevenlabs', setUp: ['soniox'] });
-  assert.equal(settings.resolveTranslateProvider(), 'soniox');
-
-  settings = settingsHarness({ main: 'onboard', setUp: [] });
-  assert.equal(settings.resolveTranslateProvider(), null);
-  assert.equal(settings.translateProviderSetting.displayValue('auto'), 'Auto (none set up)');
+  assert.equal(auto({ main: 'elevenlabs', setUp: ['soniox'] }), 'soniox');
+  assert.equal(auto({ main: 'onboard', setUp: [] }), null);
+  assert.equal(settingsHarness({ main: 'soniox', setUp: ['soniox'] }).translateProviderSetting.displayValue('auto'), 'Auto (Soniox)');
+  assert.equal(settingsHarness().translateProviderSetting.displayValue('auto'), 'Auto (none set up)');
 });
 
 test('an explicit provider is used only while it is set up, and on-device ones are never offered', () => {
   const settings = settingsHarness({ main: 'soniox', setUp: ['soniox', 'whisper-server'] });
-  assert.equal(settings.resolveTranslateProvider('whisper-server'), 'whisper-server');
-  assert.equal(settings.resolveTranslateProvider('elevenlabs'), null);
+  settings.translateProviderSetting.set('whisper-server');
+  assert.deepEqual(plain(settings.translateEngine(['es', 'en'])), { provider: 'whisper-server', language: 'es,en' });
+  settings.translateProviderSetting.set('elevenlabs');
+  assert.equal(settings.translateEngine(['es']), null);
+  assert.match(settings.cannotListen('to-me'), /^ElevenLabs isn't set up/);
   assert.equal(settings.translateProviderSetting.isDisabled('elevenlabs'), true);
   assert.equal(settings.translateProviderSetting.isDisabled('auto'), false);
   assert.deepEqual(plain(settings.translateProviderSetting.values), ['auto', 'elevenlabs', 'whisper', 'soniox', 'whisper-server']);
 });
 
-test('the spoken language defaults to auto-detect and resolves to an ISO 639-1 code once chosen', () => {
+test('out of the box any language goes into English, and only naming theirs gives more directions', () => {
   const settings = settingsHarness();
-  assert.equal(settings.resolveTranslateLanguage(), '');
-  assert.equal(settings.translateLanguageSetting.displayValue('auto'), 'Auto-detect');
+  settings.translateDirectionSetting.set('both');
+  assert.deepEqual([settings.currentDirection(), settings.nextDirection()], ['to-me', 'to-me']);
+  assert.equal(settings.directionLabel('to-me'), 'Any language → English');
+  assert.deepEqual(plain(settings.spokenRoutes('to-me')), [{ from: '', to: 'en' }]);
   settings.translateLanguageSetting.set('ja');
-  assert.equal(settings.resolveTranslateLanguage(), 'ja');
-  assert.equal(settings.spokenLanguageName('ja'), 'Japanese');
-  assert.equal(settings.translateLanguageSetting.values[0], 'auto');
-  assert.ok(settings.translateLanguageSetting.values.slice(1).every(code => /^[a-z]{2}$/.test(code)));
-  assert.equal(settings.translateLanguageSetting.values.includes('en'), false, 'English is the target, not a source');
+  assert.deepEqual([settings.currentDirection(), settings.nextDirection()], ['both', 'to-them']);
+  assert.deepEqual(plain(settings.spokenRoutes('both')), [{ from: 'ja', to: 'en' }, { from: 'en', to: 'ja' }]);
+  assert.equal(settings.directionLabel('to-them'), 'English → Japanese');
 });

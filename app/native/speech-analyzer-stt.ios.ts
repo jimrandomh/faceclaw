@@ -1,5 +1,8 @@
-import { toAppleLanguage } from "./apple-languages";
+import { fromAppleLanguage, toAppleLanguage } from "./apple-languages";
 import { CLOUD_STT_SAMPLE_RATE, type CloudSttClient, type CloudSttOptions } from "./cloud-stt";
+import { joinLanguages, splitLanguages } from "../speech/languages";
+import { hasWords } from "../util/unicode-class";
+import { HeardLanguagePicker } from "./heard-language";
 import { ReconnectingSttClient } from "./reconnecting-stt";
 import { TRANSCRIPT_PAUSE_MS } from "./speech-pause";
 
@@ -28,6 +31,8 @@ type AnalyzerEvent = {
   start?: number | null;
   end?: number | null;
   speechEnd?: number | null;
+  language?: string;
+  confidence?: number | null;
 };
 
 /** Whether Apple's SpeechAnalyzer (iOS 26+, supported hardware) can run continuous capture. */
@@ -88,8 +93,18 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
   private paragraph: string[] = [];
   private paragraphEnd: number | null = null;
   private volatile = "";
+  private readonly languages: readonly string[];
+  // Several languages listened for at once: phrases come settled, one language each.
+  private readonly picker: HeardLanguagePicker | null;
+  private undecided = false;
 
-  constructor(private readonly options: CloudSttOptions) {}
+  constructor(private readonly options: CloudSttOptions) {
+    this.languages = splitLanguages(options.language).map(toAppleLanguage);
+    this.picker = this.languages.length < 2 ? null : new HeardLanguagePicker(this.languages, (text, language) => {
+      this.setUndecided(false);
+      if (text) this.options.onTranscript({ text, language: fromAppleLanguage(language), isFinal: true, paragraphBreakAfter: true });
+    });
+  }
 
   start(): void {
     if (this.native) return;
@@ -98,7 +113,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
       if (this.native === native) this.receive(JSON.parse(json));
     };
     this.native = native;
-    native.startWithLanguage(toAppleLanguage(this.options.language ?? ""));
+    native.startWithLanguage(joinLanguages(this.languages));
   }
 
   acceptPcm(pcm: Uint8Array): void {
@@ -110,7 +125,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
 
   /** A pause: it ends the paragraph once the words before it are final. */
   commitSegment(): void {
-    if (!this.native || this.finishing) return;
+    if (!this.native || this.finishing || this.picker) return;
     this.pauses.push(this.samples / CLOUD_STT_SAMPLE_RATE);
     if (this.endCompleteParagraph() && this.volatile) this.options.onTranscript({ text: this.liveText(), isFinal: false });
   }
@@ -124,6 +139,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
   stop(): void {
     const native = this.native;
     this.native = null;
+    this.picker?.stop();
     native?.cancel();
   }
 
@@ -137,9 +153,12 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
         this.options.onReady?.();
         break;
       case "transcript":
-        this.transcript(event);
+        if (this.picker) this.heard(this.picker, event);
+        else this.transcript(event);
         break;
       case "finished": {
+        this.picker?.settle();
+        this.setUndecided(false);
         const text = this.liveText();
         this.paragraph = [];
         this.volatile = "";
@@ -152,6 +171,20 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
         this.options.onError(event.message ?? "On-device transcription failed.");
         break;
     }
+  }
+
+  /** Something said in one of several languages: which one, only the finals tell. */
+  private heard(picker: HeardLanguagePicker, event: AnalyzerEvent): void {
+    const text = event.text ?? "";
+    if (event.final) picker.accept({ text, end: event.end ?? 0, language: event.language ?? "", confidence: event.confidence ?? 0 });
+    else if (hasWords(text)) this.setUndecided(true);
+  }
+
+  /** Show that words are being heard whose language isn't settled. */
+  private setUndecided(undecided: boolean): void {
+    if (undecided === this.undecided) return;
+    this.undecided = undecided;
+    this.options.onTranscript({ text: undecided ? "…" : "", isFinal: false });
   }
 
   private transcript(event: AnalyzerEvent): void {

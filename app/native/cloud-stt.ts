@@ -13,11 +13,13 @@ export type CloudSttTranscriptEvent = {
   /** Optional presentation for Transcribe only; dictation uses plain text. */
   transcribeText?: string;
   paragraphBreakAfter?: boolean;
+  /** The language it was heard as (ISO 639-1), where several were listened for and the engine says. */
+  language?: string;
 };
 
 export type CloudSttOptions = {
   apiKey: string;
-  /** Spoken language to expect (ISO 639-1); empty or absent lets the provider detect it. */
+  /** Spoken language to expect (ISO 639-1), or several (splitLanguages in speech/languages.ts); empty or absent lets the provider detect it. */
   language?: string;
   onTranscript: (event: CloudSttTranscriptEvent) => void;
   onStatus: (status: string) => void;

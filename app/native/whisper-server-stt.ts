@@ -1,3 +1,4 @@
+import { onlyLanguage } from "../speech/languages";
 import { CLOUD_STT_SAMPLE_RATE, type CloudSttClient, type CloudSttOptions } from "./cloud-stt";
 
 /**
@@ -16,7 +17,7 @@ export type WhisperServerConfig = {
   baseUrl: string;
   /** Model id to request; empty uses the first one the server lists. */
   model: string;
-  /** ISO-639-1 language code; empty lets Whisper detect it. */
+  /** ISO-639-1 language code; empty, or several (speech/languages.ts), lets Whisper detect it. */
   language: string;
 };
 
@@ -298,7 +299,7 @@ export class WhisperServerSttClient implements CloudSttClient {
 
   private async transcribe(segment: Segment, bytes: number, timeoutMs: number): Promise<string> {
     const fields: Record<string, string> = { model: this.model, response_format: "json", temperature: "0" };
-    const language = this.config.language.trim().toLowerCase();
+    const language = onlyLanguage(this.config.language);
     if (language) fields.language = language;
     const boundary = `faceclaw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const body = multipartBody(boundary, fields, wavFile(segment.chunks, bytes));

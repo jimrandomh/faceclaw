@@ -229,18 +229,20 @@ test('provider selection falls back to on-device without a key and connects the 
 });
 
 test('a spoken-language hint reaches each provider on the wire, and is left out to auto-detect', () => {
-  for (const language of ['ja', '']) {
+  // Of several languages Soniox takes them all; the others take one at most, so they find out.
+  for (const language of ['ja', '', 'ja,en']) {
+    const only = language === 'ja' ? 'ja' : null;
     const elevenlabs = harness('elevenlabs', true, { language });
-    assert.equal(new URL(elevenlabs.sockets[0].url).searchParams.get('language_code'), language || null);
+    assert.equal(new URL(elevenlabs.sockets[0].url).searchParams.get('language_code'), only);
 
     const soniox = harness('soniox', true, { language });
     soniox.open();
-    assert.deepEqual(JSON.parse(soniox.sockets[0].sent[0]).language_hints, language ? ['ja'] : undefined);
+    assert.deepEqual(JSON.parse(soniox.sockets[0].sent[0]).language_hints, language ? language.split(',') : undefined);
 
     const openai = harness('openai', true, { language });
     openai.open();
     const transcription = JSON.parse(openai.sockets[0].sent[0]).session.audio.input.transcription;
     assert.equal(transcription.model, 'gpt-realtime-whisper');
-    assert.equal(transcription.language, language || undefined);
+    assert.equal(transcription.language, only ?? undefined);
   }
 });

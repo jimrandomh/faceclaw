@@ -1,14 +1,24 @@
+import type { SpokenLanguage } from "../../speech/languages";
+import { hasWords } from "../../util/unicode-class";
 import { wrapTranscribeText } from "../transcribe/transcript-model";
 
-type TranscriptEvent = { text: string; isFinal: boolean };
+type TranscriptEvent = { text: string; isFinal: boolean; language?: string };
 
 /**
- * One block of speech (up to a pause) and its English translation. The last
+ * The language something was said in ("" when it isn't known) and the one to
+ * translate it into. `back`: in a conversation where it isn't known, what to
+ * translate it into if it turns out to be in `to`.
+ */
+export type Route = { from: SpokenLanguage | ""; to: SpokenLanguage; back?: SpokenLanguage };
+
+/**
+ * One block of speech (up to a pause) and its translation. The last
  * block may still be live, its transcript revising; it is translated
  * provisionally as it grows, then again once final if its text changed.
  */
 export type TranslationSegment = {
   source: string;
+  route: Route;
   /** Committed by the transcriber; a live block's source still revises. */
   final: boolean;
   /** The latest finished translation, of `translatedSource`. */
@@ -48,14 +58,14 @@ const PROVISIONAL_GRAY = 170;
 const ORIGINAL_GRAY = 120;
 const LIVE_GRAY = 90;
 
-function newSegment(source: string, final: boolean): TranslationSegment {
-  return { source, final, translation: "", translatedSource: null, streaming: null, failedSource: null };
+function newSegment(source: string, route: Route, final: boolean): TranslationSegment {
+  return { source, route, final, translation: "", translatedSource: null, streaming: null, failedSource: null };
 }
 
 /** Whether a block's current source still needs a translation request. */
 function wantsTranslation(segment: TranslationSegment): boolean {
   const { source, translatedSource } = segment;
-  if (!source || source === translatedSource || source === segment.failedSource) return false;
+  if (!hasWords(source) || source === translatedSource || source === segment.failedSource) return false;
   return segment.final || translatedSource === null || Math.abs(source.length - translatedSource.length) >= PROVISIONAL_MIN_CHANGE;
 }
 
@@ -71,10 +81,13 @@ export class TranslationModel {
   readonly segments: TranslationSegment[] = [];
   private active: TranslationJob | null = null;
 
+  /** `route` tells which way something said is to be translated, given the language it was heard as if that is known. */
+  constructor(private readonly route: (text: string, language?: string) => Route) {}
+
   /**
    * Take a transcript event (replace semantics within the live block).
    * Returns true when it made the request in flight moot (its block was
-   * finalized as other text, or dropped); that request is abandoned here, and
+   * finalized as other text, goes the other way, or was dropped); that request is abandoned here, and
    * the caller should cancel it.
    */
   accept(event: TranscriptEvent): boolean {
@@ -82,30 +95,51 @@ export class TranslationModel {
     const last = this.segments[this.segments.length - 1];
     const live = last && !last.final ? last : null;
     if (!event.isFinal) {
-      if (live) live.source = text;
-      else if (text) this.segments.push(newSegment(text, false));
+      if (live) {
+        live.source = text;
+        return this.reroute(live, event.language);
+      }
+      if (text) this.segments.push(newSegment(text, this.route(text, event.language), false));
       return false;
     }
     const finalText = text || live?.source || "";
     if (!live) {
-      if (finalText && !this.mergeIntoWaiting(finalText)) this.segments.push(newSegment(finalText, true));
+      const route = this.route(finalText, event.language);
+      if (finalText && !this.mergeIntoWaiting(finalText, route)) this.segments.push(newSegment(finalText, route, true));
       return false;
     }
-    const moot = this.active?.segment === live && this.active.source !== finalText;
+    let moot = this.active?.segment === live && this.active.source !== finalText;
     if (moot) this.abandonActive();
-    if (!finalText || (this.active?.segment !== live && live.translatedSource === null && this.mergeIntoWaiting(finalText, live))) {
+    live.source = finalText;
+    if (finalText) moot = this.reroute(live, event.language) || moot;
+    if (!finalText || (this.active?.segment !== live && live.translatedSource === null && this.mergeIntoWaiting(finalText, live.route, live))) {
       this.segments.pop();
       return moot;
     }
-    live.source = finalText;
     live.final = true;
     return moot;
   }
 
-  /** Take the next request to make, or null while one is in flight or nothing waits. */
-  nextJob(): TranslationJob | null {
+  /** More words can show the live block to be in the other language; true when that made the request in flight moot. */
+  private reroute(live: TranslationSegment, language?: string): boolean {
+    const before = live.route.to;
+    live.route = this.route(live.source, language);
+    if (live.route.to === before) return false;
+    live.translation = "";
+    live.translatedSource = null;
+    live.failedSource = null;
+    if (this.active?.segment !== live) return false;
+    this.abandonActive();
+    return true;
+  }
+
+  /**
+   * Take the next request to make, or null while one is in flight or nothing
+   * waits. `ready` can hold back a block that isn't to be translated yet.
+   */
+  nextJob(ready: (segment: TranslationSegment) => boolean = () => true): TranslationJob | null {
     if (this.active) return null;
-    const segment = this.segments.find((candidate) => wantsTranslation(candidate));
+    const segment = this.segments.find((candidate) => wantsTranslation(candidate) && ready(candidate));
     if (!segment) return null;
     segment.streaming = "";
     this.active = { segment, source: segment.source, context: this.contextBefore(segment) };
@@ -145,14 +179,14 @@ export class TranslationModel {
 
   /**
    * Append a final to the block before `before` (default: the end) when that
-   * block is final but still waiting for its first request. Returns whether
-   * it did.
+   * block is final, goes the same way and is still waiting for its first
+   * request. Returns whether it did.
    */
-  private mergeIntoWaiting(finalText: string, before?: TranslationSegment): boolean {
+  private mergeIntoWaiting(finalText: string, route: Route, before?: TranslationSegment): boolean {
     const index = (before ? this.segments.indexOf(before) : this.segments.length) - 1;
     const waiting = this.segments[index];
     if (!waiting?.final || waiting.translatedSource !== null || waiting.failedSource !== null) return false;
-    if (this.active?.segment === waiting) return false;
+    if (this.active?.segment === waiting || waiting.route.from !== route.from || waiting.route.to !== route.to) return false;
     waiting.source = `${waiting.source} ${finalText}`;
     return true;
   }
@@ -198,7 +232,7 @@ export class TranslationModel {
   /** Plain-text transcript for saving: each final original, then its translation. */
   savedText(): string {
     return this.segments
-      .filter((segment) => segment.final)
+      .filter((segment) => segment.final && hasWords(segment.source))
       .map((segment) => {
         const translation = segment.translation.trim();
         if (!translation && segment.failedSource === segment.source) return `${segment.source}\n→ (not translated)`;

@@ -1,6 +1,7 @@
 import { CLOUD_STT_SAMPLE_RATE, CloudSttClient, CloudSttOptions } from "./cloud-stt";
 import { openSocket, type SocketConnection } from "./socket";
 import { TimedTranscript } from "./transcript-format";
+import { splitLanguages } from "../speech/languages";
 
 /**
  * Soniox realtime speech-to-text over WebSocket.
@@ -41,6 +42,7 @@ export class SonioxSttClient implements CloudSttClient {
     const listener = {
       onOpen: () => {
         if (this.closed) return;
+        const languages = splitLanguages(this.options.language);
         // The API key rides in the config message; there is no auth header.
         this.trySendText(
           JSON.stringify({
@@ -51,7 +53,7 @@ export class SonioxSttClient implements CloudSttClient {
             num_channels: 1,
             enable_speaker_diarization: true,
             // A hint, not a restriction: other languages are still recognized.
-            ...(this.options.language ? { language_hints: [this.options.language] } : {}),
+            ...(languages.length ? { language_hints: languages } : {}),
           }),
         );
         if (this.closed) return;
