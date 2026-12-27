@@ -49,6 +49,7 @@ import {
   onAnySettingChanged,
   openAiApiKeySetting,
   shouldPopUpNewNotification,
+  statusBarNotificationIconsSetting,
   statusBarPositionSetting,
   statusBarVisibilitySetting,
   timeFormatSetting,
@@ -487,7 +488,7 @@ const SWITCHER_SWIPES: Record<
  */
 function chromeSettingsKey(): string {
   return `${batteryIndicatorSettingsKey()}|${timeFormatSetting.get()}|${uiDepth()}|${statusBarPositionSetting.get()}`
-    + `|${statusBarVisibilitySetting.get()}|${windowBorderSetting.get()}`;
+    + `|${statusBarVisibilitySetting.get()}|${windowBorderSetting.get()}|${statusBarNotificationIconsSetting.get()}`;
 }
 
 class Shell {
@@ -794,6 +795,11 @@ class Shell {
   /** True while a shell overlay (menu, dialog, voice input) is above the chrome. */
   hasOverlay(): boolean {
     return !this.stack.isAtBase();
+  }
+
+  /** Whether what the shell itself draws depends on the phone's notifications: their status bar icons, or a popup. */
+  showsNotifications(): boolean {
+    return statusBarNotificationIconsSetting.get() || this.hasOverlay();
   }
 
   /** The window whose sidebar icon is at screen (x, y), for mirror touches. */

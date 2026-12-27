@@ -988,7 +988,7 @@ export class IosPreviewController {
   }
   private bindCommunicator(communicator: FaceclawCommunicatorBridge): void {
     const notifications = new AncsClient(packet => communicator.writeRawToRight(packet), (key, popup) => {
-      iosNotificationsChanged(key, popup); this.requestShellRender()
+      iosNotificationsChanged(key, popup); if (shell.showsNotifications()) this.requestShellRender()
     }, message => this.logBluetooth('ANCS: ' + message))
     this.notifications = notifications
     bindIosNotifications(notifications)

@@ -19,6 +19,7 @@ import {
   glassesModelName,
   phoneBatteryVisibilitySetting,
   ringBatteryVisibilitySetting,
+  statusBarNotificationIconsSetting,
   watchBatteryVisibilitySetting,
   type AppSwitcherPosition,
   type BatteryIndicatorVisibility,
@@ -966,13 +967,9 @@ export class ShellChromeLayer implements Layer {
    */
   private rowStatusItems(state: ShellChromeState): RowStatusItem[] {
     const items: RowStatusItem[] = [];
-    const { icons, keys, stale } = readActiveNotificationIcons(ALL_NOTIFICATIONS, renderPassAllowsStaleData());
-    if (stale) {
-      noteStaleDataUsed();
-    }
-    icons.forEach((icon, index) => items.push({
+    statusNotifications(ALL_NOTIFICATIONS).forEach(({ icon, item }) => items.push({
       kind: "notification", width: icon.width,
-      draw: (image, x, top) => this.drawStatusIcon(image, state, notificationItem(keys[index]), icon, x, top),
+      draw: (image, x, top) => this.drawStatusIcon(image, state, item, icon, x, top),
     }));
     for (const tray of state.trayIcons) {
       items.push({ kind: "tray", width: tray.icon.width, draw: (image, x, top) => this.drawTrayIcon(image, state, tray, x, top) });
@@ -1093,15 +1090,8 @@ export class ShellChromeLayer implements Layer {
     const iconsX = clockX + Math.ceil(font.measureText(clock)) + 16;
     const iconStep = notificationIconStep();
     const maxIcons = Math.max(0, ((trayLeft - NOTIFICATIONS_GAP - iconsX) / iconStep) | 0);
-    if (maxIcons > 0) {
-      const { icons, keys, stale } = readActiveNotificationIcons(maxIcons, renderPassAllowsStaleData());
-      if (stale) {
-        noteStaleDataUsed();
-      }
-      for (let index = 0; index < icons.length; index++) {
-        this.drawStatusIcon(image, state, notificationItem(keys[index]), icons[index]!, iconsX + index * iconStep, barTop);
-      }
-    }
+    statusNotifications(maxIcons).forEach(({ icon, item }, index) =>
+      this.drawStatusIcon(image, state, item, icon, iconsX + index * iconStep, barTop));
   }
 
   /**
@@ -1382,6 +1372,16 @@ type Rect = { x: number; y: number; width: number; height: number };
  * where the icons do, so their own tops don't say which row).
  */
 type StatusEntry = Rect & StatusItem & { rowTop: number };
+
+/** The notification icons the status bar shows, at most `maxIcons`; none are read while the setting hides them. */
+function statusNotifications(maxIcons: number): { icon: GrayImage; item: StatusItem | null }[] {
+  if (maxIcons <= 0 || !statusBarNotificationIconsSetting.get()) return [];
+  const { icons, keys, stale } = readActiveNotificationIcons(maxIcons, renderPassAllowsStaleData());
+  if (stale) {
+    noteStaleDataUsed();
+  }
+  return icons.map((icon, index) => ({ icon, item: notificationItem(keys[index]) }));
+}
 
 /** A notification's status item, if its icon came with a key. */
 function notificationItem(key: string | undefined): StatusItem | null {

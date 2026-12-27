@@ -757,6 +757,14 @@ export function shouldPopUpNewNotification(packageName: string): boolean {
   return newNotificationDisplaySetting.get() !== "off" && shouldShowNotificationOnGlasses(packageName);
 }
 
+export const statusBarNotificationIconsSetting = new ConfigSettingBoolean({
+  id: "status-bar-notification-icons",
+  label: "Icons in status bar",
+  storageKey: "display.statusBarNotificationIcons",
+  defaultValue: true,
+  description: "Show an icon in the status bar for each app with notifications.",
+});
+
 export const lockScreenEnabledSetting = new ConfigSettingBoolean({
   id: "lock-screen-enabled",
   label: "Enable lock screen",

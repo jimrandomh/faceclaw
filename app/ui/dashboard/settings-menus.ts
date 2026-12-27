@@ -29,6 +29,7 @@ import { shell } from "../shell/shell";
 import {
   anthropicApiKeySetting,
   appSwitcherPositionSetting,
+  statusBarNotificationIconsSetting,
   statusBarPositionSetting,
   statusBarVisibilitySetting,
   windowBorderSetting,
@@ -173,6 +174,7 @@ function settingsSections(): SettingsSection[] {
       label: NOTIFICATIONS_SETTINGS_SECTION,
       items: [
         enumSettingMenuItem(newNotificationDisplaySetting),
+        toggleSettingMenuItem(statusBarNotificationIconsSetting),
         notificationFilterMenuItem(),
       ],
     },
