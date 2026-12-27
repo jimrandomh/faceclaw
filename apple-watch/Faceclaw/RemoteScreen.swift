@@ -54,9 +54,8 @@ struct RemoteScreen: View {
         )
         .digitalCrownAccessory(.hidden)
         .onChange(of: crownValue) { old, new in
-            // A jump across the whole range is the value wrapping, not a turn.
-            let delta = new - old
-            if abs(delta) < Self.crownRange { pad.crownTurned(by: delta) }
+            // The short way round, for when the value wrapped.
+            pad.crownTurned(by: (new - old).remainder(dividingBy: 2 * Self.crownRange))
         }
         // A touch-up also clears this, which arrives late enough to fall inside the next
         // touch of a quick double-tap; the pad checks which touch it's being told about.
@@ -180,8 +179,12 @@ struct RemoteScreen: View {
         link.sendText(trimmed)
     }
 
-    /** Far more detents than a session will ever turn; only the changes matter. */
-    private static let crownRange = 1_000_000.0
+    /**
+     The value wraps, so this only has to exceed any single turn. Keep it small: watchOS
+     uses memory for every detent in the range, and with a million each way the first turn
+     took 315 MB and got the app killed.
+     */
+    private static let crownRange = 100.0
 }
 
 private struct TrayButton: View {
