@@ -8,15 +8,21 @@ import { type Menu } from "../menu-core";
 import { createInputDialogMenu, paintInputDialog, type InputDialogRow } from "./input-dialog";
 // After native recognition finishes, a cloud final can still trail in.
 const FOLLOWUP_FINALIZE_TIMEOUT_MS = 1200;
+/** How long the dialog says why there is nothing to send before it closes by itself. */
+const NOTICE_MS = 2000;
+/** A click this soon after the microphone comes on, with no words heard, is a stray one. */
+const STRAY_CLICK_MS = 1500;
+const NOTHING_HEARD_NOTICE = "Nothing heard.";
 /** The capture hint while the press that started this utterance is still held. */
 const HELD_PRESS_HINT = "Release when done";
 
 /**
  * "capturing" records the first utterance. From the send / Continue / Discard
  * menu, "continuing" records a follow-up (click-to-finish or hold to talk).
- * "refining" streams the merged text, then returns to "menu".
+ * "refining" streams the merged text, then returns to "menu". "notice" says why
+ * a capture to be sent by itself had nothing to send, then closes.
  */
-type VoicePhase = "capturing" | "menu" | "continuing" | "refining";
+type VoicePhase = "capturing" | "menu" | "continuing" | "refining" | "notice";
 
 /** A menu row; dim rows still take clicks, and onSelect decides what they do. */
 type VoiceMenuRow = InputDialogRow & { onSelect: () => void };
@@ -86,6 +92,10 @@ export class VoiceInputLayer implements Layer {
   private status = "Starting microphone...";
   /** Mirrors the bridge: only true while audio is actually being transcribed. */
   private listening = false;
+  private listeningSinceMs: number | null = null;
+  /** The problem that ended the capture, if one did. */
+  private failure = "";
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bridge guidance shown in place of the empty transcript (e.g. "check your phone"). */
   private detail = "";
   // The active utterance. displayText() is what the dialog shows and what
@@ -146,9 +156,10 @@ export class VoiceInputLayer implements Layer {
     this.unsubscribeTranscript = voiceControlBridge.onTranscript((event) => this.onTranscript(event));
     this.unsubscribeStatus = voiceControlBridge.onStatus((state) => {
       // The refine stage owns the status line ("Refining...", error text).
-      if (this.phase === "refining") return;
+      if (this.phase === "refining" || this.phase === "notice") return;
       this.status = state.status;
       this.listening = state.listening;
+      if (state.listening) this.listeningSinceMs ??= Date.now();
       this.detail = state.detail;
       this.actions.requestRender();
     });
@@ -191,12 +202,13 @@ export class VoiceInputLayer implements Layer {
     }
     this.capturing = false;
     this.phase = "menu";
+    this.failure = this.inProgress ? "" : this.status;
     if (this.autoSend && this.sendTargets.length) {
       // Skip-confirmation (wakeword): send to the default target as soon as the
       // transcript finalizes, or after a short wait for the trailing final.
       this.pendingAutoSend = true;
-      this.status = "Sending...";
-    } else if (this.status.endsWith("...")) {
+      this.status = this.failure || "Sending...";
+    } else if (this.inProgress) {
       // A progress status ("Starting microphone...", "Listening...") gives
       // way to the menu prompt; an error (ending in ".") stays visible.
       this.status = "Send, continue, or discard?";
@@ -247,10 +259,26 @@ export class VoiceInputLayer implements Layer {
       this.dismiss();
       target.onSend(text);
     } else {
-      // Nothing heard; fall back to the menu so the user can retry or discard.
-      this.status = "Send, continue, or discard?";
-      this.actions.requestRender();
+      this.showNotice(this.failure || NOTHING_HEARD_NOTICE);
     }
+  }
+
+  private showNotice(notice: string): void {
+    this.phase = "notice";
+    this.status = notice;
+    this.noticeTimer = setTimeout(() => this.dismiss(), NOTICE_MS);
+    this.actions.requestRender();
+  }
+
+  /** Progress statuses ("Starting microphone...", "Listening...") end in "..."; problems don't. */
+  private get inProgress(): boolean {
+    return this.status.endsWith("...");
+  }
+
+  /** Whether a click comes too soon to mean "done": the microphone is only just on, and no words were heard. */
+  private isStrayClick(): boolean {
+    if (this.displayText() || !this.inProgress) return false;
+    return this.listeningSinceMs === null || Date.now() - this.listeningSinceMs < STRAY_CLICK_MS;
   }
 
   private get continuationStatus(): "ready" | "busy" | "needs-key" {
@@ -290,10 +318,10 @@ export class VoiceInputLayer implements Layer {
     if (inMenu) this.menu.setItems(this.menuRows());
     paintInputDialog(image, {
       title: this.capturing && this.listening ? "Voice ●" : "Voice",
-      status: this.stoppingCapture ? "Finishing transcription..." : this.status,
+      status: this.phase === "notice" ? "" : this.stoppingCapture ? "Finishing transcription..." : this.status,
       text: this.displayText() || this.placeholderText(),
       menu: inMenu ? this.menu : null,
-      hint: inMenu ? undefined : this.hintText(),
+      hint: inMenu || this.phase === "notice" ? undefined : this.hintText(),
     });
     return image;
   }
@@ -303,7 +331,7 @@ export class VoiceInputLayer implements Layer {
       case "capturing":
         if (event.type === "double-click") {
           this.dismiss();
-        } else if (this.clickEndsCapture && event.type === "click") {
+        } else if (this.clickEndsCapture && event.type === "click" && !this.isStrayClick()) {
           this.endCapture();
         }
         return;
@@ -321,6 +349,9 @@ export class VoiceInputLayer implements Layer {
         return;
       case "menu":
         this.handleMenuInput(event);
+        return;
+      case "notice":
+        if (event.type === "click" || event.type === "double-click") this.dismiss();
         return;
     }
   }
@@ -456,6 +487,10 @@ export class VoiceInputLayer implements Layer {
       clearTimeout(this.autoSendTimer);
       this.autoSendTimer = null;
     }
+    if (this.noticeTimer !== null) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
     this.pendingAutoSend = false;
     this.refineHandle?.cancel();
     this.refineHandle = null;
@@ -485,6 +520,8 @@ export class VoiceInputLayer implements Layer {
         return "Refining...";
       case "menu":
         return "(no speech detected)";
+      case "notice":
+        return this.status;
     }
   }
 

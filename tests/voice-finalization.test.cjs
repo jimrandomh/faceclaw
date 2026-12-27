@@ -197,11 +197,11 @@ test('closing while native recognition is pending never schedules a fallback or 
   assert.equal(env.timers(), 0);
 });
 
-test('failed or empty native captures return to the menu without sending', async () => {
+test('failed or empty native captures say so without sending', async () => {
   const env = dialog({ autoSend: true });
   env.layer.endCapture(); await env.complete(); env.timeout();
   assert.deepEqual(env.sent, []);
-  assert.equal(env.frame().status, 'Send, continue, or discard?');
+  assert.equal(env.frame().text, 'Nothing heard.');
 });
 
 test('cloud fallback and a synchronous final still send exactly once', () => {
