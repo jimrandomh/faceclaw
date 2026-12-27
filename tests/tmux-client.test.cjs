@@ -34,10 +34,11 @@ test('hostCommand keeps scripts portable across login shells', () => {
   assert.equal(tmux.hostCommand('echo hi'), "exec /bin/sh -c 'echo hi'");
   assert.throws(() => tmux.hostCommand("echo 'hi'"));
   assert.throws(() => tmux.hostCommand('echo \\\\'));
-  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5')]) {
+  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5'), tmux.endCommand('%12')]) {
     assert.match(command, /^exec \/bin\/sh -c '[^']*'$/);
   }
   assert.throws(() => tmux.viewerCommand('work'));
+  assert.throws(() => tmux.endCommand('%1; kill-server'));
   assert.throws(() => tmux.launchCommand('rm -rf ~; echo $HOME'));
 });
 
@@ -171,6 +172,12 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
     const launched = await control.launchSession('shell');
     assert.match(launched, /^%\d+$/);
     await waitFor(() => control.state().sessions.some((s) => s.socket === launched), 'launched pane in listing');
+
+    // Ending a pane takes its session along; one already gone counts as ended.
+    await control.endSession(launched);
+    await waitFor(() => !control.state().sessions.some((s) => s.socket === launched), 'ended pane out of the listing');
+    await control.endSession(launched);
+    assert.deepEqual(control.state().sessions.map((s) => s.socket), ['%0']);
 
     // View the original pane.
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });

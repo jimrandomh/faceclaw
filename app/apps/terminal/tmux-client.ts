@@ -78,7 +78,7 @@ export type TmuxClientOptions = {
 
 const POLL_INTERVAL_S = 2;
 const BELL_HOOK_INDEX = 7091;
-const LAUNCH_TIMEOUT_MS = 15_000;
+const HOST_COMMAND_TIMEOUT_MS = 15_000;
 const SUBMIT_DELAY_MS = 150;
 // send-keys -H takes one argument per byte; keep command lines modest.
 const SEND_KEYS_CHUNK_BYTES = 256;
@@ -201,6 +201,12 @@ export function launchCommand(preset: string): string {
   return hostCommand(
     `${locateTmux()}; ${utf8Locale()}; exec "$T" -u new-session -d -P -F "FACECLAW-LAUNCHED #{pane_id} #{session_id}"${command ? ` "${command}"` : ""}`,
   );
+}
+
+/** Ends whatever runs in a pane, and its window and session with the last pane of each. */
+export function endCommand(paneId: string): string {
+  if (!/^%\d+$/.test(paneId)) throw new Error(`bad tmux pane id ${paneId}`);
+  return hostCommand(`${locateTmux()}; "$T" -u kill-pane -t "${paneId}" && echo FACECLAW-ENDED`);
 }
 
 // ---- parsing helpers ----
@@ -554,6 +560,17 @@ export class TmuxClient {
   }
 
   launchSession(preset: string): Promise<string> {
+    return this.runOnHost(`Launch of "${preset}"`, () => launchCommand(preset), /^FACECLAW-LAUNCHED (%\d+) \$\d+$/);
+  }
+
+  async endSession(paneId: string): Promise<void> {
+    // Already gone is as good as ended.
+    if (this.phase === "connected" && !this.rows.has(paneId)) return;
+    await this.runOnHost("Ending the session", () => endCommand(paneId), /^FACECLAW-ENDED()$/);
+  }
+
+  /** Run a command on the host; resolves to what `done` captures from the line that says it worked. */
+  private runOnHost(what: string, makeCommand: () => string, done: RegExp): Promise<string> {
     return new Promise((resolve, reject) => {
       if (this.phase !== "connected" && this.phase !== "attached") {
         reject(new Error("Not connected to tmux."));
@@ -561,7 +578,7 @@ export class TmuxClient {
       }
       let command: string;
       try {
-        command = launchCommand(preset);
+        command = makeCommand();
       } catch (error) {
         reject(error);
         return;
@@ -569,24 +586,24 @@ export class TmuxClient {
       let settled = false;
       let channel: LineChannel | null = null;
       const errors: string[] = [];
-      const finish = (error: Error | null, paneId?: string) => {
+      const finish = (error: Error | null, result?: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         channel?.close();
         if (error) reject(error);
-        else resolve(paneId!);
+        else resolve(result!);
       };
-      const timer = setTimeout(() => finish(new Error(`Launch of "${preset}" timed out.`)), LAUNCH_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(new Error(`${what} timed out.`)), HOST_COMMAND_TIMEOUT_MS);
       channel = this.options.openChannel(command, {
         onOpen: () => {},
         onLine: (line) => {
-          const match = /^FACECLAW-LAUNCHED (%\d+) (\$\d+)$/.exec(line);
+          const match = done.exec(line);
           if (match) finish(null, match[1]);
           else if (line === "FACECLAW-NO-TMUX") finish(new Error("tmux is not installed on the host."));
         },
         onStderr: (line) => errors.push(line),
-        onClosed: () => finish(new Error(errors.join(" ") || `Launch of "${preset}" failed.`)),
+        onClosed: () => finish(new Error(errors.join(" ") || `${what} failed.`)),
         onFailure: (message) => finish(new Error(message)),
       });
       if (settled) channel.close();
