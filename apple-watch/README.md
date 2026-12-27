@@ -20,6 +20,13 @@ standalone app: without Faceclaw on the iPhone it only tells you to install it.
 | turn the crown | previous / next; clockwise is previous. Don't count on it: on a real watch the crown has triggered watchOS's own actions instead of reaching the app. Sensitivity is in the watch's own settings. |
 | the Double Tap hand gesture (Series 9, Ultra 2, SE 3 and later, watchOS 11) | select |
 
+A swipe is sent once the finger has moved far enough, before it lifts. The watch buzzes as
+a tap lifts, but the tap itself is sent 0.3 s later, once it can't be a double-tap. To send
+it at once, turn off **Double tap for back** in the watch app's Settings: go back with a
+swipe left instead. Tap-then-hold is off with it, so to reach the context menu, set the
+phone's Settings > Gestures > Long press to open it. While the glasses' display is off or
+locked, double-tap works either way.
+
 Swipe up from the bottom edge to reveal the buttons, and down from them to hide them:
 
 - **Assistant** — ask from the wrist using the system text sheet, which offers
