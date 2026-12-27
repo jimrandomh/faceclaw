@@ -34,6 +34,8 @@
   <string>Faceclaw shows what is playing in Apple Music on your glasses, controls playback, and lets you browse and play your music library from the glasses.</string>
   <key>NSLocationWhenInUseUsageDescription</key>
   <string>Faceclaw uses your location for local weather, turn-by-turn navigation, and true north on the glasses compass.</string>
+  <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+  <string>Always lets you start navigation from your glasses while the phone is locked. Faceclaw only follows your location while a route or the map is running.</string>
   <key>NSLocationTemporaryUsageDescriptionDictionary</key>
   <dict><key>Navigation</key><string>Precise location lets Faceclaw follow your route and show upcoming turns on your glasses.</string></dict>
   <key>UIBackgroundModes</key>

@@ -146,6 +146,8 @@ export type WorkerAppReply =
       menuOpen: boolean;
       claimsLongPress: boolean;
     }
+  /** Hold off the screen timeout while this window is in front, or stop (see ShellWindow.keepsScreenOn). */
+  | { type: "set-keeps-screen-on"; windowId: string; on: boolean }
   | {
       /** Open or focus the Settings app, optionally jumping to a section. */
       type: "open-settings";
@@ -279,6 +281,8 @@ export class WorkerAppHost {
   private readonly windowIconActivity = new Map<string, IconActivity>();
   /** What each window does with the hold gestures, as last reported (see set-window-gestures). */
   private readonly windowGestures = new Map<string, { menuOpen: boolean; claimsLongPress: boolean }>();
+  /** Windows that asked to keep the screen on (see set-keeps-screen-on). */
+  private readonly windowsKeepingScreenOn = new Set<string>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private nextCallSerial = 1;
   /**
@@ -409,6 +413,10 @@ export class WorkerAppHost {
           });
           if (message.menuOpen) shell.noteContextMenuOpened(message.windowId);
           break;
+        case "set-keeps-screen-on":
+          if (message.on && this.openWindows.has(message.windowId)) this.windowsKeepingScreenOn.add(message.windowId);
+          else this.windowsKeepingScreenOn.delete(message.windowId);
+          break;
         case "open-settings":
           this.options.openSettings(message.section);
           break;
@@ -526,10 +534,12 @@ export class WorkerAppHost {
       layoutSize: () => viewport,
       contextMenuOpen: () => this.windowGestures.get(spec.windowId)?.menuOpen ?? false,
       claimsLongPress: () => this.windowGestures.get(spec.windowId)?.claimsLongPress ?? false,
+      keepsScreenOn: () => this.windowsKeepingScreenOn.has(spec.windowId),
       close: () => {
         if (closed) return;
         closed = true;
         this.openWindows.delete(spec.windowId);
+        this.windowsKeepingScreenOn.delete(spec.windowId);
         if (!this.openWindows.size) this.options.navigationSensors?.stop();
         this.windowGestures.delete(spec.windowId);
         this.windowIconActivity.delete(spec.windowId);
