@@ -1,31 +1,39 @@
-/** What the app needs from a trip under way. */
+/** What the app needs from a trip under way, on the road or by public transport. */
 import type { TrackedLocation, TrackingActivity } from "../../native/location-types";
 import type { NavigateError } from "./navigate-error";
-import type { Place, Point, Route, TravelMode, Turn } from "./route-types";
+import type { Place, Point, RoadMode, Route, TravelMode, Turn } from "./route-types";
+import type { Departure, RideLeg, TransitTrip, Vehicle } from "./transit";
 
 /** What the guidance screen shows; the times are timestamps. */
 export type Guidance =
   | {
-      kind: "turn"; mode: TravelMode; turn: Turn; exit: number | null; meters: number;
+      kind: "turn"; mode: RoadMode; turn: Turn; exit: number | null; meters: number;
       /** The street or place to look for, else what to do. */
       label: string;
       /** The turn right after, when it follows too closely to wait. */
       following: Turn | null;
       remainingMeters: number; remainingSec: number;
+      /** The bus or train this walk leads to. */
+      ride: RideLeg | null;
       /** "No GPS" and the like, or "". */
       note: string;
     }
+  | { kind: "wait"; ride: RideLeg; arriveMs: number }
+  | { kind: "ride"; ride: RideLeg; stopsLeft: number; getOff: "later" | "next" | "now"; arriveMs: number }
   | { kind: "message"; title: string; hint: string }
   | { kind: "arrived" };
 
 /** A row of the list of what is still to come. */
-export type StepRow = { turn: Turn; label: string; meters: number };
+export type StepRow =
+  | { kind: "turn"; turn: Turn; label: string; meters: number }
+  | { kind: "walk"; label: string; meters: number; seconds: number }
+  | { kind: "ride"; vehicle: Vehicle; ride: RideLeg };
 
 /** The line to draw on the map, and the part of it already behind. */
 export type TripLine = {
   coordinates: readonly Point[];
   alongMeters: number;
-  /** Where the turns are. */
+  /** Where the turns are, or the stops. */
   marks: readonly Point[];
   position: Point | null;
 };
@@ -51,8 +59,10 @@ export interface Trip {
 /** What a trip asks of the world outside; a test stands in for it. */
 export type TripServices = {
   now: () => number;
-  findRoutes: (from: Point, to: Point, mode: TravelMode) => Promise<Route[]>;
-  roadSeconds: (from: Point, to: Point, mode: TravelMode) => Promise<number>;
+  findRoutes: (from: Point, to: Point, mode: RoadMode) => Promise<Route[]>;
+  roadSeconds: (from: Point, to: Point, mode: RoadMode) => Promise<number>;
+  planTransit: (from: Point, to: Point) => Promise<TransitTrip[]>;
+  fetchDeparture: (ride: RideLeg) => Promise<Departure | null>;
   /** The screen shows something new. */
   changed: () => void;
   /** Worth lighting up a dark display for. */

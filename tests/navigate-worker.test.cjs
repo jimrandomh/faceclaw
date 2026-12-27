@@ -22,7 +22,7 @@ async function app({ settings = {}, configured = true } = {}) {
     mapsProblem: () => (configured ? null : new errors.NavigateError('needs-token')),
     searchPlaces: async (query) => { asked.push(query); return [{ name: 'Museum', address: '1 Pine St', longitude, latitude, distanceMeters: 1200 }]; },
     findRoutes: async (from, _to, mode) => routedFrom.push(from) && parse.parseRoutes(JSON.stringify({ routes: [mapsRoute(CITY, { seconds: { walk: 900, bike: 400, drive: 300 }[mode] })] }), mode),
-    roadSeconds: async () => 300,
+    transitSeconds: async () => 700, roadSeconds: async () => 300,
   };
   const env = shellEnv({ settings, globals, native: {
     'native/active-display': { getActiveDisplay: () => ({ submitSurfaceFrame: (_pixels, _surface, _x, _y, width, height) => { frames.push([width, height]); } }) },
@@ -35,6 +35,8 @@ async function app({ settings = {}, configured = true } = {}) {
   } });
   const parse = env.load('apps/navigate/mapkit-parse');
   const errors = env.load('apps/navigate/navigate-error');
+  const transit = env.load('apps/navigate/transit');
+  transit.fetchDeparture = async () => null;
   env.load('apps/navigate/navigate-app.worker');
   const send = async (message) => { globals.onmessage({ data: message }); await flush(); };
   const viewport = env.load('ui/shell/geometry').appViewport('min', 'navigate');
@@ -42,7 +44,7 @@ async function app({ settings = {}, configured = true } = {}) {
   await send({ type: 'foreground', windowId: WINDOW, foreground: true, focused: true });
   let call = 0;
   const h = {
-    env, posts, gps, compass, maps, asked, routedFrom, frames, errors, send,
+    env, posts, gps, compass, maps, asked, routedFrom, frames, errors, transit, send,
     say: (text) => send({ type: 'text-input', windowId: WINDOW, text }),
     press: async (...types) => { for (const type of types) await send({ type: 'input', windowId: WINDOW, event: { type }, frameId: 1, focused: true }); },
     tool: async (name, args = {}) => {
@@ -162,6 +164,13 @@ test('going back while something loads drops it', async (t) => {
   let answer; h.maps.searchPlaces = () => new Promise((resolve) => { answer = resolve; });
   await h.say('museum'); await h.press('double-click'); answer([]); await flush();
   await h.press('double-click'); assert.equal(h.of('yield-focus').length, 1, 'home again, no late error page');
+});
+
+test('public transport is only looked up when it is opened', async (t) => {
+  const h = await app(); t.after(h.close);
+  let plans = 0; h.transit.planTransit = async () => { plans++; throw new h.errors.NavigateError('no-transit'); };
+  await h.fix(START); await h.say('museum'); assert.equal(plans, 0);
+  assert.equal((await h.tool('start_route', { query: 'museum', profile: 'transit' })).error, 'No bus or train'); assert.equal(plans, 1);
 });
 
 test('home is a name to go to', async (t) => {

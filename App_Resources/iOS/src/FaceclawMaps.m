@@ -43,6 +43,7 @@ static MKDirections *Directions(NSString *mode, MKMapItem *source, MKMapItem *de
     request.destination = destination;
     request.requestsAlternateRoutes = alternatives;
     if ([mode isEqualToString:@"drive"]) request.transportType = MKDirectionsTransportTypeAutomobile;
+    else if ([mode isEqualToString:@"transit"]) request.transportType = MKDirectionsTransportTypeTransit;
     else if ([mode isEqualToString:@"bike"]) request.transportType = MKDirectionsTransportTypeCycling;
     else request.transportType = MKDirectionsTransportTypeWalking;
     return [[MKDirections alloc] initWithRequest:request];
@@ -114,7 +115,9 @@ static NSArray<NSNumber *> *FlatPoints(MKPolyline *line) {
     MKDirections *directions = Directions(mode, MapItem(fromLatitude, fromLongitude), MapItem(toLatitude, toLongitude), NO);
     [directions calculateETAWithCompletionHandler:^(MKETAResponse *response, NSError *error) {
         if (!response) { Answer(completion, @{@"error": ErrorCode(error)}); return; }
-        Answer(completion, @{@"seconds": @(response.expectedTravelTime)});
+        // Until arrival, so that waiting for the first train counts.
+        NSTimeInterval seconds = response.expectedArrivalDate ? response.expectedArrivalDate.timeIntervalSinceNow : 0;
+        Answer(completion, @{@"seconds": @(MAX(seconds, response.expectedTravelTime))});
     }];
 }
 

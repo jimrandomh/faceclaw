@@ -5,7 +5,7 @@ export type MapsPoint = { latitude: number; longitude: number }
 /** A question for Apple Maps, which only the main thread may ask (FaceclawMaps.h). */
 export type MapsQuery =
   | { kind: 'search'; query: string; near: MapsPoint; radiusMeters: number }
-  | { kind: 'routes' | 'travel-time'; mode: 'walk' | 'drive' | 'bike'; from: MapsPoint; to: MapsPoint }
+  | { kind: 'routes' | 'travel-time'; mode: 'walk' | 'drive' | 'bike' | 'transit'; from: MapsPoint; to: MapsPoint }
 
 export type NavigationSensorRequest =
   | { action: 'start'; id: number; intervalMs: number; activity?: TrackingActivity }

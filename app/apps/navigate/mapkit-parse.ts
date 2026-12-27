@@ -3,10 +3,10 @@ import { feedText } from "./feed-text";
 import { bendAt, cumulativeMeters, haversineMeters } from "./geo";
 import { readInstruction } from "./instruction";
 import { isNavigateErrorCode, NavigateError } from "./navigate-error";
-import type { Maneuver, Place, Point, TravelMode, Route } from "./route-types";
+import type { Maneuver, Place, Point, RoadMode, Route } from "./route-types";
 
 /** How far around a junction to look for which way the road goes: wider roads are drawn with longer curves. */
-const BEND_REACH_M: Record<TravelMode, number> = { walk: 12, bike: 18, drive: 30 };
+const BEND_REACH_M: Record<RoadMode, number> = { walk: 12, bike: 18, drive: 30 };
 
 /** Two steps closer than this can belong to one junction. */
 const SAME_JUNCTION_M = 30;
@@ -54,13 +54,13 @@ export function parseSeconds(json: string): number {
   return amount(read(json).seconds);
 }
 
-export function parseRoutes(json: string, mode: TravelMode): Route[] {
+export function parseRoutes(json: string, mode: RoadMode): Route[] {
   const routes = list(read(json).routes).map((route) => parseRoute(route, mode)).filter((route): route is Route => route !== null);
   if (!routes.length) throw new NavigateError("no-route");
   return routes;
 }
 
-function parseRoute(route: Json, mode: TravelMode): Route | null {
+function parseRoute(route: Json, mode: RoadMode): Route | null {
   const coordinates: Point[] = [];
   /** An instruction belongs to the END of its step: the step is the way up to it. */
   const ends: { instruction: string; index: number }[] = [];

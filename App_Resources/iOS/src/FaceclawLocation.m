@@ -133,10 +133,14 @@
     self.activity = activity;
     if (self.running && !self.once) [self configureForActivity];
 }
+/** Lower accuracy than a turn needs saves battery while someone else does the driving. */
 - (void)configureForActivity {
     BOOL driving = [self.activity isEqualToString:@"drive"];
-    self.manager.desiredAccuracy = driving ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest;
-    self.manager.activityType = driving ? CLActivityTypeAutomotiveNavigation : CLActivityTypeFitness;
+    BOOL riding = [self.activity isEqualToString:@"ride"];
+    self.manager.desiredAccuracy = driving ? kCLLocationAccuracyBestForNavigation
+        : riding ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyBest;
+    self.manager.activityType = driving ? CLActivityTypeAutomotiveNavigation
+        : riding ? CLActivityTypeOtherNavigation : CLActivityTypeFitness;
 }
 /** While Using permission only lets a stream start with the app in front; once started it goes on behind the lock screen. */
 - (BOOL)mustWaitForForeground {

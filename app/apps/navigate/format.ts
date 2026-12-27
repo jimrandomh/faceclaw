@@ -40,6 +40,11 @@ export function formatDuration(seconds: number): string {
   return `${Math.floor(minutes / MINUTES_PER_HOUR)} h${rest ? ` ${rest}` : ""}`;
 }
 
+/** Whole minutes from now until a time, never negative; the minute under way doesn't count. */
+export function minutesUntil(atMs: number, nowMs: number): number {
+  return Math.max(0, Math.floor((atMs - nowMs) / 60_000));
+}
+
 export function formatTime(atMs: number): string {
   return formatClockTime(new Date(atMs));
 }

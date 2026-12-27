@@ -14,7 +14,7 @@
 @property(nonatomic, copy) void (^eventHandler)(NSString *json);
 - (void)startOnce;
 /**
- * activity: "drive", "bike" or "walk", navigation's travel mode.
+ * activity: "drive", "bike" or "walk" (navigation's travel mode), or "ride" for a passenger.
  * A stream asked for behind a locked phone with only While Using permission can't start:
  * it reports {"waiting":"open-phone"} and starts by itself once the app is opened.
  */

@@ -12,7 +12,7 @@ export const NAVIGATE_TOOLS: ToolSpec[] = [
         query: { type: "string", description: "Destination to search for, e.g. 'Golden Gate Park' or '410 Townsend St'." },
         profile: {
           type: "string",
-          enum: ["driving", "walking", "cycling"],
+          enum: ["driving", "walking", "cycling", "transit"],
           description: "Travel mode (default: the one used last, else driving).",
         },
       },

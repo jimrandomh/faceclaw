@@ -8,11 +8,12 @@ import { getDefaultLargeFont, getDefaultMediumFont, getDefaultSmallFont } from "
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { centeredTextY, textInkBounds } from "../../ui/metrics";
 import { paddedRect, type Viewport } from "../../ui/viewport";
-import { distanceParts, formatDistance, formatDuration, formatTime } from "./format";
+import { distanceParts, formatDistance, formatDuration, formatTime, minutesUntil } from "./format";
 import { drawTurn, ROUNDABOUT_CENTER } from "./maneuver-icons";
 import type { Area } from "./route-map";
 import type { Turn } from "./route-types";
-import { drawTravelIcon, type TravelIcon } from "./travel-icons";
+import type { RideLeg } from "./transit";
+import { drawTravelIcon, VEHICLE_ICONS, type TravelIcon } from "./travel-icons";
 import type { Guidance } from "./trip";
 
 export const BRIGHT = 250;
@@ -103,6 +104,8 @@ export type ListPage = {
   title: string;
   /** Beside the title: where it is, or that it is still loading. */
   detail?: string;
+  /** Below the list, for a source that wants naming. */
+  footer?: string;
   /** Drawn in the right part of the page, e.g. the route picked. */
   preview?: (area: Area) => void;
 };
@@ -125,8 +128,9 @@ export function paintListPage(image: GrayImage, viewport: Viewport, page: ListPa
     top += GAP;
   }
   // A list runs to the window's edge, with its padding scrolling along.
-  const padBottom = viewport.height - area.y - area.height;
-  const bottom = viewport.height;
+  const padBottom = page.footer ? 0 : viewport.height - area.y - area.height;
+  const bottom = page.footer ? area.y + area.height - small.lineHeight - GAP : viewport.height;
+  if (page.footer) image.drawText(small, area.x, area.y + area.height - small.lineHeight, truncateText(small, page.footer, area.width), DIM);
   const width = page.preview ? Math.round(area.width * LIST_FRACTION) : area.width;
   // Selection boxes reach out a little, so their text lines up with the title.
   const inset = ROW_PADDING + 2;
@@ -210,6 +214,8 @@ type Hero = {
   number: string;
   unit: string;
   label: string;
+  /** Under the label. */
+  detail?: string;
   following?: Turn | null;
 };
 
@@ -224,7 +230,7 @@ function paintHero(image: GrayImage, area: Area, hero: Hero): void {
   const lines = clamp(large, hero.label, textWidth, MAX_LABEL_LINES);
   const thenSize = Math.round(large.lineHeight * 1.2);
   const numberHeight = capHeight(numberFont(NUMBER_SIZE));
-  const height = numberHeight + 2 * gap + lines.length * large.lineHeight + (hero.following ? thenSize + gap : 0);
+  const height = numberHeight + 2 * gap + lines.length * large.lineHeight + (hero.detail ? medium.lineHeight : 0) + (hero.following ? thenSize + gap : 0);
   const top = area.y + Math.max(0, Math.floor((area.height - Math.max(height, size)) / 2));
   hero.drawSymbol(area.x, top + Math.max(0, Math.floor((height - size) / 2)), size);
   let y = top + Math.max(0, Math.floor((size - height) / 2));
@@ -233,6 +239,10 @@ function paintHero(image: GrayImage, area: Area, hero: Hero): void {
   for (const line of lines) {
     image.drawText(large, textX, y, line, BRIGHT);
     y += large.lineHeight;
+  }
+  if (hero.detail) {
+    image.drawText(medium, textX, y, truncateText(medium, hero.detail, textWidth), DIM);
+    y += medium.lineHeight;
   }
   if (hero.following) {
     y += gap;
@@ -249,10 +259,14 @@ function clamp(font: UiFont, text: string, width: number, max: number): string[]
 }
 
 /** The line along the bottom: when the wearer gets there, and what is left. Returns its top. */
-function paintBottomLine(image: GrayImage, area: Area, strong: string, rest: string, right = ""): number {
+function paintBottomLine(image: GrayImage, area: Area, strong: string, rest: string, right = "", icon?: TravelIcon): number {
   const font = getDefaultMediumFont();
   const y = area.y + area.height - font.lineHeight;
   let x = area.x;
+  if (icon) {
+    drawTravelIcon(image, icon, x, y, font.lineHeight, TEXT);
+    x += font.lineHeight + GAP;
+  }
   const rightWidth = right ? font.measureText(right) : 0;
   const room = area.x + area.width - rightWidth - GAP;
   const shown = truncateText(font, strong, room - x);
@@ -263,22 +277,52 @@ function paintBottomLine(image: GrayImage, area: Area, strong: string, rest: str
   return y;
 }
 
+/** "Live" once the operator reports where it is; a timetable is only a plan. */
+export const sourceLabel = (ride: RideLeg): string => (ride.live ? "live" : "scheduled");
+
 export function paintGuidance(image: GrayImage, viewport: Viewport, guidance: Guidance, destination: string, nowMs: number): void {
   if (guidance.kind === "message") return paintMessage(image, viewport, guidance.title, guidance.hint);
   if (guidance.kind === "arrived") return paintMessage(image, viewport, "You're here", destination, "map-pin");
   const area = contentArea(viewport);
-  const { turn, exit } = guidance;
-  const top = paintBottomLine(image, area, formatTime(nowMs + guidance.remainingSec * 1000),
-    `${formatDuration(guidance.remainingSec)}  ${formatDistance(guidance.remainingMeters)}`, guidance.note);
-  const { value, unit } = distanceParts(guidance.meters);
-  paintHero(image, { ...area, height: top - area.y - GAP }, {
-    drawSymbol: (x, y, size) => {
-      drawTurn(image, x, y, size, turn, BRIGHT);
-      if (turn === "roundabout" && exit !== null) drawExit(image, x, y, size, exit);
-    },
-    number: value, unit, label: guidance.label, following: guidance.following,
+  const above = (bottom: number): Area => ({ ...area, height: bottom - area.y - GAP });
+  if (guidance.kind === "turn") {
+    const { ride, turn, exit } = guidance;
+    const top = ride
+      ? paintBottomLine(image, area, `${ride.line}  ${formatTime(ride.departMs)}`, sourceLabel(ride), guidance.note, VEHICLE_ICONS[ride.vehicle])
+      : paintBottomLine(image, area, formatTime(nowMs + guidance.remainingSec * 1000),
+        `${formatDuration(guidance.remainingSec)}  ${formatDistance(guidance.remainingMeters)}`, guidance.note);
+    const { value, unit } = distanceParts(guidance.meters);
+    paintHero(image, above(top), {
+      drawSymbol: (x, y, size) => {
+        drawTurn(image, x, y, size, turn, BRIGHT);
+        if (turn === "roundabout" && exit !== null) drawExit(image, x, y, size, exit);
+      },
+      number: value, unit, label: guidance.label, following: guidance.following,
+    });
+    return;
+  }
+  const { ride } = guidance;
+  const last = ride.stops[ride.stops.length - 1]!;
+  const drawSymbol = (x: number, y: number, size: number): void => drawTravelIcon(image, VEHICLE_ICONS[ride.vehicle], x, y, size, BRIGHT);
+  if (guidance.kind === "wait") {
+    const top = paintBottomLine(image, area, formatTime(ride.departMs), sourceLabel(ride), ride.track ? `Track ${ride.track}` : "");
+    const minutes = minutesUntil(ride.departMs, nowMs);
+    paintHero(image, above(top), {
+      drawSymbol, number: minutes ? String(minutes) : "Now", unit: minutes ? "min" : "",
+      label: [ride.line, ride.headsign].filter(Boolean).join("  "), detail: ride.fromName,
+    });
+    return;
+  }
+  const top = paintBottomLine(image, area, formatTime(guidance.arriveMs), `${ride.line}  ${ride.headsign}`);
+  const isLater = guidance.getOff === "later";
+  paintHero(image, above(top), {
+    drawSymbol,
+    number: isLater ? String(guidance.stopsLeft) : guidance.getOff === "next" ? "Next" : "Now",
+    unit: isLater ? "stops" : guidance.getOff === "next" ? "stop" : "",
+    label: `Get off at ${last.name}`,
   });
 }
+
 /** The exit's number in the middle of the ring. */
 function drawExit(image: GrayImage, x: number, y: number, size: number, exit: number): void {
   const font = getDefaultLargeFont();
@@ -292,13 +336,18 @@ export function paintMapCaption(image: GrayImage, viewport: Viewport, guidance: 
   const area = contentArea(viewport);
   const font = getDefaultLargeFont();
   const size = Math.round(font.lineHeight * 1.4);
-  const text = guidance.kind === "turn" ? formatDistance(guidance.meters) : guidance.kind === "message" ? guidance.title : "";
+  let text: string;
+  if (guidance.kind === "turn") text = formatDistance(guidance.meters);
+  else if (guidance.kind === "ride") text = guidance.getOff === "later" ? `${guidance.stopsLeft} stops` : guidance.getOff === "next" ? "Next stop" : "Get off now";
+  else if (guidance.kind === "wait") text = `${guidance.ride.line}  ${formatTime(guidance.ride.departMs)}`;
+  else text = guidance.kind === "message" ? guidance.title : "";
   if (!text) return;
-  const hasSymbol = guidance.kind === "turn";
+  const hasSymbol = guidance.kind !== "message";
   const pad = GAP;
   const width = (hasSymbol ? size + pad : 0) + font.measureText(text);
   // Cleared up to the corner, so no scrap of the route is left above or beside it.
   image.fillRect(0, 0, area.x + width + pad, area.y + size + pad, 0);
   if (guidance.kind === "turn") drawTurn(image, area.x, area.y, size, guidance.turn, BRIGHT);
+  else if (hasSymbol && "ride" in guidance && guidance.ride) drawTravelIcon(image, VEHICLE_ICONS[guidance.ride.vehicle], area.x, area.y, size, BRIGHT);
   image.drawText(font, area.x + (hasSymbol ? size + pad : 0), centeredTextY(font, area.y, size), text, BRIGHT);
 }

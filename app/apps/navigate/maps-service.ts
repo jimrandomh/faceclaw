@@ -3,9 +3,9 @@ import { fetchRoute, geocodeForward, isMapboxConfigured, type Route as MapboxRou
 import { feedText } from "./feed-text";
 import { cumulativeMeters, haversineMeters, snapToLine } from "./geo";
 import { NavigateError } from "./navigate-error";
-import type { Maneuver, Place, Point, TravelMode, Route, Turn } from "./route-types";
+import type { Maneuver, Place, Point, RoadMode, Route, Turn } from "./route-types";
 
-const PROFILES: Record<TravelMode, RouteProfile> = { walk: "walking", bike: "cycling", drive: "driving" };
+const PROFILES: Record<RoadMode, RouteProfile> = { walk: "walking", bike: "cycling", drive: "driving" };
 const SEARCH_LIMIT = 8;
 
 export function mapsProblem(): NavigateError | null {
@@ -25,11 +25,16 @@ export async function searchPlaces(query: string, near: Point): Promise<Place[]>
   }));
 }
 
-export async function findRoutes(from: Point, to: Point, mode: TravelMode): Promise<Route[]> {
+export async function findRoutes(from: Point, to: Point, mode: RoadMode): Promise<Route[]> {
   return [fromMapbox(await fetchRoute(at(from), at(to), PROFILES[mode]))];
 }
 
-export async function roadSeconds(from: Point, to: Point, mode: TravelMode): Promise<number> {
+/** Mapbox has no public transport; the mode shows its time once its own trips are in. */
+export async function transitSeconds(_from: Point, _to: Point): Promise<number> {
+  throw new NavigateError("no-route");
+}
+
+export async function roadSeconds(from: Point, to: Point, mode: RoadMode): Promise<number> {
   return (await fetchRoute(at(from), at(to), PROFILES[mode])).durationSec;
 }
 

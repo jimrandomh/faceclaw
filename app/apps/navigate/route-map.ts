@@ -15,7 +15,7 @@ const VALUE_BEHIND = 60;
 const VALUE_BRIGHT = 255;
 
 /** Meters a pixel stands for when following the wearer. */
-const FOLLOW_SCALE: Record<TravelMode, number> = { walk: 0.8, bike: 1.8, drive: 3.5 };
+const FOLLOW_SCALE: Record<TravelMode, number> = { walk: 0.8, bike: 1.8, drive: 3.5, transit: 6 };
 /** Each step in or out changes the scale by this much. */
 const ZOOM_STEP = 1.5;
 export const ZOOM_LIMIT = 4;

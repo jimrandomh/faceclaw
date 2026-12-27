@@ -88,16 +88,16 @@ test('refused permission, waiting for the phone and a change of travel mode reac
   assert.equal(h.replies[0].code, 'denied');
   h.host.handle({ action: 'start', id: 2, intervalMs: 1000 }); h.pending.shift()(true); await flush();
   h.trackers[0].callbacks.onWaitingForPhone(); assert.equal(h.replies[1].kind, 'waiting-for-phone');
-  h.host.handle({ action: 'activity', id: 2, activity: 'bike' }); assert.equal(h.trackers[0].activity, 'bike');
-  h.host.handle({ action: 'activity', id: 1, activity: 'drive' }); assert.equal(h.trackers[0].activity, 'bike');
+  h.host.handle({ action: 'activity', id: 2, activity: 'ride' }); assert.equal(h.trackers[0].activity, 'ride');
+  h.host.handle({ action: 'activity', id: 1, activity: 'drive' }); assert.equal(h.trackers[0].activity, 'ride');
   h.trackers[0].callbacks.onError('off', 'denied'); assert.equal(h.replies[2].code, 'denied');
 });
 test('maps questions go to MapKit without needing GPS, and answers carry their id', () => {
   const h = sensorHost(), a = { latitude: 1, longitude: 2 }, b = { latitude: 3, longitude: 4 };
   h.host.handle({ action: 'maps', id: 7, query: { kind: 'search', query: 'cafe', near: a, radiusMeters: 500 } });
   h.host.handle({ action: 'maps', id: 8, query: { kind: 'routes', mode: 'bike', from: a, to: b } });
-  h.host.handle({ action: 'maps', id: 9, query: { kind: 'travel-time', mode: 'drive', from: a, to: b } });
-  assert.deepEqual(h.maps, [['search', 'cafe', 1, 2, 500], ['routes', 'bike', 1, 2, 3, 4], ['travelTime', 'drive', 1, 2, 3, 4]]);
+  h.host.handle({ action: 'maps', id: 9, query: { kind: 'travel-time', mode: 'transit', from: a, to: b } });
+  assert.deepEqual(h.maps, [['search', 'cafe', 1, 2, 500], ['routes', 'bike', 1, 2, 3, 4], ['travelTime', 'transit', 1, 2, 3, 4]]);
   assert.equal(JSON.stringify(h.replies), JSON.stringify([7, 8, 9].map(id => ({ kind: 'maps', id, json: '{}' }))));
   assert.equal(h.trackers.length, 0);
 });

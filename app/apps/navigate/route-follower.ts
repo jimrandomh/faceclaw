@@ -4,7 +4,7 @@
  */
 import type { TrackedLocation } from "../../native/location-types";
 import { cumulativeMeters, haversineMeters, pointAlong, snapToLine, turnDegrees, type Snap } from "./geo";
-import type { Maneuver, Point, TravelMode, Route } from "./route-types";
+import type { Maneuver, Point, RoadMode, Route } from "./route-types";
 
 type FollowProfile = {
   /** This far from the line, for this long, is off the route. */
@@ -19,7 +19,7 @@ type FollowProfile = {
   /** A speed to go by until GPS reports one. */
   usualMps: number;
 };
-const PROFILES: Record<TravelMode, FollowProfile> = {
+const PROFILES: Record<RoadMode, FollowProfile> = {
   walk: { offRouteMeters: 30, offRouteMs: 8_000, arriveMeters: 18, reverseMeters: 35, headingMinMps: 0.8, usualMps: 1.3 },
   bike: { offRouteMeters: 35, offRouteMs: 6_000, arriveMeters: 25, reverseMeters: 50, headingMinMps: 2, usualMps: 4.5 },
   drive: { offRouteMeters: 45, offRouteMs: 4_000, arriveMeters: 40, reverseMeters: 70, headingMinMps: 3, usualMps: 13 },
@@ -81,7 +81,7 @@ export class RouteFollower {
   private pace = 1;
   private last: RouteProgress | null = null;
 
-  constructor(readonly route: Route, readonly mode: TravelMode) {
+  constructor(readonly route: Route, readonly mode: RoadMode) {
     this.profile = PROFILES[mode];
     this.cumulative = cumulativeMeters(route.coordinates);
     this.total = this.cumulative[this.cumulative.length - 1]!;

@@ -15,6 +15,7 @@ export const CATEGORIES: readonly Category[] = [
   { label: "Pharmacy", query: "pharmacy" },
   { label: "Gas", query: "gas station" },
   { label: "Parking", query: "parking" },
+  { label: "Transit", query: "transit station" },
   { label: "ATM", query: "atm" },
 ];
 

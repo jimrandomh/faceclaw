@@ -2,9 +2,10 @@ import type { TrackedLocation, TrackingActivity } from "../../native/location-ty
 import { TURN_LABELS } from "./instruction";
 import { toNavigateError } from "./navigate-error";
 import { RouteFollower, type RouteProgress } from "./route-follower";
-import type { Place, TravelMode, Route, Turn } from "./route-types";
+import type { Place, RoadMode, Route, Turn } from "./route-types";
 import { fixPoint, pointOf, Retry, type Guidance, type StepRow, type Trip, type TripLine, type TripServices } from "./trip";
 import { followsClosely, turnStage, type TurnStage } from "./turn-alert";
+import type { RideLeg } from "./transit";
 
 /** GPS ticks every second: silent this long is a tunnel, or worse. */
 const COAST_AFTER_MS = 4_000;
@@ -15,7 +16,7 @@ const REROUTE_INTERVAL_MS = 12_000;
 const TRAFFIC_INTERVAL_MS = 4 * 60_000;
 const MAX_STEPS = 40;
 
-/** A trip on foot, by bike or by car. */
+/** A trip on foot, by bike or by car; also each walk of a trip by public transport. */
 export class RoadTrip implements Trip {
   private follower: RouteFollower;
   private progress: RouteProgress | null = null;
@@ -28,8 +29,10 @@ export class RoadTrip implements Trip {
   private readonly traffic: Retry;
   private readonly startedAtMs: number;
   arrived = false;
+  /** The ride this walk leads to, to keep its time in sight. */
+  ride: RideLeg | null = null;
 
-  constructor(readonly destination: Place, readonly mode: TravelMode, route: Route, private readonly services: TripServices) {
+  constructor(readonly destination: Place, readonly mode: RoadMode, route: Route, private readonly services: TripServices) {
     this.follower = new RouteFollower(route, mode);
     this.reroute = new Retry(REROUTE_INTERVAL_MS, services.now);
     this.traffic = new Retry(TRAFFIC_INTERVAL_MS, services.now);
@@ -91,7 +94,7 @@ export class RoadTrip implements Trip {
       meters: progress?.metersToNext ?? maneuver.atMeters,
       label: this.label(maneuver.turn, maneuver.street),
       following: isClose ? after.turn : null,
-      remainingMeters: meters, remainingSec: sec,
+      remainingMeters: meters, remainingSec: sec, ride: this.ride,
       note: this.silentMs() > NO_GPS_AFTER_MS ? "No GPS" : "",
     };
   }
@@ -102,7 +105,7 @@ export class RoadTrip implements Trip {
     return this.follower.route.maneuvers.slice(from, from + MAX_STEPS).map((maneuver): StepRow => {
       const meters = Math.max(0, maneuver.atMeters - at);
       at = maneuver.atMeters;
-      return { turn: maneuver.turn, label: this.label(maneuver.turn, maneuver.street), meters };
+      return { kind: "turn", turn: maneuver.turn, label: this.label(maneuver.turn, maneuver.street), meters };
     });
   }
 

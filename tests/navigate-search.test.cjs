@@ -19,9 +19,9 @@ test('the best way there comes first', () => {
     getStringSetting: (key, fallback) => store[key] ?? fallback, setStringSetting: (key, value) => { store[key] = value; } } })(APP + 'mode-choice.ts');
   const minutes = (times) => Object.fromEntries(Object.entries(times).map(([mode, min]) => [mode, min * 60]));
   const best = (times, habit = null) => rankModes(minutes(times), habit).join();
-  assert.equal(best({ walk: 9, bike: 4, drive: 3 }), 'walk,bike,drive', 'nobody drives around the corner');
-  assert.equal(best({ walk: 120, bike: 40, drive: 20 }), 'drive,bike,walk');
-  assert.equal(best({ walk: 120, bike: 25, drive: 20 }, 'bike'), 'bike,drive,walk');
-  assert.equal(best({}), 'walk,drive,bike');
-  assert.equal(lastMode(), null); rememberMode('bike'); assert.equal(lastMode(), 'bike');
+  assert.equal(best({ walk: 9, bike: 4, drive: 3, transit: 8 }), 'walk,bike,drive,transit', 'nobody drives around the corner');
+  assert.equal(best({ walk: 120, bike: 40, drive: 20, transit: 45 }), 'drive,bike,transit,walk');
+  assert.equal(best({ walk: 120, bike: 25, drive: 20, transit: 45 }, 'bike'), 'bike,drive,transit,walk');
+  assert.equal(best({}), 'walk,transit,drive,bike');
+  assert.equal(lastMode(), null); rememberMode('transit'); assert.equal(lastMode(), 'transit');
 });

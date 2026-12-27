@@ -1,7 +1,7 @@
 /**
  * Navigate app worker: finding a place, choosing how to get there, and
  * guidance on the way. Screens are painted by screens.ts and route-map.ts;
- * following the route is up to road-trip.ts.
+ * following the route is up to road-trip.ts and transit-journey.ts.
  */
 import "@nativescript/core/globals";
 import type { ToolResult } from "../../assistant/tool-registry";
@@ -36,18 +36,20 @@ import { formatDistance, formatDuration, formatTime } from "./format";
 import { HeadHeading } from "./head-heading";
 import { TURN_LABELS } from "./instruction";
 import { drawTurn } from "./maneuver-icons";
-import { findRoutes, mapsProblem, roadSeconds, searchPlaces } from "./maps-service";
+import { findRoutes, mapsProblem, roadSeconds, searchPlaces, transitSeconds } from "./maps-service";
 import { lastMode, rankModes, rememberMode } from "./mode-choice";
 import { NavigateError, toNavigateError } from "./navigate-error";
 import { NAVIGATE_TOOLS } from "./navigate-tools-spec";
 import { handleNavigationSensorEvent, LocationTracker, type TrackedLocation } from "./navigation-sensors";
 import { CATEGORIES, tidyResults, type Category } from "./place-search";
 import { drawWearer, followBearing, paintFollowMap, paintWholeMap, ZOOM_LIMIT } from "./route-map";
-import { TRAVEL_MODES, type Place, type Point, type Route, type TravelMode } from "./route-types";
+import { TRAVEL_MODES, type Place, type Point, type RoadMode, type Route, type TravelMode } from "./route-types";
 import { RoadTrip } from "./road-trip";
-import { BRIGHT, createList, paintGuidance, paintListPage, paintMapCaption, paintMessage, type ListPage, type Row } from "./screens";
+import { BRIGHT, createList, paintGuidance, paintListPage, paintMapCaption, paintMessage, sourceLabel, type ListPage, type Row } from "./screens";
 import { StreetMap } from "./street-map";
-import { drawTravelIcon, MODE_ICONS } from "./travel-icons";
+import { fetchDeparture, planTransit, type RideLeg, type TransitTrip } from "./transit";
+import { TransitJourney } from "./transit-journey";
+import { drawTravelIcon, MODE_ICONS, VEHICLE_ICONS } from "./travel-icons";
 import { fixPoint, pointOf, type Guidance, type StepRow, type Trip, type TripServices } from "./trip";
 
 declare const global: any;
@@ -78,10 +80,12 @@ const ARRIVAL_SHOWN_MS = 5 * 60_000;
 const TRAY_ICON_SIZE = 18;
 /** Where a user gets a Mapbox token (Android only). */
 const MAPBOX_TOKENS_URL = "https://account.mapbox.com/access-tokens/";
+/** The transit service asks for its sources to be named beside its results. */
+const TRANSIT_CREDIT = "transitous.org/sources, OpenStreetMap";
 
-const MODE_LABELS: Record<TravelMode, string> = { walk: "Walk", drive: "Drive", bike: "Bike" };
+const MODE_LABELS: Record<TravelMode, string> = { walk: "Walk", transit: "Transit", drive: "Drive", bike: "Bike" };
 /** Names the assistant's tools use for the modes. */
-const TOOL_PROFILES: Record<string, TravelMode> = { driving: "drive", walking: "walk", cycling: "bike" };
+const TOOL_PROFILES: Record<string, TravelMode> = { driving: "drive", walking: "walk", cycling: "bike", transit: "transit" };
 
 type NavWindow = {
   windowId: string;
@@ -165,7 +169,7 @@ const editor = new DestinationEditor({
 
 const services: TripServices = {
   now: () => Date.now(),
-  findRoutes, roadSeconds,
+  findRoutes, roadSeconds, planTransit, fetchDeparture,
   changed: () => changed(),
   alert: () => {
     // Whoever is looking at something else keeps it; the tray icon shows the turn there.
@@ -428,7 +432,7 @@ async function resolveSaved(destination: SavedDestination, busy?: { hint: string
 /** What each way there takes, filled in as the answers come. */
 type Plan = {
   place: Place; from: Point;
-  routes: Partial<Record<TravelMode, Route[]>>;
+  routes: Partial<Record<RoadMode, Route[]>>;
   seconds: Partial<Record<TravelMode, number>>;
   failed: Partial<Record<TravelMode, NavigateError>>;
 };
@@ -443,12 +447,14 @@ function modesPage(place: Place, from: Point): ListView {
     }
     changed();
   };
-  for (const mode of TRAVEL_MODES) {
+  for (const mode of ["walk", "bike", "drive"] as const) {
     void findRoutes(from, pointOf(place), mode).then((routes) => {
       plan.routes[mode] = routes;
       plan.seconds[mode] = routes[0]!.durationSec;
     }, (error) => { plan.failed[mode] = toNavigateError(error); }).then(settled);
   }
+  void transitSeconds(from, pointOf(place)).then((seconds) => { plan.seconds.transit = seconds; },
+    (error) => { plan.failed.transit = toNavigateError(error); }).then(settled);
   const habit = lastMode();
   let order = rankModes({}, habit);
   const page: ListView = listPage(() => {
@@ -462,6 +468,10 @@ function modeRow(plan: Plan, mode: TravelMode): Row {
   const seconds = plan.seconds[mode];
   const error = plan.failed[mode];
   const base = { id: mode, icon: MODE_ICONS[mode], title: MODE_LABELS[mode] };
+  if (mode === "transit") {
+    // Apple not knowing a time says nothing about whether there is a bus.
+    return { ...base, ...(seconds === undefined ? { value: error ? "" : "..." } : timeColumns(seconds)), run: () => showTransit(plan) };
+  }
   const routes = plan.routes[mode];
   if (!routes || seconds === undefined) return { ...base, dim: true, value: error?.title ?? "..." };
   return { ...base, ...timeColumns(seconds), detail: formatDistance(routes[0]!.distanceMeters), run: () => showRoutes(plan, mode, routes) };
@@ -471,7 +481,7 @@ function timeColumns(seconds: number): Pick<Row, "value" | "valueDetail"> {
   return { value: formatDuration(seconds), valueDetail: formatTime(Date.now() + seconds * 1000) };
 }
 
-function showRoutes(plan: Plan, mode: TravelMode, routes: Route[]): void {
+function showRoutes(plan: Plan, mode: RoadMode, routes: Route[]): void {
   const start = (route: Route): void => startTrip(plan.place, new RoadTrip(plan.place, mode, route, services));
   if (routes.length === 1) return start(routes[0]!);
   const fastest = routes.reduce((best, route) => (route.durationSec < best.durationSec ? route : best));
@@ -488,6 +498,25 @@ function showRoutes(plan: Plan, mode: TravelMode, routes: Route[]): void {
   }), { isPlanning: true });
   push(page);
 }
+
+function showTransit(plan: Plan): void {
+  load(plan.place.name, async (busy) => {
+    const trips = await planTransit(fixPoint(await currentFix(busy)), pointOf(plan.place));
+    const fewest = Math.min(...trips.map((option) => option.changes));
+    return listPage(() => trips.map((option, index) => ({
+      id: String(index), icon: VEHICLE_ICONS[ridesOf(option)[0]!.vehicle],
+      title: `${formatTime(option.departMs)} - ${formatTime(option.arriveMs)}`,
+      detail: ridesOf(option).map((ride) => ride.line).join(" + "),
+      value: formatDuration((option.arriveMs - option.departMs) / 1000),
+      valueDetail: index > 0 && option.changes === fewest && trips[0]!.changes > fewest ? "Fewest changes" : tripSourceLabel(option),
+      run: () => startTrip(plan.place, new TransitJourney(plan.place, option, services)),
+    })), () => ({ title: plan.place.name, footer: TRANSIT_CREDIT }), { isPlanning: true });
+  });
+}
+
+/** A trip is only as live as each of its rides. */
+const tripSourceLabel = (option: TransitTrip): string => sourceLabel(ridesOf(option).find((ride) => !ride.live) ?? ridesOf(option)[0]!);
+const ridesOf = (option: TransitTrip): RideLeg[] => option.legs.filter((leg): leg is RideLeg => leg.kind === "ride");
 
 // ---------------------------------------------------------------------------
 // The trip
@@ -526,6 +555,12 @@ function tripPage(): ListView {
       { id: "map", icon: "map", title: "Map", run: () => push({ kind: "map", isWhole: false, zoom: 0 }) },
       { id: "steps", icon: "list", title: "Steps", run: () => push(stepsPage()) },
     ];
+    if (trip instanceof TransitJourney) {
+      const journey = trip;
+      const { kind } = journey.guidance();
+      const title = kind === "wait" ? "I'm on board" : kind === "ride" ? "I got off" : kind === "turn" ? "I'm there" : null;
+      if (title) rows.push({ id: "skip", icon: "check", title, run: () => { journey.skipStep(); showTrip(); } });
+    }
     rows.push(
       { id: "new", icon: "search", title: "New destination", run: () => push(homePage()) },
       { id: "end", icon: "stop", title: "End route", run: endTrip },
@@ -538,7 +573,16 @@ function stepsPage(): ListView {
   return listPage(() => (trip?.steps() ?? []).map(stepRow), () => ({ title: "" }));
 }
 
-const stepRow = ({ turn, label, meters }: StepRow, index: number): Row => ({ id: String(index), turn, title: label, value: formatDistance(meters) });
+function stepRow(step: StepRow, index: number): Row {
+  const id = String(index);
+  if (step.kind === "turn") return { id, turn: step.turn, title: step.label, value: formatDistance(step.meters) };
+  if (step.kind === "walk") return { id, icon: "walk", title: step.label, detail: formatDistance(step.meters), value: formatDuration(step.seconds) };
+  const { ride } = step;
+  return {
+    id, icon: VEHICLE_ICONS[step.vehicle], title: `${ride.line}  ${ride.headsign}`,
+    detail: `${ride.fromName} - ${ride.stops[ride.stops.length - 1]!.name}`, value: formatTime(ride.departMs), valueDetail: sourceLabel(ride),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Where the wearer is
@@ -642,7 +686,7 @@ function reconcileTicker(): void {
  */
 function reconcileScreen(): void {
   const top = topPage();
-  const isMapInHand = top?.kind === "around" || (top?.kind === "map" && trip !== null && !trip.arrived && trip.activity !== "drive");
+  const isMapInHand = top?.kind === "around" || (top?.kind === "map" && trip !== null && !trip.arrived && trip.activity !== "drive" && trip.activity !== "ride");
   const wanted = window !== null && (isMapInHand || (trip?.needsAttention() ?? false));
   if (wanted === keepsScreenOn) return;
   keepsScreenOn = wanted;
@@ -652,13 +696,13 @@ function reconcileScreen(): void {
 /** The next thing to do stays in sight in every app. */
 function reconcileTray(): void {
   const guidance = trip && !trip.arrived ? trip.guidance() : null;
-  const key = !guidance ? "" : guidance.kind === "turn" ? guidance.turn : "message";
+  const key = !guidance ? "" : guidance.kind === "turn" ? guidance.turn : "ride" in guidance && guidance.ride ? guidance.ride.vehicle : "message";
   if (key === trayKey) return;
   trayKey = key;
   if (!guidance) return post({ type: "set-tray-icon", icon: null });
   const icon = new GrayImage(TRAY_ICON_SIZE, TRAY_ICON_SIZE, 0);
   if (guidance.kind === "turn") drawTurn(icon, 0, 0, TRAY_ICON_SIZE, guidance.turn, BRIGHT);
-  else drawTravelIcon(icon, "compass", 0, 0, TRAY_ICON_SIZE, BRIGHT);
+  else drawTravelIcon(icon, "ride" in guidance && guidance.ride ? VEHICLE_ICONS[guidance.ride.vehicle] : "compass", 0, 0, TRAY_ICON_SIZE, BRIGHT);
   const { width, height, pixels } = icon.withDrawsBaked();
   post({ type: "set-tray-icon", icon: { width, height, pixels: Array.from(pixels) } });
 }
@@ -730,9 +774,15 @@ async function startByName(query: string, mode: TravelMode): Promise<string> {
   checkCurrent();
   const [place, ...others] = places as [Place, ...Place[]];
   const from = fixPoint(await currentFix());
-  const [route] = await findRoutes(from, pointOf(place), mode);
-  checkCurrent();
-  startTrip(place, new RoadTrip(place, mode, route!, services));
+  if (mode === "transit") {
+    const [option] = await planTransit(from, pointOf(place));
+    checkCurrent();
+    startTrip(place, new TransitJourney(place, option!, services));
+  } else {
+    const [route] = await findRoutes(from, pointOf(place), mode);
+    checkCurrent();
+    startTrip(place, new RoadTrip(place, mode, route!, services));
+  }
   if (window) post({ type: "focus-window", windowId: window.windowId });
   const named = ({ name, address }: Place): string => (address ? `${name} (${address})` : name);
   const alternatives = others.slice(0, 2).map(named).join("; ");
@@ -750,13 +800,21 @@ function describeGuidance(guidance: Guidance): string {
   switch (guidance.kind) {
     case "turn":
       return `Next: ${TURN_LABELS[guidance.turn]}${guidance.label === TURN_LABELS[guidance.turn] ? "" : `, ${guidance.label},`} in ${formatDistance(guidance.meters)}. `
-        + `${formatDistance(guidance.remainingMeters)} and ${formatDuration(guidance.remainingSec)} left, until ${formatTime(Date.now() + guidance.remainingSec * 1000)}.`;
+        + `${formatDistance(guidance.remainingMeters)} and ${formatDuration(guidance.remainingSec)} left, until ${formatTime(Date.now() + guidance.remainingSec * 1000)}.`
+        + (guidance.ride ? ` Then ${describeRide(guidance.ride)}.` : "");
+    case "wait":
+      return `Waiting for ${describeRide(guidance.ride)}. Arriving ${formatTime(guidance.arriveMs)}.`;
+    case "ride":
+      return `On ${guidance.ride.line}: ${guidance.stopsLeft} stops until ${guidance.ride.stops[guidance.ride.stops.length - 1]!.name}. Arriving ${formatTime(guidance.arriveMs)}.`;
     case "message":
       return `${guidance.title}. ${guidance.hint}.`;
     case "arrived":
       return "Arrived.";
   }
 }
+
+const describeRide = (ride: RideLeg): string =>
+  `${ride.vehicle} ${ride.line} toward ${ride.headsign} from ${ride.fromName} at ${formatTime(ride.departMs)} (${sourceLabel(ride)})`;
 
 // ---------------------------------------------------------------------------
 // Input
@@ -918,7 +976,7 @@ function paintTripMap(image: GrayImage, viewport: Viewport, isWhole: boolean, zo
   const { width, height } = viewport;
   const area = { x: 0, y: 0, width, height };
   if (isWhole) return paintWholeMap(image, area, line);
-  const { mode } = trip;
+  const mode = trip.activity === "ride" ? "transit" : trip.activity;
   const center = line.position ?? line.coordinates[0];
   const picture = center && streetMap.isAvailable
     ? streetMap.show({ center, bearingDeg: followBearing(line), mode, zoom, width, height, path: line.coordinates })

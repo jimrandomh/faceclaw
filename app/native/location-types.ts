@@ -34,7 +34,7 @@ export type TrackedLocation = {
  * What the wearer is doing, which sets how hard GPS works. Kept in step with
  * FaceclawLocation.m; Android ignores it.
  */
-export type TrackingActivity = "walk" | "bike" | "drive";
+export type TrackingActivity = "walk" | "bike" | "drive" | "ride";
 
 /** Why a stream failed: the phone's Settings forbid it, or anything else. */
 export type LocationErrorCode = "denied" | "failed";

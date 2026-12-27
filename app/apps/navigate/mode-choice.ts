@@ -3,10 +3,10 @@ import { TRAVEL_MODES, type TravelMode } from "./route-types";
 
 /** The way there the wearer last set off with. */
 const LAST_MODE_KEY = "navigate.lastMode";
-/** A walk this short beats finding a bike or a parking space. */
+/** A walk this short beats finding a bus, a bike or a parking space. */
 const SHORT_WALK_SEC = 12 * 60;
-/** Minutes nobody counts but everybody spends: parking and unlocking. */
-const OVERHEAD_SEC: Record<TravelMode, number> = { walk: 0, bike: 3 * 60, drive: 6 * 60 };
+/** Minutes nobody counts but everybody spends: parking, unlocking, getting to the platform. */
+const OVERHEAD_SEC: Record<TravelMode, number> = { walk: 0, bike: 3 * 60, transit: 4 * 60, drive: 6 * 60 };
 /** What someone rode last time they likely have with them again. */
 const HABIT_FACTOR = 0.7;
 

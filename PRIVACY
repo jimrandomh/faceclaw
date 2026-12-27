@@ -196,6 +196,15 @@ the route drawn on it.
   Mapbox: https://www.mapbox.com/legal/privacy
   Apple: https://www.apple.com/legal/privacy/
 
+Trips by public transport come from Transitous, a service run by volunteers.
+When Transit is picked in the Navigate app (or asked for by voice), the start,
+the destination and the time of the trip are transmitted to Transitous, and
+during the trip the stop and time of the next ride, to learn about delays.
+Transitous keeps those requests and the IP address they came from in log files
+for up to 2 days, and they are subject to its privacy policy.
+
+  Transitous: https://transitous.org/privacy/
+
 On either platform, the phone's location is only followed while the Navigate app
 needs it: during a route, or while a map or a choice of routes is open.
 

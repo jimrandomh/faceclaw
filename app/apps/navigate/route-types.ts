@@ -3,8 +3,10 @@
 /** [longitude, latitude] */
 export type Point = [number, number];
 
-export type TravelMode = "walk" | "bike" | "drive";
-export const TRAVEL_MODES: readonly TravelMode[] = ["walk", "drive", "bike"];
+/** Ways to get somewhere that follow a road or path all the way. */
+export type RoadMode = "walk" | "bike" | "drive";
+export type TravelMode = RoadMode | "transit";
+export const TRAVEL_MODES: readonly TravelMode[] = ["walk", "transit", "drive", "bike"];
 
 export type Place = {
   name: string;

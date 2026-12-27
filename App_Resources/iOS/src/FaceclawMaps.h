@@ -15,6 +15,7 @@
 /** mode: "walk", "drive" or "bike". */
 + (void)routes:(NSString *)mode fromLatitude:(double)fromLatitude fromLongitude:(double)fromLongitude
     toLatitude:(double)toLatitude toLongitude:(double)toLongitude completion:(void (^)(NSString *json))completion;
+/** mode: as above, or "transit". */
 + (void)travelTime:(NSString *)mode fromLatitude:(double)fromLatitude fromLongitude:(double)fromLongitude
         toLatitude:(double)toLatitude toLongitude:(double)toLongitude completion:(void (^)(NSString *json))completion;
 @end

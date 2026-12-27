@@ -12,7 +12,7 @@ const BEARING_BUCKET_DEG = 15;
 /** Moved by this part of the map's size, it is fetched again. */
 const MOVE_REFRESH_FRACTION = 0.15;
 const RETRY_MS = 5_000;
-const ZOOMS: Record<TravelMode, number> = { walk: 16.5, bike: 15.5, drive: 14.5 };
+const ZOOMS: Record<TravelMode, number> = { walk: 16.5, bike: 15.5, drive: 14.5, transit: 14.5 };
 /** Mapbox zoom levels per step of the app's own zoom. */
 const ZOOM_PER_STEP = 0.5;
 const MAX_PATH_POINTS = 80;
