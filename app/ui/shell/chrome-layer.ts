@@ -24,7 +24,8 @@ import {
   type BatteryIndicatorVisibility,
 } from "../dashboard-settings";
 import { formatClockDate, formatClockTime } from "../clock-format";
-import { getFont } from "../../graphics/bdffont";
+import { getFont, getTerminusFont, type BdfFont } from "../../graphics/bdffont";
+import { scaledUi, uiScale } from "../../graphics/ui-scale";
 import { Layer, LayerStack } from "../layers";
 import { scrollToKeepSelectionVisible } from "../menu";
 import { lineStep } from "../metrics";
@@ -100,8 +101,10 @@ const RAYNEO_IO_ICONS: SidebarIcons = {
   twoColumn: sidebarColumns(2, RAYNEO_IO_ICON_SIZE),
 };
 
+/** The variants here. The UI's scale (graphics/ui-scale.ts) enlarges the single column's icons; two columns have no room to grow. */
 function sidebarIcons(): SidebarIcons {
-  return isRayNeoIoConfigured() ? RAYNEO_IO_ICONS : G2_ICONS;
+  const { oneColumn, twoColumn } = isRayNeoIoConfigured() ? RAYNEO_IO_ICONS : G2_ICONS;
+  return { oneColumn: sidebarColumns(1, scaledUi(oneColumn.iconSize)), twoColumn };
 }
 
 const ICON_SPACING = 8;
@@ -1263,10 +1266,15 @@ function pushBatteryItem(
 // capitals at 3..10, a 2px gap, and the gauge at 13..22 (or the percentage
 // digits at 13..20, whose charging highlight box covers 12..21), leaving 3
 // rows above and 4 below (before the border) so the pair reads as one
-// centered unit.
+// centered unit. At a larger UI scale the face is Terminus 14, the largest
+// with room, whose 10px capitals and digits span rows 1..10 and 13..22.
 const STACKED_LABEL_BASELINE = 11;
 const STACKED_ICON_TOP = 13;
-const STACKED_PERCENT_BASELINE = 21;
+/** The stacked styles' face, and its capitals' and digits' height. */
+function stackedFace(): { font: BdfFont; capHeight: number } {
+  const larger = uiScale() > 1 ? getTerminusFont(14, false) : null;
+  return larger ? { font: larger, capHeight: 10 } : { font: getFont("terminusv12"), capHeight: 8 };
+}
 const STACKED_ITEM_GAP = 10;
 
 // Dense style: two 10px indicator rows with a 2px gap span rows 2..23, the
@@ -1279,9 +1287,9 @@ const DENSE_TOP = (((TOP_BAR_HEIGHT - 1 - DENSE_BATTERY_BLOCK_HEIGHT) / 2) | 0);
  * of the battery block.
  */
 function drawStackedBatteries(image: GrayImage, items: BatteryItem[], barTop: number, barRight: number, percentage: boolean): number {
-  const font = getFont("terminusv12");
+  const { font, capHeight } = stackedFace();
   const labelTop = barTop + STACKED_LABEL_BASELINE - font.ascent;
-  const percentTop = barTop + STACKED_PERCENT_BASELINE - font.ascent;
+  const percentTop = barTop + STACKED_ICON_TOP + capHeight - font.ascent;
   let x = barRight - BATTERY_BLOCK_RIGHT_MARGIN;
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]!;
@@ -1297,9 +1305,9 @@ function drawStackedBatteries(image: GrayImage, items: BatteryItem[], barTop: nu
       image.bitBlt(icon, valueX, barTop + STACKED_ICON_TOP, { transparentZero: true });
     } else if (item.charging) {
       // Inverted text marks charging, as in the side-by-side percentage style;
-      // the box hugs the digits' 8px ink rather than the full 12px line.
-      const inkTop = barTop + STACKED_PERCENT_BASELINE - 8;
-      image.fillRect(valueX - 2, inkTop - 1, valueWidth + 4, 10, 255);
+      // the box hugs the digits' ink rather than the full line.
+      const inkTop = barTop + STACKED_ICON_TOP;
+      image.fillRect(valueX - 2, inkTop - 1, valueWidth + 4, capHeight + 2, 255);
       image.drawText(font, valueX, percentTop, percentText, 1);
     } else {
       image.drawText(font, valueX, percentTop, percentText, 200);

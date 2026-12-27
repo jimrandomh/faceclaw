@@ -456,16 +456,21 @@ class ConfigSettingEnumWithLegacy<TValue extends string> extends ConfigSettingEn
 /**
  * How much of the 640x480 panel windows use, and where: the stock
  * 288px-tall band, at one of five heights in the field of view; Tall, every
- * window the full height; or Full Screen, Tall at the panel's whole 640px
- * width. The app switcher keeps its own room in every mode. Full Screen
- * needs a bottom row or popup app switcher (a side strip leaves no width to
- * spare; there it is Tall), has no window frame, and plays at depth 0,
- * since its windows reach the panel's edges (geometry.ts).
+ * window the full height; Full Screen, Tall at the panel's whole 640px
+ * width; or Immersive, Full Screen (beside a side strip, Tall) with text and
+ * icons drawn larger (graphics/ui-scale.ts). The app switcher keeps its own
+ * room in every mode. Full Screen needs a bottom row or popup app switcher
+ * (a side strip leaves no width to spare; there it is Tall), has no window
+ * frame, and plays at depth 0, since its windows reach the panel's edges
+ * (geometry.ts).
  */
-export const DISPLAY_LAYOUT_VALUES = [
+const WINDOW_LAYOUT_VALUES = [
   "band-top", "band-high", "band-middle", "band-low", "band-bottom", "tall", "fullscreen",
 ] as const;
+export const DISPLAY_LAYOUT_VALUES = [...WINDOW_LAYOUT_VALUES, "immersive"] as const;
 export type DisplayLayout = (typeof DISPLAY_LAYOUT_VALUES)[number];
+/** Where windows go: a display mode less what else it does. An app's own mode is one of these, since Immersive scales the whole UI. */
+export type WindowLayout = (typeof WINDOW_LAYOUT_VALUES)[number];
 
 const DISPLAY_LAYOUT_LABELS: Record<DisplayLayout, string> = {
   "band-top": "Band · Top",
@@ -475,6 +480,7 @@ const DISPLAY_LAYOUT_LABELS: Record<DisplayLayout, string> = {
   "band-bottom": "Band · Bottom",
   tall: "Tall",
   fullscreen: "Full Screen",
+  immersive: "Immersive",
 };
 
 export function displayLayoutLabel(value: DisplayLayout): string {
@@ -499,28 +505,30 @@ export function bandModesAvailable(): boolean {
   return screenHeight() > BAND_WINDOW_HEIGHT;
 }
 
-function isBandLayout(value: string): boolean {
+function isBandLayout(value: string): value is Extract<WindowLayout, `band-${string}`> {
   return value.startsWith("band-");
 }
 
 /** A display mode the paired glasses or the app switcher's position rules out. */
 function displayLayoutUnavailable(value: string): boolean {
-  return value === "fullscreen" ? !fullScreenAvailable() : isBandLayout(value) && !bandModesAvailable();
+  if (value === "fullscreen") return !fullScreenAvailable();
+  // Larger text needs the rows too (ui-scale.ts leaves a RayNeo iO's as it is).
+  return (isBandLayout(value) || value === "immersive") && !bandModesAvailable();
 }
 
 // Until 2026-10-10 the display mode ("576x288" band, "576x480" tall,
 // "640x480" full panel) and the band's vertical position were separate
 // settings, globally and per app.
-const LEGACY_MODE_LAYOUTS: Record<string, DisplayLayout> = { "576x480": "tall", "640x480": "fullscreen" };
-const LEGACY_POSITION_LAYOUTS: Record<string, DisplayLayout> = {
+const LEGACY_MODE_LAYOUTS: Record<string, WindowLayout> = { "576x480": "tall", "640x480": "fullscreen" };
+const LEGACY_POSITION_LAYOUTS: Record<string, WindowLayout> = {
   top: "band-top", upper: "band-high", middle: "band-middle", lower: "band-low", bottom: "band-bottom",
 };
 
-function legacyBand(position: string): DisplayLayout {
+function legacyBand(position: string): WindowLayout {
   return LEGACY_POSITION_LAYOUTS[position] ?? "band-middle";
 }
 
-function legacyDisplayLayout(): DisplayLayout {
+function legacyDisplayLayout(): WindowLayout {
   const mode = getStringSetting("display.mode", "576x288");
   return LEGACY_MODE_LAYOUTS[mode] ?? legacyBand(getStringSetting("display.verticalPosition", "middle"));
 }
@@ -534,13 +542,13 @@ function unsetDisplayLayout(): DisplayLayout {
 export const displayLayoutSetting = new ConfigSettingEnumWithLegacy<DisplayLayout>({
   id: "display-mode",
   label: "Display mode",
-  storageKey: "display.layout",
+  storageKey: "display.layout", // graphics/ui-scale.ts DISPLAY_LAYOUT_KEY
   defaultValue: "band-middle",
   values: DISPLAY_LAYOUT_VALUES,
   formatValue: displayLayoutLabel,
   isDisabled: displayLayoutUnavailable,
   description:
-    "Band: the stock 288px-tall window, at the height in your field of view you choose. Tall: full-height windows. Full Screen: full-height windows across the display's whole width; it needs the app switcher at the bottom or as a popup, and turns depth off, since windows reach the display's edges. Navigate and Terminal can override this. Open apps reopen in the new size.",
+    "Band: the stock 288px-tall window, at the height in your field of view you choose. Tall: full-height windows. Full Screen: full-height windows across the display's whole width; it needs the app switcher at the bottom or as a popup, and turns depth off, since windows reach the display's edges. Immersive: as much of the display as the app switcher leaves, with larger text and icons. Navigate and Terminal can override this. Open apps reopen in the new size.",
 }, unsetDisplayLayout);
 
 // The deepest setting either way depends on the Border setting; see uiDepthSetting.
@@ -895,14 +903,14 @@ export const watchMirrorAssistantSetting = new ConfigSettingBoolean({
  * Terminal's own default ("default": tall sessions, the sessions list at
  * the global mode), or a mode of its own.
  */
-export type AppDisplayLayout = "default" | "global" | DisplayLayout;
+export type AppDisplayLayout = "default" | "global" | WindowLayout;
 
 function legacyAppDisplayLayout(appId: string, defaultValue: AppDisplayLayout): AppDisplayLayout {
   const mode = getStringSetting(`${appId}.displayMode`, defaultValue);
   const position = getStringSetting(`${appId}.verticalPosition`, "global");
   if (LEGACY_MODE_LAYOUTS[mode]) return LEGACY_MODE_LAYOUTS[mode];
   const global = displayLayoutSetting.get();
-  if (mode === "576x288") return position === "global" ? (global.startsWith("band-") ? global : legacyDisplayLayout()) : legacyBand(position);
+  if (mode === "576x288") return position === "global" ? (isBandLayout(global) ? global : legacyDisplayLayout()) : legacyBand(position);
   // Following the global mode at a band position of its own.
   if (mode === "global" && position !== "global" && global.startsWith("band-")) return legacyBand(position);
   return mode === "default" || mode === "global" ? mode : defaultValue;
@@ -914,7 +922,7 @@ function appDisplayLayoutSetting(appId: string, defaultValue: AppDisplayLayout):
     label: "Display mode",
     storageKey: `${appId}.displayLayout`,
     defaultValue,
-    values: appId === "terminal" ? ["default", "global", ...DISPLAY_LAYOUT_VALUES] : ["global", ...DISPLAY_LAYOUT_VALUES],
+    values: appId === "terminal" ? ["default", "global", ...WINDOW_LAYOUT_VALUES] : ["global", ...WINDOW_LAYOUT_VALUES],
     formatValue: (value) => value === "default" ? "Tall sessions (default)" : value === "global" ? "Use global" : displayLayoutLabel(value),
     isDisabled: displayLayoutUnavailable,
     description: appId === "terminal"

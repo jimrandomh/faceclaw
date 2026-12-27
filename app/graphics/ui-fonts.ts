@@ -8,12 +8,13 @@
  * broadcast, matching the old getDefaultSmallFont pattern (these getters are
  * called per menu row per paint).
  */
-import { getFont, type BdfFont } from "./bdffont";
+import { getFont, getTerminusFont, TERMINUS_SIZES, type BdfFont } from "./bdffont";
 import type { UiFont } from "./image";
 import { TtfFont } from "./ttf-font";
 import { ensurePreinstalledFonts, getInstalledFont, installedFontPath } from "./installed-fonts";
 import { getStringSetting, onSettingsStoreChanged, setStringSetting } from "../native/settings-store";
 import { GLASSES_TYPE_KEY, isRayNeoIoConfigured } from "./screen-size";
+import { DISPLAY_LAYOUT_KEY, scaledUi, uiScale } from "./ui-scale";
 
 export type BitmapFace = "terminus" | "terminusv";
 
@@ -36,7 +37,9 @@ const MAX_SIZE_GROWTH = 48;
  * Guaranteed line-height range of getDefaultSmallFont, which UI layouts may
  * rely on (getDefaultMediumFont's range follows: 16..29). The font picker
  * hides sizes outside it, and resolution falls back to the bitmap face if
- * a stored selection somehow lands outside (e.g. the font file changed).
+ * a stored selection somehow lands outside (e.g. the font file changed). At
+ * a larger UI scale (ui-scale.ts) the range's top grows with it, to 27 (and
+ * the medium font's to 31).
  */
 export const SMALL_FONT_MIN_LINE_HEIGHT = 8;
 export const SMALL_FONT_MAX_LINE_HEIGHT = 21;
@@ -129,8 +132,8 @@ export function fontSelectionLabel(selection: UiFontSelection): string {
 
 type UiFontRole = "small" | "medium" | "large";
 
-/** Keys whose change re-resolves the UI fonts (the glasses type picks the default size). */
-const UI_FONT_KEYS: readonly string[] = [UI_FONT_SELECTION_KEY, LEGACY_UI_FONT_KEY, GLASSES_TYPE_KEY];
+/** Keys whose change re-resolves the UI fonts (the glasses type picks the default size, the display mode the UI's scale). */
+const UI_FONT_KEYS: readonly string[] = [UI_FONT_SELECTION_KEY, LEGACY_UI_FONT_KEY, GLASSES_TYPE_KEY, DISPLAY_LAYOUT_KEY];
 
 /**
  * The three role fonts for one selection source, resolved lazily and cached
@@ -170,13 +173,28 @@ function installInvalidation(): void {
     for (const fonts of roleFontSets) {
       if (fonts.keys.includes(key)) fonts.clear();
     }
-    if (key === TERMINAL_FONT_SELECTION_KEY) cachedTerminalConfig = null;
+    if (key === TERMINAL_FONT_SELECTION_KEY || key === DISPLAY_LAYOUT_KEY) cachedTerminalConfig = null;
   });
 }
 
+/** A TTF size at the UI's scale, or the largest under it whose lines stay within the small font's scaled range. */
+export function scaledTtfSize(path: string, size: number): number {
+  const maxLineHeight = Math.floor(SMALL_FONT_MAX_LINE_HEIGHT * uiScale());
+  let scaled = scaledUi(size);
+  while (scaled > size && (TtfFont.load(path, scaled)?.lineHeight ?? Infinity) > maxLineHeight) scaled--;
+  return scaled;
+}
+
+/** The smallest bundled Terminus at least `size` tall at the UI's scale. */
+function scaledTerminus(size: 12 | 16 | 24): BdfFont {
+  const scaled = uiScale() > 1 ? TERMINUS_SIZES.find((candidate) => candidate >= size * uiScale()) : undefined;
+  return (scaled ? getTerminusFont(scaled, false) : null) ?? getFont(`terminus${size}`);
+}
+
 /**
- * The selection's TTF at a size grown until lineHeight reaches minLineHeight
- * (never shrunk below the picked size), or null when the file can't load.
+ * The selection's TTF at the UI's scale, grown until lineHeight reaches
+ * minLineHeight at that scale (never shrunk below the picked size), or null
+ * when the file can't load.
  */
 function resolveTtf(selection: UiFontSelection, minLineHeight = 0): TtfFont | null {
   if (selection.kind !== "ttf") return null;
@@ -185,10 +203,11 @@ function resolveTtf(selection: UiFontSelection, minLineHeight = 0): TtfFont | nu
   // bundled files exist first. Cheap after the first call per isolate.
   ensurePreinstalledFonts();
   const path = installedFontPath(selection.file);
-  for (let size = selection.size; size <= selection.size + MAX_SIZE_GROWTH; size++) {
+  const first = scaledTtfSize(path, selection.size);
+  for (let size = first; size <= first + MAX_SIZE_GROWTH; size++) {
     const font = TtfFont.load(path, size);
     if (!font) return null;
-    if (font.lineHeight >= minLineHeight) return font;
+    if (font.lineHeight >= scaledUi(minLineHeight)) return font;
   }
   return null;
 }
@@ -209,11 +228,12 @@ function resolveRole(selection: UiFontSelection, role: UiFontRole): UiFont {
 }
 
 // Only the small (12px) bitmap font has a TerminusV alternative (it ships no
-// larger sizes); bitmap medium/large stay Terminus, as before the picker.
+// larger sizes, so scaled up it is Terminus too); bitmap medium/large stay
+// Terminus, as before the picker.
 function bitmapForRole(face: BitmapFace, role: UiFontRole): BdfFont {
-  if (role === "medium") return getFont("terminus16");
-  if (role === "large") return getFont("terminus24");
-  return getFont(face === "terminusv" ? "terminusv12" : "terminus12");
+  if (role === "medium") return scaledTerminus(16);
+  if (role === "large") return scaledTerminus(24);
+  return face === "terminusv" && uiScale() === 1 ? getFont("terminusv12") : scaledTerminus(12);
 }
 
 export function getDefaultSmallFont(): UiFont {
@@ -270,6 +290,8 @@ export type TerminalFontConfig = {
   cellHeight: number;
 };
 
+const TERMINUS_12_CELL_WIDTH = 6;
+
 let cachedTerminalConfig: TerminalFontConfig | null = null;
 
 /**
@@ -292,7 +314,8 @@ export function getTerminalFontConfig(): TerminalFontConfig {
     }
   }
   if (!config) {
-    config = { font: getFont("terminus12"), cellWidth: 6, cellHeight: 12 };
+    const font = scaledTerminus(12);
+    config = { font, cellWidth: scaledUi(TERMINUS_12_CELL_WIDTH), cellHeight: font.lineHeight };
   }
   cachedTerminalConfig = config;
   return config;

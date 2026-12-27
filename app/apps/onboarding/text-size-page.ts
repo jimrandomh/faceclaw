@@ -7,6 +7,7 @@ import {
   fontSelectionLabel,
   getDefaultSmallFont,
   getUiFontSelection,
+  scaledTtfSize,
   setUiFontSelection,
   uiFontSizeAllowed,
 } from "../../graphics/ui-fonts";
@@ -112,7 +113,7 @@ export class TextSizePage implements OnboardingPage {
     this.sizeMenu.paint(image, menuBox, focused);
     const previewX = menuBox.x + menuBox.width + COLUMN_GAP;
     const size = this.sizeMenu.selectedItem;
-    const font = (size !== null ? TtfFont.load(this.face.path, size) : null) ?? getDefaultSmallFont();
+    const font = (size !== null ? TtfFont.load(this.face.path, scaledTtfSize(this.face.path, size)) : null) ?? getDefaultSmallFont();
     drawPreview(image, font, { x: previewX, y: top, width: right - previewX, height: bottom - top });
   }
 

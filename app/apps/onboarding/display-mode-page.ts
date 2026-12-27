@@ -15,12 +15,13 @@ const DESCRIPTIONS = {
   band: "The stock 288px band, at this height in your view, leaving the rest of it clear.",
   tall: "Windows use the display's full height.",
   fullscreen: "Full height, and the display's whole width. Depth is turned off, since windows reach its edges.",
+  immersive: "As much of the display as the app switcher leaves, with larger text and icons.",
 };
 
 /**
  * The display mode: how much of the display windows use (a band at one of
- * five heights where the screen has rows to spare round one, Tall, or Full
- * Screen where the layout allows it), with a line about the selected one.
+ * five heights where the screen has rows to spare round one, Tall, Full
+ * Screen where the layout allows it, or Immersive), with a line about the selected one.
  * Skipped where that leaves nothing to choose: a RayNeo iO beside a side
  * strip has only Tall. Not immersive, and the mode is saved as the
  * selection moves, so this window itself shows each mode as it really is
@@ -108,5 +109,5 @@ function availableLayouts(): DisplayLayout[] {
 }
 
 function description(layout: DisplayLayout): string {
-  return layout === "tall" || layout === "fullscreen" ? DESCRIPTIONS[layout] : DESCRIPTIONS.band;
+  return layout === "tall" || layout === "fullscreen" || layout === "immersive" ? DESCRIPTIONS[layout] : DESCRIPTIONS.band;
 }

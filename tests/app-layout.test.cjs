@@ -669,7 +669,7 @@ function chromeLayer(g, { notifications = 0, phoneBattery = null, windows = 1, t
   const settings = { get: () => 'always' };
   const modules = {
     '../../graphics/shell-scene': shellScene, '../../graphics/image': graphics,
-    '../../graphics/screen-size': { isRayNeoIoConfigured: rayNeoIo },
+    '../../graphics/screen-size': { isRayNeoIoConfigured: rayNeoIo }, '../../graphics/ui-scale': { scaledUi: (size) => size, uiScale: () => 1 },
     '../../graphics/display-list': displayList, '../../graphics/ui-fonts': { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font },
     '../../graphics/textwrap': require('../.test-build/app/graphics/textwrap.js'),
     '../../graphics/battery': require('../.test-build/app/graphics/battery.js'),
