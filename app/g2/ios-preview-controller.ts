@@ -63,6 +63,7 @@ import { onAnySettingChanged,
   whisperServerModelSetting, whisperServerUrlSetting, effectiveRingConnectionMode, type RingConnectionMode, saveRecordingSetting, glassesTypeSetting, glassesModelName, shouldPopUpNewNotification } from '../ui/dashboard-settings'
 import { transcriptionKey, type VoiceProviderSelection } from '../native/cloud-stt-provider'
 import type { PhoneGesture } from '../phone-ui/phone-gestures'
+import { onEachMinute } from '../util/minute-timer'
 import { claimGlassesOnboardingAutoLaunch, ONBOARDING_APP_ID } from '../apps/onboarding/onboarding-progress'
 
 const SHELL_SURFACE_ID = 'shell'
@@ -135,7 +136,7 @@ export class IosPreviewController {
   private previewTimer: ReturnType<typeof setTimeout> | null = null
   /** The screen area the mirror's image shows (Preview scaling), or null for the whole panel. */
   private previewCrop: ScreenRect | null = null
-  private clockTimer: ReturnType<typeof setInterval> | null = null
+  private stopClock: (() => void) | null = null
   private offSettings: (() => void) | null = null
   private lastBrightness: string | null = null
   private active = false
@@ -428,9 +429,9 @@ export class IosPreviewController {
       for (const observer of this.batteryObservers.splice(0)) NSNotificationCenter.defaultCenter.removeObserver(observer)
       for (const observer of this.lockObservers.splice(0)) NSNotificationCenter.defaultCenter.removeObserver(observer)
       UIDevice.currentDevice.batteryMonitoringEnabled = false
-      if (this.clockTimer !== null) clearInterval(this.clockTimer)
+      this.stopClock?.(); this.stopClock = null
       if (this.previewTimer !== null) clearTimeout(this.previewTimer)
-      this.clockTimer = this.previewTimer = null
+      this.previewTimer = null
       return
     }
     UIDevice.currentDevice.batteryMonitoringEnabled = true
@@ -464,7 +465,7 @@ export class IosPreviewController {
       shell.foregroundWindow()?.requestRender()
       this.requestShellRender()
     })
-    this.clockTimer = setInterval(() => this.refreshClock(), 60_000)
+    this.stopClock = onEachMinute(() => this.refreshClock())
   }
   private pushBrightness(): void {
     const communicator = this.communicator
@@ -534,6 +535,8 @@ export class IosPreviewController {
     this.requestShellRender()
   }
   private refreshClock(): void {
+    // A wake repaints the shell, clock included.
+    if (!shell.isScreenOn()) return
     const minute = Math.floor(Date.now() / 60_000)
     if (minute !== this.clockMinute) { this.clockMinute = minute; this.requestShellRender() }
   }
