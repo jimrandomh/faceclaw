@@ -6,7 +6,9 @@ import { GrayImage, type UiFont } from "../graphics/image";
 import { LIST_ROW_TEXT_INSET, centeredTextY, lineStep, listRowHeight } from "./metrics";
 import {
   ALL_NOTIFICATIONS,
+  dismissAllNotifications,
   dismissNotification,
+  dismissNotifications,
   invokeNotificationAction,
   readActiveNotifications,
   readNotificationCustomView,
@@ -24,6 +26,7 @@ import { noteStaleDataUsed, renderPassAllowsStaleData } from "../util/render-fre
 import { type InputEvent } from "./gestures";
 import { type Layer, type LayerContext, type PaintBelow } from "./layers";
 import { Menu, type MenuBox } from "./menu-core";
+import { groupIdOf } from "./notification-groups";
 import type { Viewport } from "./viewport";
 
 // The list's title, as in the other list apps (terminal, calendar): this far
@@ -46,7 +49,13 @@ function cardTextX(): number {
   return CARD_ICON_X + notificationIconSize() + ICON_TEXT_GAP;
 }
 const CARD_GAP = 6;
-const MAX_NOTIFICATIONS = 50;
+/** The "Clear all" button at the right of the list's title: its text's inset from the sides and the top. */
+const CLEAR_ALL_LABEL = "Clear all";
+const CLEAR_ALL_PAD_X = 10;
+const CLEAR_ALL_PAD_Y = 3;
+const CLEAR_ALL_RADIUS = 6;
+/** The list's selection while it is on "Clear all"; no notification has this key. */
+const CLEAR_ALL_KEY = "clear-all";
 // Right-hand action menu of the detail view.
 const DETAIL_MENU_WIDTH = 148;
 /** Gap between the content column and the action menu's row boxes. */
@@ -105,6 +114,9 @@ function largeIconForNotification(notification: AndroidNotification): GrayImage 
   return imageForPaint((allowStale) => readNotificationLargeIcon(notification, LARGE_ICON_SIZE, allowStale)).image;
 }
 
+/** A list card: a chat's or an app's notifications, newest first, or one of them. */
+type Card = { id: string; notifications: AndroidNotification[] };
+
 type CardLayout = {
   notification: AndroidNotification;
   height: number;
@@ -134,14 +146,20 @@ type SingleNotificationLayerOptions = {
 };
 
 /**
- * Scrollable list of active Android notifications. Sized to its hosting
- * stack (the Notifications app viewport). Selecting one pushes the detail
- * view.
+ * Scrollable list of the phone's notifications, with a card for each chat, or
+ * else each app. Sized to its hosting stack (the Notifications app viewport).
+ * Selecting a card pushes the detail view, or if it stands for several
+ * notifications this same list with only those (`groupId`). "Clear all" is
+ * above the first card and after the last.
  */
 export class NotificationsListLayer implements Layer {
   private selectedKey = "";
+  /** Where the selection was, for when its card goes away: the one that took its place is next. */
+  private lastSelectedIndex = 0;
 
-  paint(ctx: LayerContext): GrayImage {
+  constructor(private readonly groupId?: string) {}
+
+  paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
     const font = getDefaultSmallFont();
     const { width, height, padding } = ctx.stack.getBaseSize();
     const image = new GrayImage(width, height, 0);
@@ -151,13 +169,17 @@ export class NotificationsListLayer implements Layer {
     const cardTextWidth = cardWidth - cardTextX() - 14;
     const titleX = cardX + TITLE_INSET_X;
     const titleY = padding.top + TITLE_OFFSET_Y;
-    const notifications = readActiveNotifications(MAX_NOTIFICATIONS);
-    const selectedIndex = this.resolveSelectedIndex(notifications);
-    const layouts = notifications.map((notification, index) =>
-      buildNotificationCardLayout(font, notification, index === selectedIndex, cardTextWidth),
+    const cards = this.readCards();
+    if (!cards.length && this.groupId !== undefined) {
+      ctx.stack.pop();
+      return paintBelow();
+    }
+    const selectedIndex = this.resolveSelectedIndex(cards);
+    const layouts = cards.map((card, index) =>
+      buildNotificationCardLayout(font, card.notifications, index === selectedIndex, cardTextWidth),
     );
 
-    if (!notifications.length) {
+    if (!cards.length) {
       image.drawText(font, titleX, titleY, "Notifications", 220);
       const message = notificationEmptyMessage();
       const messageX = titleX + EMPTY_MESSAGE_INDENT;
@@ -179,7 +201,17 @@ export class NotificationsListLayer implements Layer {
     // fills), so a fixed title would show through cards scrolled over it;
     // moving it with the content keeps it above the first card instead.
     if (titleY - scrollY + font.lineHeight > 0) {
-      image.drawText(font, titleX, titleY - scrollY, "Notifications", 220);
+      const clearWidth = Math.ceil(font.measureText(CLEAR_ALL_LABEL)) + 2 * CLEAR_ALL_PAD_X;
+      const clearX = cardX + cardWidth - clearWidth;
+      const title = this.groupId === undefined ? "Notifications" : groupTitle(cards[0]!.notifications[0]!);
+      image.drawText(font, titleX, titleY - scrollY, truncateText(font, title, clearX - titleX - CLEAR_ALL_PAD_X), 220);
+      const selected = selectedIndex < 0;
+      if (selected) {
+        const clearY = titleY - scrollY - CLEAR_ALL_PAD_Y, clearHeight = font.lineHeight + 2 * CLEAR_ALL_PAD_Y;
+        image.fillRoundedRect(clearX, clearY, clearWidth, clearHeight, focused ? 15 : 1, CLEAR_ALL_RADIUS);
+        image.drawRoundedRect(clearX, clearY, clearWidth, clearHeight, 110, CLEAR_ALL_RADIUS);
+      }
+      image.drawText(font, clearX + CLEAR_ALL_PAD_X, titleY - scrollY, CLEAR_ALL_LABEL, selected ? 235 : 140);
     }
     let cursorY = listTop - scrollY;
     for (let index = 0; index < layouts.length; index++) {
@@ -199,41 +231,61 @@ export class NotificationsListLayer implements Layer {
   }
 
   handleInput(event: InputEvent, ctx: LayerContext): void {
-    const notifications = readActiveNotifications(MAX_NOTIFICATIONS);
-    const selectedIndex = this.resolveSelectedIndex(notifications);
+    const cards = this.readCards();
+    const selectedIndex = this.resolveSelectedIndex(cards);
     if (event.type === "double-click") {
       // At the app's root this is intercepted by the yield wrapper; reached
       // only if hosted somewhere deeper, where popping is right.
       ctx.stack.pop();
       return;
     }
-    if (!notifications.length) return;
+    if (!cards.length) return;
 
     if (event.type === "scroll-up") {
-      this.selectedKey = notifications[Math.max(0, selectedIndex - 1)]!.key;
+      this.selectedKey = cards[selectedIndex - 1]?.id ?? CLEAR_ALL_KEY;
       return;
     }
     if (event.type === "scroll-down") {
-      this.selectedKey = notifications[Math.min(notifications.length - 1, selectedIndex + 1)]!.key;
+      this.selectedKey = cards[selectedIndex + 1]?.id ?? CLEAR_ALL_KEY;
       return;
     }
-    if (event.type === "click") {
-      ctx.stack.push(new SingleNotificationLayer(notifications[selectedIndex]!.key, {
-        origin: "notifications-list",
-      }));
+    if (event.type !== "click") return;
+    if (selectedIndex < 0) {
+      this.selectedKey = "";
+      if (this.groupId === undefined) dismissAllNotifications();
+      else dismissNotifications(cards.map((card) => card.id));
+      return;
     }
+    const { id, notifications } = cards[selectedIndex]!;
+    ctx.stack.push(notifications.length > 1
+      ? new NotificationsListLayer(id)
+      : new SingleNotificationLayer(notifications[0]!.key, { origin: "notifications-list" }));
   }
 
-  private resolveSelectedIndex(notifications: AndroidNotification[]): number {
-    if (!notifications.length) {
-      this.selectedKey = "";
-      return -1;
+  /** In the order of each card's newest notification. */
+  private readCards(): Card[] {
+    const cards = new Map<string, Card>();
+    for (const notification of readActiveNotifications(ALL_NOTIFICATIONS)) {
+      const groupId = groupIdOf(notification);
+      if (this.groupId !== undefined && groupId !== this.groupId) continue;
+      const id = this.groupId === undefined ? groupId : notification.key;
+      const card = cards.get(id);
+      if (card) card.notifications.push(notification);
+      else cards.set(id, { id, notifications: [notification] });
     }
-    let index = notifications.findIndex((notification) => notification.key === this.selectedKey);
+    return [...cards.values()];
+  }
+
+  /** -1 for "Clear all", or without cards. */
+  private resolveSelectedIndex(cards: Card[]): number {
+    if (!cards.length) this.selectedKey = "";
+    if (!cards.length || this.selectedKey === CLEAR_ALL_KEY) return -1;
+    let index = cards.findIndex((card) => card.id === this.selectedKey);
     if (index < 0) {
-      index = 0;
-      this.selectedKey = notifications[0]!.key;
+      index = this.selectedKey ? Math.min(this.lastSelectedIndex, cards.length - 1) : 0;
+      this.selectedKey = cards[index]!.id;
     }
+    this.lastSelectedIndex = index;
     return index;
   }
 }
@@ -396,20 +448,25 @@ export class SingleNotificationLayer implements Layer {
 
 function buildNotificationCardLayout(
   font: UiFont,
-  notification: AndroidNotification,
+  notifications: AndroidNotification[],
   selected: boolean,
   fullTextWidth: number,
 ): CardLayout {
+  const notification = notifications[0]!;
   // The large icon sits at the card's right, beside all its text.
   const cardTextWidth = notification.hasLargeIcon ? fullTextWidth - LARGE_ICON_SIZE - LARGE_ICON_GAP : fullTextWidth;
   const lines: string[] = [];
   const time = formatRelativeTime(notification.postTime);
-  const title = notificationTitle(notification);
-  const timeSuffix = time ? `  ${time}` : "";
-  lines.push(truncateText(font, `${title}${timeSuffix}`, cardTextWidth));
+  const several = notifications.length > 1;
+  const title = several ? groupTitle(notification) : notificationTitle(notification);
+  const suffix = `${several ? ` (${notifications.length})` : ""}${time ? `  ${time}` : ""}`;
+  // A long title is cut, never the count after it.
+  lines.push(truncateText(font, title, cardTextWidth - font.measureText(suffix)) + suffix);
 
   const appName = notification.appName || notification.packageName;
-  const body = primaryNotificationBody(notification);
+  // An app's card is headed by the app, so what its newest one is about goes with the text.
+  const about = several && notification.title !== title ? notification.title : "";
+  const body = [about, primaryNotificationBody(notification)].filter(Boolean).join(": ");
 
   if (selected) {
     if (appName && appName !== title) {
@@ -421,7 +478,8 @@ function buildNotificationCardLayout(
   } else if (body) {
     lines.push(truncateText(font, wrapText(font, body, cardTextWidth)[0]!, cardTextWidth));
   }
-  if (notification.actions.length) {
+  // Several are listed first, and then have their own.
+  if (notification.actions.length && !several) {
     lines.push(`${notification.actions.length} quick action${notification.actions.length === 1 ? "" : "s"}`);
   }
   return {
@@ -429,6 +487,12 @@ function buildNotificationCardLayout(
     lines,
     height: Math.max(notificationIconSize() + CARD_ICON_ROOM, notification.hasLargeIcon ? LARGE_ICON_SIZE + 16 : 0, 12 + lines.length * lineStep(font)),
   };
+}
+
+/** What the notifications grouped with this one have in common: their chat, or else their app. */
+function groupTitle(notification: AndroidNotification): string {
+  return groupIdOf(notification) === notification.packageName
+    ? notification.appName || notification.packageName : notificationTitle(notification);
 }
 
 function drawNotificationCard(

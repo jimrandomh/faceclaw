@@ -5,6 +5,10 @@ const MAX_ACTIVE = 128
 const MAX_RESPONSE = 2048
 const MAX_COMMAND = 80 // Firmware relay limit, including its 8-byte header.
 const HEADER = 11
+/** The iPhone's own Clear, which removes a notification there. Other negative actions (declining a call) do more. */
+const CLEAR_ACTION = 1
+const CLEAR_ACTION_TITLE = 'Clear'
+const HIDE_LABEL = 'Hide on glasses'
 const read32 = (b: Uint8Array, i: number) => (b[i] | b[i+1]<<8 | b[i+2]<<16 | b[i+3]<<24) >>> 0
 const le32 = (n: number) => [n & 255, n>>>8 & 255, n>>>16 & 255, n>>>24]
 // NativeScript does not supply TextDecoder in every isolate.
@@ -39,11 +43,24 @@ function notificationDate(value: string): number | undefined {
   return date.getFullYear() === year && date.getMonth() === month-1 && date.getDate() === day &&
     date.getHours() === hour && date.getMinutes() === minute && date.getSeconds() === second ? date.getTime() : undefined
 }
-type Source = { flags: number; category: number; revision: number; postTime: number; popup: boolean }
-type Request = { uid: number; revision: number; action?: number; metadata?: boolean; appId?: string }
+type Source = { flags: number; category: number; revision: number; postTime: number; popup: boolean
+  /** Not new, so it stays out of sight until its date says whether it was cleared before. */
+  undated: boolean
+  /** Whether the iPhone offers its own Clear for it. */
+  clearable?: boolean }
+type Request = { uid: number; revision: number; action?: number; metadata?: boolean; appId?: string
+  /** An action that goes out although its notification is gone here. */
+  cleared?: boolean }
+/** What the wearer cleared, which outlasts the session. */
+export type ClearedNotifications = {
+  /** When they last cleared everything (ms), 0 for never: what is older stays away. */
+  clearedAt: () => number
+  /** Whether they cleared this one by itself. */
+  wasCleared: (notification: AndroidNotification) => boolean
+}
 export type AncsState = 'disconnected' | 'starting' | 'ready' | 'unavailable'
 
-/** Owns one phone/lens BLE session. Nothing is persisted. Firmware enforces
+/** Owns one phone/lens BLE session, and persists nothing itself. Firmware enforces
  * peer ownership; token/sequence checks here additionally reject stale chunks. */
 export class AncsClient {
   state: AncsState = 'disconnected'
@@ -67,6 +84,8 @@ export class AncsClient {
   private retry: ReturnType<typeof setTimeout> | null = null
   private revision = 0
   private disposed = true
+  /** Kept by whoever shows the notifications (notification-icons.ios.ts). */
+  cleared: ClearedNotifications = { clearedAt: () => 0, wasCleared: () => false }
   constructor(private readonly send: (packet: Uint8Array) => Promise<void>,
     private readonly changed: (key?: string, popup?: boolean) => void,
     private readonly log: (message: string) => void = () => {}) {}
@@ -119,7 +138,7 @@ export class AncsClient {
     return new Uint8Array([65,78,1,op,...le32(this.token),...payload])
   }
   read(limit = 50): AndroidNotification[] {
-    return [...this.notifications.values()].sort((a,b) => b.postTime-a.postTime).slice(0, Math.max(0,limit))
+    return [...this.notifications].filter(([uid]) => !this.sources.get(uid)?.undated).map(([,n]) => n).sort((a,b) => b.postTime-a.postTime).slice(0, Math.max(0,limit))
       .map(n => ({...n, lines: [...n.lines], actions: n.actions.map(a => ({...a}))}))
   }
   action(key: string, action: number): boolean {
@@ -129,12 +148,26 @@ export class AncsClient {
     const [uid] = notification, source = this.sources.get(uid)!
     this.queue.push({uid, revision: source.revision, action}); this.pump(); return true
   }
-  /** Local hide: ANCS negative action can decline a call, so Dismiss must never
-   * silently translate into a destructive negative action. */
-  dismiss(key: string): boolean {
-    const entry = [...this.notifications.entries()].find(([,n]) => n.key === key)
-    if (!entry) return false
-    this.notifications.delete(entry[0]); this.sources.delete(entry[0]); this.changed(); return true
+  /** Clear these from the glasses, and from the iPhone where it offers that.
+   * ANCS negative action can decline a call, so only one titled Clear is sent.
+   * Returns the notifications there were. */
+  dismiss(keys: readonly string[]): AndroidNotification[] {
+    const gone: AndroidNotification[] = []
+    for (const [uid, notification] of [...this.notifications]) {
+      if (!keys.includes(notification.key)) continue
+      // An action already asked for still goes out; nothing more needs to be read.
+      this.queue = this.queue.filter(r => r.uid !== uid || r.action !== undefined).map(r => r.uid === uid ? {...r, cleared: true} : r)
+      if (this.sources.get(uid)?.clearable) this.queue.push({uid, revision: 0, action: CLEAR_ACTION, cleared: true})
+      this.sources.delete(uid); this.notifications.delete(uid); gone.push(notification)
+    }
+    if (gone.length) { this.changed(); this.pump() }
+    return gone
+  }
+  /** Clear every notification from the glasses. The iPhone keeps its own. */
+  dismissAll(): boolean {
+    if (!this.sources.size) return false
+    this.queue = this.queue.filter(r => r.action !== undefined).map(r => ({...r, cleared: true}))
+    this.sources.clear(); this.notifications.clear(); this.changed(); this.pump(); return true
   }
   receive(packet: Uint8Array): boolean {
     if (packet[0] !== 65 || packet[1] !== 78) return false
@@ -177,8 +210,9 @@ export class AncsClient {
       this.queue = this.queue.filter(r => r.uid !== uid); this.changed(); return
     }
     const old = this.sources.get(uid)
-    const source = {flags: data[1], category: data[2], revision: ++this.revision,
-      postTime: old?.postTime ?? Date.now(), popup: !old && data[0] === 0 && !(data[1] & 4)}
+    const popup = !old && data[0] === 0 && !(data[1] & 4)
+    const source: Source = {flags: data[1], category: data[2], revision: ++this.revision,
+      postTime: old?.postTime ?? Date.now(), popup, undated: old ? old.undated : !popup}
     this.sources.set(uid, source)
     while (this.sources.size > MAX_ACTIVE) {
       const oldest = this.sources.keys().next().value!
@@ -192,7 +226,7 @@ export class AncsClient {
     if (this.state !== 'ready' || this.pending) return
     while (this.queue.length) {
       const request = this.queue.shift()!
-      if (this.sources.get(request.uid)?.revision !== request.revision) continue
+      if (!request.cleared && this.sources.get(request.uid)?.revision !== request.revision) continue
       this.pending = request; this.response = []; this.acknowledged = this.responseDone = false; this.deadline()
       // Notification attributes use two requests, each fitting a 20-byte ATT
       // payload. App IDs cannot be fragmented by this firmware's CP relay.
@@ -250,15 +284,22 @@ export class AncsClient {
       if (appId !== undefined) {
         this.publish(uid,source)
       } else if (this.pending.metadata) {
-        const notification = this.notifications.get(uid)
-        if (notification) {
+        const notification = this.notifications.get(uid), date = notificationDate(attrs.get(5)!)
+        if (notification && source.undated && ((date ?? Infinity) <= this.cleared.clearedAt()
+            || this.cleared.wasCleared({...notification, when: date ?? 0}))) {
+          this.sources.delete(uid); this.notifications.delete(uid)
+        } else if (notification) {
+          source.undated = false
           notification.subText = attrs.get(2)!
-          notification.when = notificationDate(attrs.get(5)!) ?? source.postTime
+          notification.when = date ?? source.postTime
           const size = attrs.get(4)!
           if (/^\d+$/.test(size) && Number.isSafeInteger(Number(size))) notification.messageSize = Number(size)
+          source.clearable = !!(source.flags & 16) && attrs.get(7) === CLEAR_ACTION_TITLE
+          // Clearing on the glasses does the iPhone's Clear too (see dismiss), so it isn't listed twice.
+          notification.dismissLabel = source.clearable ? CLEAR_ACTION_TITLE : HIDE_LABEL
           notification.actions = [
             ...(source.flags & 8 && attrs.get(6) ? [{index:0,title:attrs.get(6)!,enabled:true}] : []),
-            ...(source.flags & 16 && attrs.get(7) ? [{index:1,title:attrs.get(7)!,enabled:true}] : []),
+            ...(source.flags & 16 && attrs.get(7) && !source.clearable ? [{index:1,title:attrs.get(7)!,enabled:true}] : []),
           ]
           const id = notification.packageName
           // Bundle IDs are ASCII. Reject embedded NULs/invalid IDs and use the
@@ -270,8 +311,8 @@ export class AncsClient {
       } else {
         const packageName = attrs.get(0)!, title = attrs.get(1)!, text = attrs.get(3)!
         this.notifications.set(uid,{key,packageName,appName:this.appNames.get(packageName) || fallbackAppName(packageName),title,text,bigText:text,
-          subText:'',infoText:'',summaryText:'',category:String(source.category),lines:[],postTime:source.postTime,when:source.postTime,actions:[],dismissLabel:'Hide on glasses'})
-        this.queue.unshift({uid,revision,metadata:true}); this.changed(key,false)
+          subText:'',infoText:'',summaryText:'',category:String(source.category),lines:[],postTime:source.postTime,when:source.postTime,actions:[],dismissLabel:HIDE_LABEL})
+        this.queue.unshift({uid,revision,metadata:true}); if (!source.undated) this.changed(key,false)
       }
     }
     this.responseDone = true

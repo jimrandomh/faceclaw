@@ -10,6 +10,7 @@ function setup(notifications) {
   const load = loader({}, {
     '../g2/ancs-client': { AncsClient: class {}, ANCS_CONNECT_MESSAGE: '' },
     './notification-sources': { rememberNotificationSources() {} },
+    './settings-store': {},
   });
   const icons = load('app/native/notification-icons.ios.ts');
   icons.bindIosNotifications({ read: () => notifications });
