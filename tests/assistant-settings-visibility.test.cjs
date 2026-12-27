@@ -44,6 +44,7 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
     whisperServerModelSetting: { ...dummySetting, id: 'whisper-server-model', label: 'Whisper server model' },
     whisperServerLanguageSetting: { ...dummySetting, id: 'whisper-server-language', label: 'Whisper language' },
     whisperServerApiKeySetting: { ...dummySetting, id: 'whisper-server-api-key', label: 'Whisper server key' },
+    armTapsSleepSetting: { ...dummySetting, id: 'arm-taps-sleep', label: 'Triple tap to turn off' },
     glassesTypeSetting: { ...dummySetting, id: 'glasses-type', get: () => (typeof glassesType === 'function' ? glassesType() : glassesType) },
     enumSettingMenuItem: row,
     textSettingMenuItem: row,
@@ -233,7 +234,7 @@ test('Whisper server rows appear only while Whisper server is the selected trans
   }
 });
 
-test('Gestures has the long press, then a Wake group with a row per gesture; each Listen until shows only while its gesture starts voice input', () => {
+test('Gestures has the long press, the triple tap, then a Wake group with a row per gesture; each Listen until shows only while its gesture starts voice input', () => {
   for (const ios of [false, true]) {
     const env = settingsEnv('', 'auto', 'g2', { ios });
     const labels = env.sections.map(item => item.label);
@@ -241,7 +242,7 @@ test('Gestures has the long press, then a Wake group with a row per gesture; eac
     assert.ok(!labels.includes('Wake gestures'));
     const section = env.sections.find(item => item.label === 'Gestures');
     const rows = () => Array.from(section.items, item => item.label);
-    const wake = ['Wake', 'Double-tap', 'Press and hold', 'Short-then-long'];
+    const wake = ['Triple tap to turn off', 'Wake', 'Double-tap', 'Press and hold', 'Short-then-long'];
     // A long press starts voice input by default, so its Listen until shows.
     assert.deepEqual(rows(), ['Long press', 'Listen until', ...wake]);
     assert.deepEqual(Array.from(section.items).filter(item => item.heading).map(item => item.label), ['Wake']);

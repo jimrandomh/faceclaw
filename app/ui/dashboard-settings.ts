@@ -767,6 +767,14 @@ export const lockScreenEnabledSetting = new ConfigSettingBoolean({
     (global.isIOS ? " On iPhone, this requires a device passcode and follows iOS data-protection notifications, which may be delayed after the screen locks." : ""),
 });
 
+export const armTapsSleepSetting = new ConfigSettingBoolean({
+  id: "arm-taps-sleep",
+  label: "Triple tap to turn off",
+  storageKey: "display.armTapsSleep",
+  defaultValue: false,
+  description: "Three or more quick taps on the glasses turn the display off, whatever is open.",
+});
+
 // Phone display: the phone app's mirror of the glasses screen and the
 // controls around it on the main page.
 export type PreviewColor = "white" | "green";

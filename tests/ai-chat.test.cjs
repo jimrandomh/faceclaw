@@ -323,6 +323,7 @@ function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false, wake =
     '../system-menu': systemMenu,
     './chrome-layer': { ShellChromeLayer: class {} }, './modal-layer': {}, './tool-debug-layer': {},
     './brightness-picker-layer': {}, './notification-modal-queue': load('app/ui/shell/notification-modal-queue.ts', {}),
+    './arm-taps': load('app/ui/shell/arm-taps.ts', {}),
     './notification-popup-timeout': {},
     '../../native/notification-icons': {}, '../../native/notification-sources': {},
     '../../assistant/tool-registry': {}, '../../assistant/date-format': {}, './geometry': {

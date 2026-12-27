@@ -31,6 +31,7 @@ import type { AssistantContext } from "../../assistant/types";
 import { SingleNotificationLayer } from "../notifications";
 import {
   anthropicApiKeySetting,
+  armTapsSleepSetting,
   assistantHermesKeySetting,
   assistantHermesUrlSetting,
   assistantBackendSetting,
@@ -81,6 +82,7 @@ import {
   type ShellChromeWindow,
   type StatusItem,
 } from "./chrome-layer";
+import { ArmTaps } from "./arm-taps";
 import { ShellModalLayer } from "./modal-layer";
 import { NotificationModalQueue } from "./notification-modal-queue";
 import { NotificationPopupTimeout } from "./notification-popup-timeout";
@@ -565,6 +567,7 @@ class Shell {
   private readonly alertListeners = new Set<(text: string) => void>();
   /** Running while a window has yet to answer the context-menu gesture (see CONTEXT_MENU_FALLBACK_MS). */
   private contextMenuFallback: { windowId: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  private readonly armTaps = new ArmTaps();
   private readonly actions: LayerActions = { ...noopActions };
   private config: ShellConfig = {
     actions: noopActions,
@@ -1130,6 +1133,12 @@ class Shell {
     if (!this.screenOn) {
       const gesture = wakeGestureForInput(event.type);
       return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
+    }
+
+    // Before anything on screen gets it: the way to darkness must not depend on what is open.
+    if (this.armTaps.keepComing(event) && armTapsSleepSetting.get()) {
+      this.sleep();
+      return { shell: true, window: false };
     }
 
     // A new press: whatever happened to the one the shell last took for
