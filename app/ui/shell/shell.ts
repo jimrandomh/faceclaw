@@ -1353,7 +1353,7 @@ class Shell {
     const viewport = appViewportRect(heightMode, appId);
     let left = viewport.x, right = viewport.x + viewport.width;
     if (sidebarWidth(appId) > 0) {
-      const strip = sidebarContentSpan(this.windows.length);
+      const strip = sidebarContentSpan(this.windows.length, appId);
       left = Math.min(left, strip.left);
       right = Math.max(right, strip.right);
     }

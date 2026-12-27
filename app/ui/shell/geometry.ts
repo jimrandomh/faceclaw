@@ -179,8 +179,11 @@ export function sidebarStripVisible(focus: "sidebar" | "window", appId?: string)
 }
 
 /**
- * Screen rect of the switcher strip. A side strip aligns to the min-height
- * band (like the shell overlays). A bottom row sits right under the given
+ * Screen rect of the switcher strip. A side strip takes the band of a
+ * min-height window: the shell overlays' where windows come in bands, the
+ * screen's whole height where every window has it (Tall, immersive).
+ *
+ * A bottom row sits right under the given
  * (foreground) window and spans its width, so a band shorter than the
  * screen has no gap below it; it moves when the foreground switches to a
  * window of another height, as the top bar does. Over an immersive window
@@ -204,9 +207,9 @@ export function switcherRect(heightMode: WindowHeightMode, appId?: string): { x:
       };
     }
     case "right":
-      return { x: screenWidth() - SIDEBAR_WIDTH, y: minWindowTop(appId), width: SIDEBAR_WIDTH, height: minWindowHeight(appId) };
+      return { x: screenWidth() - SIDEBAR_WIDTH, y: minWindowTop(appId), width: SIDEBAR_WIDTH, height: windowBandHeight("min", appId) };
     default:
-      return { x: 0, y: minWindowTop(appId), width: SIDEBAR_WIDTH, height: minWindowHeight(appId) };
+      return { x: 0, y: minWindowTop(appId), width: SIDEBAR_WIDTH, height: windowBandHeight("min", appId) };
   }
 }
 
