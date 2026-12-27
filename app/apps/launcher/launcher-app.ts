@@ -5,8 +5,8 @@ import { encodeReplayDraws } from "../../graphics/glyph-wire";
 import { GrayImage, grayToNibble } from "../../graphics/image";
 import { type Plane } from "../../graphics/plane";
 import { renderIcon, type IconName } from "../../graphics/icons";
-import { InputEvent } from "../../ui/gestures";
-import { IconGrid, iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
+import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, gestureHints, InputEvent } from "../../ui/gestures";
+import { iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
 import { MenuLayer, type MenuItem } from "../../ui/menu";
 import { menuAnimationDurationMs, nextAnimationToken } from "../../ui/menu-animation-pref";
@@ -14,15 +14,14 @@ import { type MenuBox } from "../../ui/menu-core";
 import { WINDOW_MENU_LAYOUT } from "../../ui/window-menu";
 import { onAnySettingChanged } from "../../ui/dashboard-settings";
 import { createInProcessWindow } from "../../ui/shell/in-process-window";
-import {
-  getFolderAssignments,
-  getFolders,
-  getFolderStateFingerprint,
-  setAppFolder,
-  unusedNewFolderName,
-} from "./launcher-folders";
 import { shell, type ShellWindow } from "../../ui/shell/shell";
+import { FolderAppsLayer, FolderNameLayer } from "./folder-menus";
+import { suggestedFolderNames } from "./folder-names";
 import { folderTransitionList, type FolderTransition } from "./folder-transition";
+import { disbandFolder, getFolderAssignments, getFolders, renameFolder, resolveFolderName, setAppFolder } from "./launcher-folders";
+import { LauncherGrid } from "./launcher-grid";
+import { canUndo, change, getArrangementFingerprint, undo } from "./launcher-history";
+import { arrange, clearOrder, folderKey, getOrder, inOrder, placeBefore, renameInOrder } from "./launcher-order";
 
 export type LauncherAppEntry = {
   appId: string;
@@ -68,6 +67,10 @@ const FOLDER_NAME_VALUE = 220;
 /** The folder's grid: its gap from the panel's sides, and its last row's from the panel's bottom. */
 const FOLDER_GRID_PAD_X = 6;
 const FOLDER_GRID_PAD_BOTTOM = 6;
+/** While something is moved, the line saying so above the top grid: its inset from the grid's sides, and the gap under it and between its ends. */
+const MOVE_LINE_INSET_X = 4;
+const MOVE_LINE_GAP = 6;
+const MOVE_HINT_VALUE = 120;
 /** A folder opening or closing, at Normal menu animation speed. */
 const FOLDER_TRANSITION_MS = 200;
 
@@ -75,13 +78,43 @@ type Rect = { x: number; y: number; width: number; height: number };
 
 /** One cell of the top grid: an app, or a folder holding some of the apps. */
 type LauncherGridEntry =
-  | { kind: "app"; label: string; icon: IconName; appId: string; renderIcon?: (size: number) => GrayImage | null }
-  | { kind: "folder"; label: string; name: string };
+  | { kind: "app"; key: string; label: string; icon: IconName; appId: string; renderIcon?: (size: number) => GrayImage | null }
+  | { kind: "folder"; key: string; label: string; name: string };
 
 type LauncherAppCell = Extract<LauncherGridEntry, { kind: "app" }>;
+type LauncherFolderCell = Extract<LauncherGridEntry, { kind: "folder" }>;
 
 function appCell(app: LauncherAppEntry): LauncherAppCell {
-  return { kind: "app", label: app.label, icon: app.icon, appId: app.appId, renderIcon: app.renderIcon };
+  return { kind: "app", key: app.appId, label: app.label, icon: app.icon, appId: app.appId, renderIcon: app.renderIcon };
+}
+
+function folderCell(name: string): LauncherFolderCell {
+  return { kind: "folder", key: folderKey(name), label: name, name };
+}
+
+/** A context-menu row that closes the menu, then acts. */
+function actionItem(label: string, run: (ctx: LayerContext) => void): MenuItem {
+  return {
+    label,
+    onSelect: (ctx) => {
+      ctx.stack.pop();
+      run(ctx);
+    },
+  };
+}
+
+/** What is being moved in `grid` and how to put it down, drawn as one line; false while nothing is. */
+function drawMoveLine(image: GrayImage, grid: LauncherGrid<LauncherGridEntry>, x: number, y: number, width: number): boolean {
+  const { carried } = grid;
+  if (!carried) return false;
+  const font = getDefaultSmallFont();
+  const { cell, into } = carried;
+  const hint = gestureHints([[GESTURE_CLICK, into ? "put in" : "place"], [GESTURE_DOUBLE_CLICK, "cancel"]]);
+  const hintWidth = font.measureText(hint);
+  const title = into ? `${cell.label} to ${into.label}` : `Move ${cell.label}`;
+  image.drawText(font, x, y, truncateText(font, title, width - hintWidth - MOVE_LINE_GAP), FOLDER_NAME_VALUE);
+  image.drawText(font, x + width - hintWidth, y, hint, MOVE_HINT_VALUE);
+  return true;
 }
 
 function describeEntry(entry: LauncherGridEntry) {
@@ -105,14 +138,14 @@ function transitionRunning(transition: FolderTransition | null): transition is F
 }
 
 /**
- * The launcher grid: app and folder icons with labels, in an IconGrid (which
- * owns layout, selection and the ring/watch navigation schemes). Opening a
- * folder puts a LauncherFolderLayer over it; backing out of the top grid
- * yields to the sidebar.
+ * The launcher grid: app and folder icons with labels, in a LauncherGrid
+ * (which owns layout, selection, the ring/watch navigation schemes and moving
+ * a cell). Opening a folder puts a LauncherFolderLayer over it; backing out
+ * of the top grid yields to the sidebar.
  *
- * The folder grouping lives in the settings store (see launcher-folders.ts)
- * and is re-read every paint, so assistant folder tools take effect without
- * the layer holding any copy of the state.
+ * The arrangement lives in the settings store (see launcher-folders.ts and
+ * launcher-order.ts) and is re-read every paint, so assistant folder tools
+ * take effect without the layer holding any copy of the state.
  */
 class LauncherGridLayer implements Layer {
   // Watch swipes are spatial: up/down move between rows, left/right between
@@ -125,16 +158,24 @@ class LauncherGridLayer implements Layer {
   private closing: { folder: LauncherFolderLayer; transition: FolderTransition } | null = null;
   /** The grid's box in the last paint. */
   private box: MenuBox | null = null;
-  private readonly grid = new IconGrid<LauncherGridEntry>({
+  private readonly grid = new LauncherGrid<LauncherGridEntry>({
     items: () => this.entries(),
     animateModeChange: true,
     describe: describeEntry,
+    canPutInto: (cell, target) => cell.kind === "app" && target.kind === "folder",
+    onPutDown: (cell, target, keys) => {
+      if (cell.kind === "app" && target?.kind === "folder") this.moveToFolder(cell.appId, target.name);
+      else this.arrange(keys);
+    },
     onActivate: (entry, index, ctx) => this.openEntry(entry, index, ctx),
     onBack: () => {
       shell.yieldFocusToSidebar();
       return true;
     },
   });
+
+  /** Whether the window takes text: only while a folder's name is asked for. */
+  onAcceptsTextChanged: (accepts: boolean) => void = () => {};
 
   constructor(readonly options: LauncherOptions) {}
 
@@ -153,23 +194,22 @@ class LauncherGridLayer implements Layer {
     // assignments to removed apps are ignored.
     for (const [name, members] of getFolders()) {
       if (members.some((appId) => byAppId.has(appId))) {
-        entries.push({ kind: "folder", label: name, name });
+        entries.push(folderCell(name));
       }
     }
     for (const app of apps) {
       if (!assignments[app.appId]) entries.push(appCell(app));
     }
-    return entries.sort((a, b) => a.label.localeCompare(b.label));
+    return inOrder(entries);
   }
 
-  /** A folder's apps, in label order. */
+  /** A folder's apps, as arranged. */
   folderApps(name: string): LauncherAppCell[] {
     const byAppId = new Map(this.options.apps().map((app) => [app.appId, app]));
-    return (getFolders().get(name) ?? [])
+    return inOrder((getFolders().get(name) ?? [])
       .map((appId) => byAppId.get(appId))
       .filter((app): app is LauncherAppEntry => !!app)
-      .map(appCell)
-      .sort((a, b) => a.label.localeCompare(b.label));
+      .map(appCell));
   }
 
   /** Where a folder's cell shows its icon in the top grid, for the panel to open out of. */
@@ -229,14 +269,79 @@ class LauncherGridLayer implements Layer {
     return this.grid.replayCalls({ x: box.x - rect.x, y: box.y - rect.y }, { x: 0, y: 0, width: rect.width, height: rect.height }, false);
   }
 
+  /** Remember where the cells of one grid (the top one's, or a folder's) were put. */
+  arrange(keys: string[]): void {
+    change(() => arrange(keys, [...this.options.apps().map(appCell), ...Array.from(getFolders().keys(), folderCell)]));
+  }
+
+  /** Put an app into a folder, or back into the top grid beside the one it was in. */
+  private moveToFolder(appId: string, folder: string | null): void {
+    change(() => {
+      const from = getFolderAssignments()[appId];
+      setAppFolder(appId, folder);
+      if (folder === null && from) placeBefore(appId, folderKey(from));
+    });
+    // From inside an open folder, the top grid's selection stays on that folder.
+    if (!this.folder) this.grid.selectKey(folder === null ? appId : folderKey(folder));
+  }
+
   /**
    * App-specific entries for the window's context menu. Only item mode
-   * pins the selection to a single cell, and only apps can move to folders,
-   * so anywhere else the menu falls back to just the defaults.
+   * pins the selection to a single cell; anywhere else there are just the
+   * entries for the arrangement as a whole.
    */
   menuItems(): MenuItem[] {
-    const entry = this.folder ? this.folder.selectedApp : this.grid.selectedItem;
-    if (!entry || entry.kind !== "app") return [];
+    const grid = this.folder ? this.folder.grid : this.grid;
+    // What is being moved has to be put down first.
+    if (grid.carried) return [actionItem("Place here", () => grid.putDown()), actionItem("Cancel move", () => grid.cancelCarry())];
+    const entry = grid.selectedItem;
+    return [
+      ...(entry ? [actionItem("Move", () => grid.pickUp(entry.key))] : []),
+      ...(entry?.kind === "app" ? this.appItems(entry) : []),
+      ...(entry?.kind === "folder" ? this.folderItems(entry.name) : []),
+      ...(canUndo() ? [actionItem("Undo", undo)] : []),
+      ...(getOrder().length ? [actionItem("Sort A to Z", () => change(clearOrder))] : []),
+    ];
+  }
+
+  private folderItems(name: string): MenuItem[] {
+    return [
+      actionItem("Rename", (ctx) => this.askFolderName(ctx, getFolders().get(name) ?? [], (newName) => {
+        change(() => {
+          renameFolder(name, newName);
+          renameInOrder(folderKey(name), folderKey(newName));
+        });
+        this.grid.selectKey(folderKey(newName));
+      })),
+      actionItem("Choose apps", (ctx) => this.chooseFolderApps(ctx, name)),
+      actionItem("Ungroup", () => change(() => disbandFolder(name))),
+    ];
+  }
+
+  private askFolderName(ctx: LayerContext, appIds: readonly string[], onNamed: (name: string, ctx: LayerContext) => void): void {
+    ctx.stack.push(new FolderNameLayer(suggestedFolderNames(appIds, Array.from(getFolders().keys())),
+      (name, nameCtx) => onNamed(resolveFolderName(name), nameCtx), () => this.onAcceptsTextChanged(false)));
+    this.onAcceptsTextChanged(true);
+  }
+
+  /** Switches for the apps of a folder: its own first, then those in none, then those of other folders. Undone together. */
+  private chooseFolderApps(ctx: LayerContext, name: string, undoGroup: object = {}): void {
+    const homes = getFolderAssignments();
+    const rank = (appId: string) => (homes[appId] === name ? 0 : homes[appId] ? 2 : 1);
+    const apps = inOrder(this.options.apps().map(appCell))
+      .sort((a, b) => rank(a.appId) - rank(b.appId))
+      .map(({ appId, label }) => ({ appId, label: rank(appId) === 2 ? `${label} (${homes[appId]})` : label }));
+    ctx.stack.push(new FolderAppsLayer(name, apps,
+      (appId) => getFolderAssignments()[appId] === name,
+      (appId, isIn) => change(() => {
+        const home = homes[appId];
+        // Switched off again, an app from another folder goes back to it.
+        setAppFolder(appId, isIn ? name : home && home !== name ? home : null);
+      }, undoGroup),
+      () => this.grid.selectKey(folderKey(name))));
+  }
+
+  private appItems(entry: LauncherAppCell): MenuItem[] {
     const app = this.options.apps().find((candidate) => candidate.appId === entry.appId);
     const cardAppId = app?.cardAppId;
     return [
@@ -291,7 +396,7 @@ class LauncherGridLayer implements Layer {
 
   /**
    * The folder-picker submenu: every existing folder except the app's own,
-   * plus a generated-name "New folder" (ring input has no text entry) and,
+   * plus "New folder", which asks for a name and what else goes in it, and,
    * when the app is in a folder, an escape back to the top level.
    */
   private moveToFolderItems(appId: string): MenuItem[] {
@@ -302,23 +407,25 @@ class LauncherGridLayer implements Layer {
       items.push({
         label: name,
         onSelect: (ctx) => {
-          setAppFolder(appId, name);
+          this.moveToFolder(appId, name);
           ctx.stack.pop();
         },
       });
     }
-    items.push({
-      label: "New folder",
-      onSelect: (ctx) => {
-        setAppFolder(appId, unusedNewFolderName());
-        ctx.stack.pop();
-      },
-    });
+    items.push(actionItem("New folder", (ctx) => this.askFolderName(ctx, [appId], (name, nameCtx) => {
+      const undoGroup = {};
+      change(() => {
+        // In an arranged grid, the folder stands where the app did.
+        if (!getFolders().has(name)) placeBefore(folderKey(name), appId);
+        setAppFolder(appId, name);
+      }, undoGroup);
+      this.chooseFolderApps(nameCtx, name, undoGroup);
+    })));
     if (currentFolder !== null) {
       items.push({
         label: "Remove from folder",
         onSelect: (ctx) => {
-          setAppFolder(appId, null);
+          this.moveToFolder(appId, null);
           ctx.stack.pop();
         },
       });
@@ -335,6 +442,11 @@ class LauncherGridLayer implements Layer {
     // than a blank strip.
     const box: MenuBox = { x: padding.left, y: 0, width: width - padding.left - padding.right, height,
       padTop: padding.top, padBottom: padding.bottom };
+    if (drawMoveLine(image, this.grid, box.x + MOVE_LINE_INSET_X, padding.top, box.width - 2 * MOVE_LINE_INSET_X)) {
+      box.y = padding.top + getDefaultSmallFont().lineHeight + MOVE_LINE_GAP;
+      box.height = Math.max(1, height - box.y);
+      box.padTop = 0;
+    }
     this.box = box;
     // Under an open folder the grid is at rest and out of focus: its
     // selection is outlined, marking the folder the panel belongs to.
@@ -367,7 +479,7 @@ class LauncherGridLayer implements Layer {
  */
 class LauncherFolderLayer implements Layer {
   readonly acceptsDirectional = true;
-  private readonly grid: IconGrid<LauncherAppCell>;
+  readonly grid: LauncherGrid<LauncherAppCell>;
   private opening = startFolderTransition("open");
   /** The panel and its grid's box in the last paint. */
   private panel: Rect | null = null;
@@ -376,7 +488,7 @@ class LauncherFolderLayer implements Layer {
   /** `iconCenter` is the folder's icon in the top grid, which the panel opens out of. */
   constructor(private readonly host: LauncherGridLayer, readonly name: string,
       private readonly iconCenter: { x: number; y: number } | null) {
-    this.grid = new IconGrid<LauncherAppCell>({
+    this.grid = new LauncherGrid<LauncherAppCell>({
       items: () => host.folderApps(name),
       animateModeChange: true,
       describe: describeEntry,
@@ -387,6 +499,7 @@ class LauncherFolderLayer implements Layer {
         await host.launch(entry.appId);
         return true;
       },
+      onPutDown: (_app, _target, keys) => host.arrange(keys),
       onBack: (ctx) => {
         host.closeFolder(ctx.stack, true);
         return true;
@@ -398,11 +511,6 @@ class LauncherFolderLayer implements Layer {
 
   onFocus(lastInput: InputEvent | null): void {
     this.grid.onFocus(lastInput);
-  }
-
-  /** The app the selection is on, when it is on a single one. */
-  get selectedApp(): LauncherAppCell | null {
-    return this.grid.selectedItem;
   }
 
   onRemoved(): void {
@@ -431,9 +539,10 @@ class LauncherFolderLayer implements Layer {
     return { panel, box };
   }
 
-  /** The folder's name as drawn in the panel, relative to the panel's corner. */
+  /** The folder's name as drawn in the panel, relative to the panel's corner; while an app is moved, that instead. */
   private drawName(image: GrayImage, x: number, y: number, panelWidth: number): void {
     const font = getDefaultSmallFont();
+    if (drawMoveLine(image, this.grid, x + FOLDER_NAME_X, y + FOLDER_BORDER + FOLDER_NAME_Y, panelWidth - 2 * FOLDER_NAME_X)) return;
     image.drawText(font, x + FOLDER_NAME_X, y + FOLDER_BORDER + FOLDER_NAME_Y,
       truncateText(font, this.name, panelWidth - 2 * FOLDER_NAME_X), FOLDER_NAME_VALUE);
   }
@@ -521,14 +630,20 @@ export function createLauncherWindow(options: LauncherOptions): ShellWindow {
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
   });
+  // A folder's name can be spoken or typed; at any other time the launcher has no use for text.
+  gridLayer.onAcceptsTextChanged = (accepts) => {
+    created.window.receiveTextInput = accepts
+      ? (text) => { if (created.stack.receiveTextInput(text)) created.requestRender(); }
+      : undefined;
+  };
   // The assistant's folder tools change the grouping from outside the window;
   // the settings broadcast is the change signal, and the fingerprint check
   // keeps every unrelated setting change from repainting the launcher. The
   // launcher is pinned for the app's lifetime, so the subscription never needs
   // tearing down.
-  let lastState = `${getFolderStateFingerprint()}\n${launcherAppsFingerprint(options.apps())}`;
+  let lastState = `${getArrangementFingerprint()}\n${launcherAppsFingerprint(options.apps())}`;
   onAnySettingChanged(() => {
-    const state = `${getFolderStateFingerprint()}\n${launcherAppsFingerprint(options.apps())}`;
+    const state = `${getArrangementFingerprint()}\n${launcherAppsFingerprint(options.apps())}`;
     if (state === lastState) return;
     lastState = state;
     gridLayer.closeEmptyFolder(created.stack);
