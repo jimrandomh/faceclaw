@@ -1,27 +1,25 @@
-// The calculator app layer for FaceClaw: a spoken (or typed) problem in, an
-// exact answer on the lens.
+// The calculator's Solve / Explain / Graph view: a spoken (or typed) problem
+// in, an exact answer on the lens.
 //
 // Deliberately thin. Everything mathematical belongs to math/ and everything
 // about the standing problem, follow-ups, and long runs belongs to
 // MathCoordinator. This layer owns only what is genuinely the app's: which
-// mode a fresh capture lands in, what the viewport shows, and how the
-// touchpad and the microphone are shared.
+// mode a fresh capture lands in, what the viewport shows, and what the
+// touchpad does. The window opens it over the keypad (keypad.ts).
 
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { getDefaultLargeFont, getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { wrapText, truncateText } from "../../graphics/textwrap";
 import { lineStep } from "../../ui/metrics";
 import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_SCROLL, gestureHints, type InputEvent } from "../../ui/gestures";
-import { type Layer, type LayerActions, type LayerContext } from "../../ui/layers";
+import { type Layer, type LayerContext } from "../../ui/layers";
 import { ConfigSettingBoolean, ConfigSettingEnum } from "../../ui/dashboard-settings";
-import { shell } from "../../ui/shell/shell";
-import { voiceControlBridge, type VoiceTranscriptEvent } from "../../native/voice-control";
-import { voiceActivity } from "../../ui/shell/voice-activity";
 import { type MathBranchOutcome, MathCoordinator } from "./math/coordinator";
 import { type LongRunOffer, type LongRunProgress, offerGlassesPrompt, progressText } from "./math/workload";
 import { plain } from "./math/text-renderer";
 import { drawGraph } from "./calculator-graph";
-import { type CalculatorListening, type CalculatorMode, CALCULATOR_MODES, cycleMode, isDictationCancellation, isWorthAnswering, listeningLabel, modeCommand, modeLabel } from "./calculator-commands";
+import { type CalculatorListening, type CalculatorMode, CALCULATOR_MODES, cycleMode, isWorthAnswering, listeningLabel, modeCommand, modeLabel } from "./calculator-commands";
+import { type CalculatorMicrophone } from "./microphone";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -57,11 +55,6 @@ export const calculatorDegreesSetting = new ConfigSettingBoolean({
   description: "Evaluate sin/cos/tan in degrees instead of radians.",
 });
 
-// The calculator's id for shared continuous capture, and its claim on the mic
-// while a dictation is armed.
-const CONTINUOUS_CLIENT = "calculator";
-const DICTATION_HOLDER = "calculator-dictation";
-
 // ---------------------------------------------------------------------------
 // Layout
 
@@ -87,6 +80,9 @@ export class CalculatorLayer implements Layer {
   /** Rebound by the window factory once the window exists. */
   requestRender: () => void = () => {};
 
+  /** In front of the keypad, if perhaps under a menu. */
+  isOpen = false;
+
   /**
    * The last thing said to the calculator, so the view can show what it
    * heard next to what it made of it — the only way a wearer can tell a
@@ -96,82 +92,27 @@ export class CalculatorLayer implements Layer {
   private lastAnswer = "";
   private lastFailure: string | null = null;
   private working = false;
-  /** True while one finalized utterance is armed for capture. */
-  private dictating = false;
-  private foreground = true;
-  private continuousActive = false;
-  private unsubscribeTranscript: (() => void) | null = null;
   private lastDeepAnswer: MathBranchOutcome | null = null;
 
   constructor(
     private readonly coordinator: MathCoordinator,
-    private readonly actions: LayerActions,
+    private readonly microphone: CalculatorMicrophone,
     private readonly textInput?: () => Promise<void>,
   ) {
     this.coordinator.setUsesDegrees(calculatorDegreesSetting.get());
     this.coordinator.onChanged = () => this.handleCoordinatorChanged();
-    if (!this.textInput) this.unsubscribeTranscript = voiceControlBridge.onTranscript((event) => this.onTranscript(event));
   }
 
   private get mode(): CalculatorMode {
     return calculatorModeSetting.get();
   }
 
-  private get listening(): CalculatorListening {
-    return calculatorListeningSetting.get();
-  }
-
   // -------------------------------------------------------------------------
   // Lifecycle
 
   onRemoved(): void {
-    this.stopListening();
-    this.unsubscribeTranscript?.();
-    this.unsubscribeTranscript = null;
-    this.coordinator.onChanged = null;
-  }
-
-  /** Foreground/background transitions, forwarded by the window factory. */
-  setForeground(foreground: boolean): void {
-    if (this.foreground === foreground) return;
-    this.foreground = foreground;
-    if (!foreground) {
-      this.stopListening();
-    } else {
-      this.refreshListening();
-    }
-  }
-
-  /** Apply a settings change: degrees and the listening mode both act immediately. */
-  applySettings(): void {
-    this.coordinator.setUsesDegrees(calculatorDegreesSetting.get());
-    this.refreshListening();
-    this.requestRender();
-  }
-
-  private refreshListening(): void {
-    if (this.textInput) return;
-    if (!this.foreground) return;
-    if (this.listening === "continuous") {
-      if (!this.continuousActive) {
-        this.continuousActive = true;
-        void this.actions.startContinuousVoiceCapture(CONTINUOUS_CLIENT);
-      }
-    } else if (this.continuousActive) {
-      this.continuousActive = false;
-      void this.actions.stopContinuousVoiceCapture(CONTINUOUS_CLIENT);
-    }
-  }
-
-  private stopListening(): void {
-    if (this.dictating) {
-      void this.actions.stopVoiceCapture();
-      this.setDictating(false);
-    }
-    if (this.continuousActive) {
-      this.continuousActive = false;
-      void this.actions.stopContinuousVoiceCapture(CONTINUOUS_CLIENT);
-    }
+    this.isOpen = false;
+    this.microphone.cancelDictation();
   }
 
   // -------------------------------------------------------------------------
@@ -184,7 +125,7 @@ export class CalculatorLayer implements Layer {
    * fail as an expression, and a wearer who says it expects the plot of what
    * is already on the lens rather than an error about the word "it".
    */
-  submit(text: string): void {
+  async submit(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
     this.lastInput = trimmed;
@@ -199,16 +140,23 @@ export class CalculatorLayer implements Layer {
     const target = this.mode;
     this.working = true;
     this.requestRender();
-    void this.coordinator.answerSpoken(trimmed).then((outcome) => {
-      // A fresh problem lands in the app's mode: solving is the default, but
-      // a wearer whose default is "graph" said the problem in order to see it
-      // plotted, not to read its root.
-      if (outcome.kind === "value" && target !== "solve") {
-        outcome = this.coordinator.run(target, "");
-      }
-      this.working = false;
-      this.applyOutcome(outcome);
-    });
+    let outcome = await this.coordinator.answerSpoken(trimmed);
+    // A fresh problem lands in the app's mode: solving is the default, but
+    // a wearer whose default is "graph" said the problem in order to see it
+    // plotted, not to read its root.
+    if (outcome.kind === "value" && target !== "solve") {
+      outcome = this.coordinator.run(target, "");
+    }
+    this.working = false;
+    this.applyOutcome(outcome);
+  }
+
+  /** Come up in the given mode, with what stands on the keypad if there is anything. */
+  async show(selected: CalculatorMode, problem: string | null): Promise<void> {
+    this.isOpen = true;
+    calculatorModeSetting.set(selected);
+    if (problem && problem !== this.lastInput) await this.submit(problem);
+    else if (this.coordinator.hasProblem) this.performFollowUp(selected);
   }
 
   /**
@@ -263,35 +211,9 @@ export class CalculatorLayer implements Layer {
   // -------------------------------------------------------------------------
   // Dictation
 
-  /**
-   * Arm exactly one finalized utterance. One, not a listening window: the
-   * indicator on the lens is what makes this honest, and a calculator that
-   * quietly held the microphone open would be indistinguishable from one
-   * that did not.
-   */
-  beginDictation(): void {
+  private beginDictation(): void {
     if (this.textInput) { void this.textInput(); return; }
-    if (this.dictating) return;
-    this.setDictating(true);
-    void this.actions.startVoiceCapture(true);
-    this.requestRender();
-  }
-
-  /**
-   * Arm or disarm dictation, holding the mic claim for it as the voice dialog
-   * does: the Microphones app and EvenHub mic apps stand down meanwhile (in
-   * 4-mic mode their stream would otherwise reach the recognizer).
-   */
-  private setDictating(dictating: boolean): void {
-    this.dictating = dictating;
-    voiceActivity.setActive(dictating, DICTATION_HOLDER);
-  }
-
-  cancelDictation(): void {
-    if (!this.dictating) return;
-    void this.actions.stopVoiceCapture();
-    this.setDictating(false);
-    this.requestRender();
+    this.microphone.beginDictation();
   }
 
   /**
@@ -303,17 +225,7 @@ export class CalculatorLayer implements Layer {
    * otherwise every sentence in the room becomes a failed calculation on the
    * lens.
    */
-  private onTranscript(event: VoiceTranscriptEvent): void {
-    if (!event.isFinal) return;
-    const text = event.text.trim();
-    if (!text) return;
-    const armed = this.dictating;
-    const continuous = this.continuousActive && this.foreground;
-    if (!armed && !continuous) return;
-    if (armed) {
-      void this.actions.stopVoiceCapture();
-      this.setDictating(false);
-    }
+  hear(text: string, isDictated: boolean): void {
     // A standing offer or a run in flight owns the next yes/no said in the
     // room ("keep going", "never mind", "stop").
     const longRunAnswer = this.coordinator.handleLongRunUtterance(text);
@@ -321,22 +233,18 @@ export class CalculatorLayer implements Layer {
       this.applyOutcome(longRunAnswer);
       return;
     }
-    if (armed && isDictationCancellation(text)) {
-      this.requestRender();
-      return;
-    }
-    if (!armed && !isWorthAnswering(text)) return;
-    this.submit(text);
+    if (!isDictated && !isWorthAnswering(text)) return;
+    void this.submit(text);
   }
 
   // -------------------------------------------------------------------------
   // Input
 
   receiveTextInput(text: string): void {
-    this.submit(text);
+    void this.submit(text);
   }
 
-  handleInput(event: InputEvent, _ctx: LayerContext): void {
+  handleInput(event: InputEvent, ctx: LayerContext): void {
     switch (event.type) {
       case "scroll-up":
       case "scroll-down": {
@@ -366,8 +274,8 @@ export class CalculatorLayer implements Layer {
           this.applyOutcome(this.coordinator.handleRingAction("commit"));
           return;
         }
-        if (this.dictating) {
-          this.cancelDictation();
+        if (this.microphone.isDictating) {
+          this.microphone.cancelDictation();
         } else {
           this.beginDictation();
         }
@@ -375,8 +283,8 @@ export class CalculatorLayer implements Layer {
       }
 
       case "double-click": {
-        if (this.dictating) {
-          this.cancelDictation();
+        if (this.microphone.isDictating) {
+          this.microphone.cancelDictation();
           return;
         }
         if (this.coordinator.isRunningLong || this.coordinator.pendingLongRun) {
@@ -384,8 +292,7 @@ export class CalculatorLayer implements Layer {
           this.applyOutcome(this.coordinator.handleRingAction("exit"));
           return;
         }
-        // The standard leave-the-app gesture.
-        shell.yieldFocusToSidebar();
+        ctx.stack.pop();
         return;
       }
 
@@ -451,11 +358,11 @@ export class CalculatorLayer implements Layer {
 
     const chips: string[] = [];
     if (calculatorDegreesSetting.get()) chips.push("deg");
-    if (this.dictating) chips.push("listening…");
-    else if (this.continuousActive && this.foreground) chips.push("mic on");
+    if (this.microphone.isDictating) chips.push("listening…");
+    else if (this.microphone.isListening) chips.push("mic on");
     if (chips.length > 0) {
       const text = chips.join(" · ");
-      image.drawText(font, column.x + column.width - font.measureText(text), y, text, this.dictating ? 220 : 110);
+      image.drawText(font, column.x + column.width - font.measureText(text), y, text, this.microphone.isDictating ? 220 : 110);
     }
   }
 
@@ -557,7 +464,7 @@ export class CalculatorLayer implements Layer {
   ): void {
     const prompt =
       this.textInput ? "Tap to type a problem on your phone"
-      : this.listening === "continuous"
+      : calculatorListeningSetting.get() === "continuous"
         ? `Say a problem, then "${modeLabel(this.mode).toLowerCase()} it"`
         : "Tap to say a problem — or use Voice input to type one";
     const lines = wrapText(font, prompt, column.width - 2 * PROMPT_INDENT);
@@ -614,7 +521,7 @@ export class CalculatorLayer implements Layer {
         [GESTURE_DOUBLE_CLICK, "leave it"],
       ]);
     }
-    if (this.dictating) {
+    if (this.microphone.isDictating) {
       return gestureHints([
         [GESTURE_CLICK, "cancel mic"],
         [GESTURE_DOUBLE_CLICK, "cancel"],

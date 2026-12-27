@@ -1,12 +1,12 @@
 /**
- * Calculator window wiring: the in-process window, its context menu (mode
- * follow-ups, clear, settings), the assistant tools, and the voice/text
- * plumbing into the layer.
+ * Calculator window wiring: the in-process window, its two views (the keypad,
+ * and over it Solve / Explain / Graph), the context menu of each, the
+ * assistant tools, and the voice/text plumbing into the views.
  *
- * The coordinator is a module singleton on purpose: a
+ * The model and the coordinator are module singletons on purpose: a sum left
+ * half entered is still there when the window is closed and opened again, a
  * problem stated through the assistant's calculate tool is still standing
- * when the wearer opens the window, and "graph it" there refers to it. The
- * same session also survives closing and reopening the window.
+ * when the wearer opens the window, and "graph it" there refers to it.
  */
 import {
   createInProcessWindow,
@@ -14,6 +14,7 @@ import {
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
 import { type MenuItem } from "../../ui/menu";
+import { type LayerContext } from "../../ui/layers";
 import { openSettingsSubMenu } from "../../ui/dashboard/settings-panel";
 import { enumSettingMenuItem, toggleSettingMenuItem } from "../../ui/dashboard-settings";
 import { shell } from "../../ui/shell/shell";
@@ -27,7 +28,11 @@ import {
   calculatorListeningSetting,
   calculatorModeSetting,
 } from "./calculator";
-import { CALCULATOR_MODES, modeLabel } from "./calculator-commands";
+import { CALCULATOR_MODES, type CalculatorMode, modeCommand, modeLabel } from "./calculator-commands";
+import { CalculatorModel } from "./calculator-model";
+import { KeypadLayer } from "./keypad";
+import { CalculatorMicrophone } from "./microphone";
+import { questionAnswerer } from "./questions";
 
 export const CALCULATOR_WINDOW_ID = "calculator";
 export const CALCULATOR_SURFACE_ID = "window:calculator";
@@ -35,6 +40,10 @@ export const CALCULATOR_SURFACE_ID = "window:calculator";
 /** One standing maths session, shared by the window and the assistant tools. */
 const coordinator = new MathCoordinator();
 coordinator.setAICompletion(rewriteSpokenProblem);
+const model = new CalculatorModel(questionAnswerer(rewriteSpokenProblem, () => calculatorDegreesSetting.get()));
+
+/** What the keypad's menu opens the other view for; the answer itself is on the keypad already. */
+const KEYPAD_MENU_MODES: readonly CalculatorMode[] = ["explain", "graph"];
 
 const CALCULATOR_TOOLS: ToolSpec[] = [
   {
@@ -58,15 +67,72 @@ const CALCULATOR_TOOLS: ToolSpec[] = [
 ];
 
 export function createCalculatorAppWindow(options: InProcessAppOptions): InProcessWindow {
-  const layer = new CalculatorLayer(coordinator, options.actions);
+  const microphone = new CalculatorMicrophone(options.actions, () => calculatorListeningSetting.get());
+  const problems = new CalculatorLayer(coordinator, microphone);
+  const keypad = new KeypadLayer(model, microphone, (text) => ask(text));
 
-  const menuItems = (): MenuItem[] => [
+  const showProblems = async (mode: CalculatorMode): Promise<void> => {
+    if (!problems.isOpen) app.stack.push(problems);
+    await problems.show(mode, model.problem);
+  };
+
+  /** Something said or typed at the keypad: "graph it" and "explain it" are for the other view. */
+  const ask = (text: string) => {
+    const mode = modeCommand(text);
+    if (mode && mode !== "solve") void showProblems(mode);
+    else void model.say(text);
+    app.requestRender();
+  };
+
+  const settingsMenuItem: MenuItem = {
+    label: "Calculator settings",
+    onSelect: (ctx) => {
+      ctx.stack.pop();
+      const onChange = () => applySettings();
+      openSettingsSubMenu(ctx, "Calculator settings", [
+        enumSettingMenuItem(calculatorModeSetting, { onChange }),
+        enumSettingMenuItem(calculatorListeningSetting, { onChange }),
+        toggleSettingMenuItem(calculatorDegreesSetting, { onChange }),
+      ]);
+    },
+  };
+
+  const keypadMenuItems = (): MenuItem[] => [
+    ...KEYPAD_MENU_MODES.map(
+      (mode): MenuItem => ({
+        label: modeLabel(mode),
+        onSelect: (ctx) => {
+          ctx.stack.pop();
+          void showProblems(mode);
+        },
+      }),
+    ),
+    ...(model.hasHistory ? [
+      {
+        label: "Earlier sums",
+        onSelect: (ctx: LayerContext) => {
+          ctx.stack.pop();
+          keypad.showHistory();
+        },
+      },
+      {
+        label: "Clear earlier sums",
+        onSelect: (ctx: LayerContext) => {
+          ctx.stack.pop();
+          model.clearHistory();
+        },
+      },
+    ] : []),
+    settingsMenuItem,
+  ];
+
+  const problemMenuItems = (): MenuItem[] => [
     ...CALCULATOR_MODES.map(
       (mode): MenuItem => ({
         label: `${modeLabel(mode)} it`,
         onSelect: (ctx) => {
           ctx.stack.pop();
-          layer.performFollowUp(mode);
+          problems.performFollowUp(mode);
         },
       }),
     ),
@@ -74,26 +140,10 @@ export function createCalculatorAppWindow(options: InProcessAppOptions): InProce
       label: "Clear",
       onSelect: (ctx) => {
         ctx.stack.pop();
-        layer.clear();
+        problems.clear();
       },
     },
-    {
-      label: "Calculator settings",
-      onSelect: (ctx) => {
-        ctx.stack.pop();
-        openSettingsSubMenu(ctx, "Calculator settings", [
-          enumSettingMenuItem(calculatorModeSetting, {
-            onChange: () => layer.applySettings(),
-          }),
-          enumSettingMenuItem(calculatorListeningSetting, {
-            onChange: () => layer.applySettings(),
-          }),
-          toggleSettingMenuItem(calculatorDegreesSetting, {
-            onChange: () => layer.applySettings(),
-          }),
-        ]);
-      },
-    },
+    settingsMenuItem,
   ];
 
   const app = createInProcessWindow({
@@ -103,31 +153,44 @@ export function createCalculatorAppWindow(options: InProcessAppOptions): InProce
     iconLetter: "=",
     icon: "calculator",
     closeable: true,
-    menuItems,
+    menuItems: () => problems.isOpen ? problemMenuItems() : keypadMenuItems(),
     actions: options.actions,
     receiveTextInput: (text) => {
       if (app.stack.receiveTextInput(text)) app.requestRender();
     },
-    baseLayer: layer,
+    onFocus: () => keypad.onFocus(),
+    baseLayer: keypad,
     submitFrame: options.submitFrame,
     setSurfaceVisible: (visible) => {
-      layer.setForeground(visible);
+      microphone.setForeground(visible);
       options.setSurfaceVisible(visible);
     },
     removeSurface: options.removeSurface,
     onClosed: () => {
-      // Closing keeps the base layer (clearToBase), so stop its continuous
-      // listening explicitly; otherwise the mic capture outlives the window.
-      layer.onRemoved();
+      // Otherwise the mic capture outlives the window.
+      microphone.close();
+      coordinator.onChanged = null;
+      model.onChanged = () => {};
       toolRegistry.removeAppTools(CALCULATOR_WINDOW_ID);
       options.onClosed();
     },
   });
-  layer.requestRender = app.requestRender;
-  layer.setForeground(shell.isWindowVisible(CALCULATOR_WINDOW_ID));
-  // Apply the persisted settings now the window exists: degrees onto the
-  // session, and continuous listening if the wearer left it on.
-  layer.applySettings();
+  problems.requestRender = app.requestRender;
+  model.onChanged = app.requestRender;
+  microphone.onChanged = app.requestRender;
+  microphone.onHeard = (text, isDictated) => {
+    (problems.isOpen ? problems : keypad).hear(text, isDictated);
+    app.requestRender();
+  };
+  /** Degrees go onto the session, and the listening mode acts at once. */
+  const applySettings = () => {
+    coordinator.setUsesDegrees(calculatorDegreesSetting.get());
+    microphone.refresh();
+    app.requestRender();
+  };
+  microphone.setForeground(shell.isWindowVisible(CALCULATOR_WINDOW_ID));
+  // Now the window exists: continuous listening if the wearer left it on.
+  applySettings();
 
   toolRegistry.setAppTools({
     windowId: CALCULATOR_WINDOW_ID,
@@ -140,11 +203,18 @@ export function createCalculatorAppWindow(options: InProcessAppOptions): InProce
       }
       const problem = String((args as { problem?: unknown })?.problem ?? "").trim();
       if (!problem) return { ok: false, error: "calculate requires a problem" };
-      const outcome = await coordinator.answerSpoken(problem);
+      const mode = modeCommand(problem);
+      if (mode) {
+        await showProblems(mode);
+        const outcome = coordinator.run(mode, "");
+        app.requestRender();
+        if (outcome.kind === "failure") return { ok: false, error: outcome.reason };
+        return { ok: true, content: coordinator.lastResult?.detail || outcome.text };
+      }
+      app.stack.popIfTop((layer) => layer === problems);
+      const answer = await model.say(problem);
       app.requestRender();
-      if (outcome.kind === "failure") return { ok: false, error: outcome.reason };
-      const detail = coordinator.lastResult?.detail ?? "";
-      return { ok: true, content: detail || outcome.text };
+      return answer.ok ? { ok: true, content: answer.text } : { ok: false, error: answer.text };
     },
   });
 
