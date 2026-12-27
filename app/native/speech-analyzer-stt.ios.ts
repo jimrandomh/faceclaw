@@ -1,3 +1,4 @@
+import { toAppleLanguage } from "./apple-languages";
 import { CLOUD_STT_SAMPLE_RATE, type CloudSttClient, type CloudSttOptions } from "./cloud-stt";
 import { ReconnectingSttClient } from "./reconnecting-stt";
 import { TRANSCRIPT_PAUSE_MS } from "./speech-pause";
@@ -36,6 +37,14 @@ export function speechAnalyzerSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Ask the phone which languages it can transcribe by itself, by Apple's codes (apple-languages.ts). */
+export function loadSpeechAnalyzerLanguages(done: (languages: string[]) => void): void {
+  FaceclawSpeechAnalyzer.loadLanguagesWithCompletion(() => {
+    const list = FaceclawSpeechAnalyzer.languages;
+    done(Array.from({ length: Number(list.count) }, (_, index) => String(list.objectAtIndex(index))));
+  });
 }
 
 /**
@@ -89,7 +98,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
       if (this.native === native) this.receive(JSON.parse(json));
     };
     this.native = native;
-    native.startWithLanguage(this.options.language ?? "");
+    native.startWithLanguage(toAppleLanguage(this.options.language ?? ""));
   }
 
   acceptPcm(pcm: Uint8Array): void {

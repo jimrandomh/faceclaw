@@ -39,6 +39,8 @@ const PAGE_TITLE_OFFSET_Y = 2;
 const PAGE_TITLE_GAP = 4;
 /** Room a page menu keeps right of its rows for the scrollbar. */
 const PAGE_SCROLLBAR_GUTTER = 6;
+/** Text of a row that can't do its job as things are. */
+const DIM_TEXT_VALUE = 70;
 /** A heading row's text: dimmer than a row's, brighter than a disabled row's. */
 const MENU_HEADING_VALUE = 90;
 /** The outline of a menu's box. */
@@ -381,10 +383,11 @@ export function drawRightValueMenuItem(
   width: number,
   label: string,
   value: string,
+  dim = false,
 ): void {
-  image.drawText(font, x, y + LIST_ROW_TEXT_INSET, label, 200);
+  image.drawText(font, x, y + LIST_ROW_TEXT_INSET, label, dim ? DIM_TEXT_VALUE : 200);
   const valueX = x + width - font.measureText(value) - 2;
-  image.drawText(font, valueX, y + LIST_ROW_TEXT_INSET, value, 220);
+  image.drawText(font, valueX, y + LIST_ROW_TEXT_INSET, value, dim ? DIM_TEXT_VALUE : 220);
 }
 
 /** How far context menus (window and system) dim the content beneath them. */

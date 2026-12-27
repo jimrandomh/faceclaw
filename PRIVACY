@@ -133,6 +133,13 @@ policies:
   ElevenLabs: https://elevenlabs.io/privacy-policy
   Soniox: https://soniox.com/policies/privacy-policy
 
+The Transcribe app can be told which language to expect. If the on-device
+model doesn't know the language you choose there, Transcribe uses a
+third-party service (or Whisper server) you have set up instead, and shows its
+name while it does. On iPhones, which languages the on-device model knows is
+up to Apple; its model for a language is downloaded from Apple the first time
+it is used, and audio is not sent.
+
 Third party data retention and privacy policies may differ based on the API
 key provided. API keys are part of a relationship between the user and the API
 provider; Faceclaw does not manage accounts or process billing information.

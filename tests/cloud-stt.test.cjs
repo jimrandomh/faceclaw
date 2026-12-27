@@ -203,10 +203,14 @@ test('provider selection falls back to on-device without a key and connects the 
       FaceclawWebSocket: class { constructor(url, _listener, header, value) { sockets.push({ url, header, value }); } },
     } } },
   }, { './cloud-stt': { CLOUD_STT_SAMPLE_RATE: 16000, encodeBase64: () => '', toJavaBytes: bytes => bytes } });
-  const { createCloudSttClient, usesCloudStt, transcriptionKey } = load('app/native/cloud-stt-provider.ts');
+  const { createCloudSttClient, usesCloudStt, transcriptionFor, transcriptionKey } = load('app/native/cloud-stt-provider.ts');
   // A running capture is shared only on the same provider and language.
-  assert.equal(transcriptionKey({ provider: 'soniox', language: ' JA ' }), 'soniox:ja');
-  assert.notEqual(transcriptionKey({ provider: 'soniox' }), transcriptionKey({ provider: 'soniox', language: 'ja' }));
+  const keyed = { provider: 'soniox', elevenLabsApiKey: '', openAiApiKey: '', sonioxApiKey: 'key' };
+  assert.equal(transcriptionKey({ ...keyed, language: ' JA ' }), 'soniox:ja');
+  assert.notEqual(transcriptionKey(keyed), transcriptionKey({ ...keyed, language: 'ja' }));
+  // Without its key it is transcribed on-device, so a capture on the provider isn't shared any more.
+  assert.deepEqual({ ...transcriptionFor({ ...keyed, sonioxApiKey: '', language: 'ja' }) }, { provider: 'onboard', language: 'ja' });
+  assert.notEqual(transcriptionKey(keyed), transcriptionKey({ ...keyed, sonioxApiKey: '' }));
   const statuses = [];
   const options = { onTranscript() {}, onStatus: status => statuses.push(status), onError() {} };
   const selection = { provider: 'onboard', elevenLabsApiKey: '', openAiApiKey: ' ', sonioxApiKey: 'soniox-key' };

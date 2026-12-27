@@ -2,7 +2,7 @@ import { Utils } from "@nativescript/core";
 
 import { CaptureRestartBackoff } from "./capture-restart";
 import { type CloudSttTranscriptEvent, CloudSttClient, toJavaBytes } from "./cloud-stt";
-import { createCloudSttClient, transcriptionKey } from "./cloud-stt-provider";
+import { createCloudSttClient, transcriptionFor, transcriptionKey, type Transcription } from "./cloud-stt-provider";
 import { newRecordingPath } from "./mic-recording";
 import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
@@ -128,6 +128,8 @@ export type VoiceEventSource = {
   onMicLevel(listener: (level: number) => void): () => void;
   readonly recording: boolean;
   readonly recordingFailed: boolean;
+  /** What the running capture really transcribes with, whoever asked for it; null when none runs. */
+  readonly transcription: Transcription | null;
 };
 
 /** Who currently wants the mic running. */
@@ -782,6 +784,11 @@ export class FaceclawVoiceControlBridge {
   /** Whether a capture is parked waiting for a session to come back. */
   hasSuspendedCapture(): boolean {
     return this.suspendedHolders.size > 0 || this.suspendedRaw;
+  }
+
+  /** See VoiceEventSource. */
+  get transcription(): Transcription | null {
+    return this.captureHolders.size > 0 && this.streamOptions ? transcriptionFor(this.streamOptions) : null;
   }
 
   /** Whether `holder` holds the mic, including across a session outage. */

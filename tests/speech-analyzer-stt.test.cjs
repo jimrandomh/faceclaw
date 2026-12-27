@@ -49,6 +49,16 @@ const pcm = seconds => new Uint8Array(Math.round(seconds * 16000) * 2);
 const result = (text, final, start, end, speechEnd = end) => ({ kind: 'transcript', text, final, start, end, speechEnd });
 const finals = h => h.events.filter(event => event.isFinal);
 
+test('languages go to and come from the phone by the codes Apple uses', () => {
+  assert.equal(client('no').native.language, 'nb');
+  const list = ['en', 'nb'];
+  FakeAnalyzer.loadLanguagesWithCompletion = done => done();
+  FakeAnalyzer.languages = { count: list.length, objectAtIndex: index => list[index] };
+  let found;
+  load().loadSpeechAnalyzerLanguages(languages => { found = languages; });
+  assert.deepEqual([...found], list);
+});
+
 test('starts in the requested language and reports readiness as a provider would', () => {
   const h = client('es');
   assert.equal(h.native.language, 'es');

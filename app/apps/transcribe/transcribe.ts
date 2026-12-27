@@ -7,6 +7,8 @@ import { writeTextToDownloads } from "../../native/file-access";
 import { voiceControlBridge, type VoiceEventSource, type VoiceReplay } from "../../native/voice-control";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { type InputEvent } from "../../ui/gestures";
+import { listeningStatus } from "../../speech/engine";
+import { SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
 import { formatReplayTime } from "./replay-time";
 import { TranscriptModel, TranscriptScroll, transcriptLayout, wrapTranscribeText } from "./transcript-model";
 
@@ -23,6 +25,9 @@ export class TranscribeLayer implements Layer {
   private status = "Starting microphone...";
   private listening = false;
   private detail = "";
+  // The language chosen (null: the provider's default), and why it can't be transcribed if it can't.
+  private language: SpokenLanguage | null = null;
+  private problem = "";
   private readonly transcript = new TranscriptModel();
   private readonly scroll = new TranscriptScroll();
   private readonly meter = new MicLevelMeter();
@@ -82,6 +87,24 @@ export class TranscribeLayer implements Layer {
     }
   }
 
+  /** The language asked for; `problem` says why nothing can transcribe it. */
+  setLanguage(language: SpokenLanguage | null, problem = ""): void {
+    this.language = language;
+    this.problem = problem;
+  }
+
+  /** What is said from here on starts a line of its own. */
+  startParagraph(): void {
+    this.transcript.pause();
+  }
+
+  /** The header's status for the microphone: while it listens, the language chosen. */
+  private liveStatus(): string {
+    if (!this.language) return this.status;
+    const { name } = SPOKEN_LANGUAGES[this.language];
+    return this.problem ? name : listeningStatus(this.status, name, this.language, this.source.transcription);
+  }
+
   /** The header's status for a replay: where it is in the recording, and anything worth saying beside that. */
   private replayStatus(replay: VoiceReplay): string {
     if (replay.state === "failed" || (replay.state === "opening" && replay.durationMs === 0)) return this.status;
@@ -101,7 +124,7 @@ export class TranscribeLayer implements Layer {
     const replay = this.replay;
     const status = replay
       ? this.replayStatus(replay)
-      : this.source.recordingFailed ? RECORDING_FAILED_NOTICE : this.status;
+      : this.source.recordingFailed ? RECORDING_FAILED_NOTICE : this.liveStatus();
     const playing = !replay || replay.state === "playing";
     const bodyTop = paintListeningHeader(
       image, font, "Transcribe", this.saveNotice || status, this.listening && playing ? this.meter : null, viewport.padding,
@@ -110,7 +133,9 @@ export class TranscribeLayer implements Layer {
     const step = lineStep(font) + 2;
     const layout = transcriptLayout(viewport, bodyTop, font.lineHeight, step);
     const placeholder = replay ? `Replaying ${this.replayName}` : "Listening...";
-    const text = this.transcript.text || (this.listening ? placeholder : this.detail);
+    const text = this.problem
+      ? [this.transcript.text, this.problem].filter(Boolean).join("\n\n")
+      : this.transcript.text || (this.listening ? placeholder : this.detail);
     const wrapped = wrapTranscribeText((line) => font.measureText(line), text, layout.textWidth);
 
     const firstLine = this.scroll.layout(wrapped.length, layout.pageLines);

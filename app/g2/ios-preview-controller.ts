@@ -1236,7 +1236,8 @@ export class IosPreviewController {
   private startContinuousVoiceCapture(client: string, options: ContinuousCaptureOptions = {}): void {
     this.continuousClients.set(client, options)
     if (!iosVoiceInput.supportsContinuous(this.voiceProvider())) {
-      this.continuousClients.delete(client)
+      // Also ends a capture still running on a provider that is no longer set up.
+      this.stopContinuousVoiceCapture(client)
       this.onError('On-device transcription for Transcribe needs iOS 26 or later; before that, choose a cloud or Whisper server transcription provider (Settings > Voice > Transcription Provider).')
       return
     }

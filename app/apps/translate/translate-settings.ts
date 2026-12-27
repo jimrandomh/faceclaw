@@ -1,18 +1,8 @@
-import { ConfigSettingBoolean, ConfigSettingEnum, isVoiceProviderSetUp, voiceProviderSetting, type VoiceProvider } from "../../ui/dashboard-settings";
+import { MULTILINGUAL_PROVIDERS, multilingualProvider, type MultilingualProvider } from "../../speech/engine";
+import { SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
+import { ConfigSettingBoolean, ConfigSettingEnum, isVoiceProviderSetUp, voiceProviderSetting } from "../../ui/dashboard-settings";
 
-/**
- * The transcription providers that recognize any spoken language, in picker
- * order. The on-device engines can't: Moonshine and Whisper base.en are
- * English-only, and Apple's recognizer hears only the iPhone's speech language.
- */
-const MULTILINGUAL_PROVIDERS = ["elevenlabs", "whisper", "soniox", "whisper-server"] as const satisfies readonly VoiceProvider[];
-
-export type MultilingualProvider = (typeof MULTILINGUAL_PROVIDERS)[number];
 export type TranslateProvider = "auto" | MultilingualProvider;
-
-function isMultilingual(provider: VoiceProvider): provider is MultilingualProvider {
-  return (MULTILINGUAL_PROVIDERS as readonly VoiceProvider[]).includes(provider);
-}
 
 /**
  * The provider Translate transcribes with, or null when none is set up. Auto
@@ -21,9 +11,7 @@ function isMultilingual(provider: VoiceProvider): provider is MultilingualProvid
  */
 export function resolveTranslateProvider(choice: TranslateProvider = translateProviderSetting.get()): MultilingualProvider | null {
   if (choice !== "auto") return isVoiceProviderSetUp(choice) ? choice : null;
-  const main = voiceProviderSetting.get();
-  if (isMultilingual(main) && isVoiceProviderSetUp(main)) return main;
-  return MULTILINGUAL_PROVIDERS.find(isVoiceProviderSetUp) ?? null;
+  return multilingualProvider();
 }
 
 export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>({
@@ -42,56 +30,30 @@ export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>
     "Speech-to-text for Translate. Only cloud providers recognize any language (the on-device engines don't), so each needs its API key in Settings > API Keys, or for Whisper server its URL (choose Whisper server in Settings > Voice to set it). Auto uses the main Transcription Provider when it is one of these.",
 });
 
-/**
- * Spoken languages Translate can be told to expect, by ISO 639-1 code (the
- * form every multilingual provider accepts), in picker order.
- */
-const SPOKEN_LANGUAGES = {
-  ar: "Arabic",
-  zh: "Chinese",
-  nl: "Dutch",
-  fr: "French",
-  de: "German",
-  el: "Greek",
-  he: "Hebrew",
-  hi: "Hindi",
-  id: "Indonesian",
-  it: "Italian",
-  ja: "Japanese",
-  ko: "Korean",
-  pl: "Polish",
-  pt: "Portuguese",
-  ru: "Russian",
-  es: "Spanish",
-  sv: "Swedish",
-  th: "Thai",
-  tr: "Turkish",
-  uk: "Ukrainian",
-  vi: "Vietnamese",
-} as const;
+/** Speech is translated into English, so that isn't one to choose. */
+type SourceLanguage = Exclude<SpokenLanguage, "en">;
+const isSource = (language: SpokenLanguage): language is SourceLanguage => language !== "en";
 
-export type SpokenLanguage = keyof typeof SPOKEN_LANGUAGES;
-
-export const translateLanguageSetting = new ConfigSettingEnum<"auto" | SpokenLanguage>({
+export const translateLanguageSetting = new ConfigSettingEnum<"auto" | SourceLanguage>({
   id: "translate-language",
   label: "Spoken language",
   storageKey: "translate.language",
   defaultValue: "auto",
-  values: ["auto", ...(Object.keys(SPOKEN_LANGUAGES) as SpokenLanguage[])],
-  formatValue: (value) => (value === "auto" ? "Auto-detect" : SPOKEN_LANGUAGES[value]),
+  values: ["auto", ...SPOKEN_LANGUAGE_CODES.filter(isSource)],
+  formatValue: (value) => (value === "auto" ? "Auto-detect" : SPOKEN_LANGUAGES[value].name),
   description:
     "The language being spoken. Auto-detect can mistake it, especially in short or noisy speech, and then transcribes nonsense in the wrong language; naming it makes transcription much more reliable. ElevenLabs then transcribes only that language.",
 });
 
 /** The language to tell the transcription provider (ISO 639-1), or "" to let it detect one. */
-export function resolveTranslateLanguage(): SpokenLanguage | "" {
+export function resolveTranslateLanguage(): SourceLanguage | "" {
   const value = translateLanguageSetting.get();
   return value === "auto" ? "" : value;
 }
 
 /** The English name of a spoken language, for the translation prompt. */
 export function spokenLanguageName(language: SpokenLanguage): string {
-  return SPOKEN_LANGUAGES[language];
+  return SPOKEN_LANGUAGES[language].name;
 }
 
 export const translateShowOriginalSetting = new ConfigSettingBoolean({

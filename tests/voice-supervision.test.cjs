@@ -43,6 +43,7 @@ function harness() {
         return client;
       },
       transcriptionKey: options => `${options.provider}:${options.language ?? ''}`,
+      transcriptionFor: ({ provider, language = '' }) => ({ provider, language }),
     },
     './mic-recording': { newRecordingPath: name => `/downloads/${name}.mka` },
     '../util/array-util': { toUint8Array: value => value },
@@ -98,6 +99,18 @@ test('a held capture that ends by itself is started again, later each time it fa
   h.advance(60_000);
   controller.die();
   assert.deepEqual(h.pending(), [1000]);
+});
+
+test('the bridge tells what the running capture transcribes with, until nobody holds it', () => {
+  const h = harness();
+  const bridge = new h.FaceclawVoiceControlBridge();
+  assert.equal(bridge.transcription, null);
+  bridge.startContinuousCapture(h.options({ provider: 'soniox', language: 'ja' }));
+  assert.deepEqual({ ...bridge.transcription }, { provider: 'soniox', language: 'ja' });
+  bridge.retargetContinuousCapture(h.options());
+  assert.deepEqual({ ...bridge.transcription }, { provider: 'onboard', language: '' });
+  bridge.stopContinuousCapture();
+  assert.equal(bridge.transcription, null);
 });
 
 test('nothing to capture from yet puts the restart off instead of starting on stale options', () => {
