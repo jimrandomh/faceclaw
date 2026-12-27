@@ -194,6 +194,21 @@ class MessageBuilder {
         )
     }
 
+    fun setSilentMode(silent: Boolean): OutboundMessage {
+        val magic = magicPool.allocate()
+        return OutboundMessage(
+            "silent-mode-control",
+            "silent mode " + (if (silent) "on" else "off"),
+            BleProtocol.SID_UI_SETTING,
+            BleProtocol.FLAG_REQUEST,
+            magic,
+            BleProtocol.buildSetSilentMode(magic, silent),
+            ACK_TIMEOUT_MS,
+            -1,
+            false,
+        )
+    }
+
     /** One head-up setting field (see BleProtocol.buildSetHeadUp). */
     fun setHeadUp(field: Int, value: Int): OutboundMessage {
         var magic: Int = magicPool.allocate()

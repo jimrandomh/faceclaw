@@ -71,6 +71,8 @@ private class FakeLink(private val platform: ProtocolPlatform) : SessionLink {
      * arms ("" is stock firmware, which omits the field), or null for an ack without firmware info.
      */
     @Volatile var firmwareExtension: String? = null
+    /** Silent mode as a settings read gives it. */
+    @Volatile var silent: Int? = null
     /** The GlassesCaseInfo body case-info queries are answered with; null answers without one. */
     @Volatile var caseInfo: ByteArray? = null
     /** Settings READ acks report the glasses charging in their case (80%). */
@@ -151,13 +153,14 @@ private class FakeLink(private val platform: ProtocolPlatform) : SessionLink {
         val extension = firmwareExtension
         val body = if (sid == BleProtocol.SID_SECURITY_AUTH)
             BleProtocol.encodeVarintField(1, 4) + BleProtocol.encodeVarintField(2, magic) + byteArrayOf(0x1a, 0x00)
-        else if (kind == "battery" && (extension != null || headsetCharging))
+        else if (kind == "battery" && (extension != null || headsetCharging || silent != null))
             BleProtocol.encodeVarintField(1, 1) + BleProtocol.encodeVarintField(2, magic) +
                 BleProtocol.encodeBytesField(4,
                     (if (extension == null) ByteArray(0) else
                         BleProtocol.encodeBytesField(5, STOCK_VERSION.encodeToByteArray()) +
                             BleProtocol.encodeBytesField(6, STOCK_VERSION.encodeToByteArray())) +
-                        (if (headsetCharging) BleProtocol.encodeVarintField(12, 80) + BleProtocol.encodeVarintField(13, 1) else ByteArray(0))) +
+                        (if (headsetCharging) BleProtocol.encodeVarintField(12, 80) + BleProtocol.encodeVarintField(13, 1) else ByteArray(0)) +
+                        (silent?.let { BleProtocol.encodeVarintField(12, 80) + BleProtocol.encodeVarintField(14, it) } ?: ByteArray(0))) +
                 (if (extension.isNullOrEmpty()) ByteArray(0) else BleProtocol.encodeBytesField(100, extension.encodeToByteArray()))
         else if (kind == "case-info")
             casePackage(magic, caseInfo)
@@ -1280,6 +1283,107 @@ class GlassesSessionCoreTest {
         } finally {
             s.core.close()
         }
+    }
+
+    private fun silentPush(s: Session, silent: Int) {
+        val pb = BleProtocol.encodeVarintField(1, 3) + BleProtocol.encodeVarintField(2, 0) +
+            BleProtocol.encodeBytesField(5, BleProtocol.encodeVarintField(2, silent))
+        s.core.onNotification(RIGHT, BleProtocol.NOTIFY_CHAR_UUID,
+            BleProtocol.framePb(pb, BleProtocol.SID_UI_SETTING, BleProtocol.FLAG_NOTIFY, 9)[0])
+    }
+
+    private fun pageEntries(s: Session) = s.link.writes.count { it.kind == "enter-evenhub" }
+
+    /** A session with Faceclaw's firmware whose page is up and drawn. */
+    private fun sessionWithPage(): Session {
+        val s = Session()
+        s.core.setRequiredFirmwareRevision(45)
+        s.link.firmwareExtension = "Faceclaw/45"
+        s.core.configureCompositorScreen(64, 32)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        s.startAndAwaitLayout()
+        s.submitFrame(7, 0x40, 1)
+        assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() }, s.host.logs().takeLast(10).toString())
+        return s
+    }
+
+    private fun readSettings(s: Session) {
+        val reads = s.link.writes.count { it.kind == "battery" }
+        s.core.monitor.withLock {
+            s.core.lastBatteryRefreshAtMs = 0L
+            s.core.lastConnectionOrInputAtMs = 0L // reads wait for a pause in the input
+        }
+        s.core.interruptibleSleep.interrupt()
+        assertTrue(waitUntil(3_000) { s.link.writes.count { it.kind == "battery" } > reads })
+        sleepMs(200)
+    }
+
+    @Test
+    fun leavingSilentModeOpensThePageAgain() {
+        val s = sessionWithPage()
+        try {
+            silentPush(s, 0)
+            sleepMs(300)
+            assertEquals(1, pageEntries(s), "silent mode was not on")
+            silentPush(s, 1)
+            sleepMs(300)
+            assertEquals(1, pageEntries(s), "silent mode refuses launches")
+            silentPush(s, 0)
+            assertTrue(waitUntil(5_000) { pageEntries(s) == 2 && s.displayedMatchesDesired() }, s.host.logs().takeLast(20).toString())
+        } finally { s.core.close() }
+    }
+
+    @Test
+    fun silentModeCommandCarriesTheSwitch() {
+        for ((silent, switch) in listOf(true to 1, false to 0)) {
+            val body = BleProtocol.readFieldBytes(BleProtocol.buildSetSilentMode(7, silent), 3)!!
+            assertEquals(switch, BleProtocol.readVarintFieldValue(BleProtocol.readFieldBytes(body, 6)!!, 1, -1))
+        }
+        val s = sessionWithPage()
+        try {
+            s.core.setSilentMode(false)
+            assertTrue(waitUntil(3_000) { s.link.writes.any { it.kind == "silent-mode-control" && it.sid == BleProtocol.SID_UI_SETTING } })
+        } finally { s.core.close() }
+    }
+
+    @Test
+    fun silentModeCommandWaitsForNoSession() {
+        val s = Session()
+        try {
+            s.core.setSilentMode(false)
+            assertTrue(s.host.hasLog("skip silent mode"))
+        } finally { s.core.close() }
+    }
+
+    @Test
+    fun aSettingsReadWhileTheGlassesEnterSilentModeDoesNotEndIt() {
+        val s = sessionWithPage()
+        try {
+            s.link.silent = 0
+            silentPush(s, 1)
+            readSettings(s)
+            assertEquals(1, s.core.silentMode, "their page about it is still up")
+            // They are in it now: from here on a read says what is so.
+            silentPush(s, 1)
+            readSettings(s)
+            assertEquals(0, s.core.silentMode)
+        } finally { s.core.close() }
+    }
+
+    @Test
+    fun aReadEndsSilentModeWhenItsEndWasNotReported() {
+        val s = sessionWithPage()
+        try {
+            silentPush(s, 1)
+            silentPush(s, 1)
+            s.link.silent = 0
+            s.core.setSilentMode(false)
+            sleepMs(300)
+            assertEquals(1, s.core.silentMode, "they get the time to say so themselves")
+            s.platform.offsetMs += GlassesSessionCore.SILENT_LEAVE_MS + 100L
+            s.core.setSilentMode(false)
+            assertTrue(waitUntil(5_000) { s.core.silentMode == 0 && pageEntries(s) == 2 }, s.host.logs().takeLast(20).toString())
+        } finally { s.core.close() }
     }
 
     @Test

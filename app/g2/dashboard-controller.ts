@@ -59,6 +59,7 @@ const MIRROR_TOUCH_GESTURES: Record<Exclude<MirrorTouchKind, "tap">, WearRemoteI
   "swipe-right": "swipe-right",
 };
 import { GlanceHost } from "./glance-host";
+import { SilentModeLink } from "./silent-mode";
 import { wakeGestureDestination } from "../ui/wake-gesture-settings";
 import { mirrorToPanelFraction, phonePreviewCrop } from "./phone-preview-crop";
 import { type GlanceEvent } from "./glance-state";
@@ -306,7 +307,7 @@ class DashboardController {
   private displayPreview: ImageSource | null = createInitialDisplayPreview();
   /** The screen area displayPreview shows (Preview scaling), or null for the whole panel. */
   private displayPreviewCrop: ScreenRect | null = null;
-  private silentMode = false;
+  private readonly silentLink: SilentModeLink;
   // Brightness value last pushed to the glasses; see pushBrightness.
   private lastPushedBrightness: string | null = null;
   // Last battery level the glasses reported, kept across disconnects so a
@@ -333,7 +334,7 @@ class DashboardController {
     getDisplay: () => this.display,
     getProvider: () => ALL_APPS.find((app) => app.glanceboard)?.glanceboard ?? null,
     showsOnWakeGesture: (gesture) => wakeGestureDestination(gesture) === "glanceboard",
-    canShow: () => (this.phase === "connected" || this.isPreviewDisplayActive()) && !this.glassesLocked,
+    canShow: () => (this.phase === "connected" || this.isPreviewDisplayActive()) && !this.glassesLocked && !shell.isSilentMode(),
     ensureSessionActive: (frameId) => this.ensureEvenHubSessionActive(frameId),
     onHiddenWhileAsleep: () => {
       if (!shell.isScreenOn()) this.handleScreenStateChanged(false);
@@ -487,6 +488,17 @@ class DashboardController {
     for (const app of ALL_APPS) {
       app.boot?.(this.buildAppContext(app));
     }
+    this.silentLink = new SilentModeLink({
+      release: () => {
+        void this.communicator?.setSilentMode(false).catch((error) => {
+          this.appendLog(`silent mode release failed: ${this.formatError(error)}`);
+        });
+      },
+      log: (line) => {
+        this.appendLog(line);
+        this.emit();
+      },
+    });
     timerEngine.onChange(() => this.refreshAlarmReliabilityWarning());
     this.offAndroidNotification = onAndroidNotificationPosted((notificationKey) => this.handleAndroidNotificationPosted(notificationKey));
     this.offAndroidNotificationRemoved = onAndroidNotificationRemoved((notificationKey) => this.handleAndroidNotificationRemoved(notificationKey));
@@ -569,7 +581,7 @@ class DashboardController {
         status: this.status,
         glassesLocked: this.glassesLocked,
         glassesWorn: this.glassesWorn,
-        silentMode: this.silentMode,
+        silentMode: shell.isSilentMode(),
         lastHeadsetBattery: this.lastHeadsetBattery,
       }),
       appendLog: (line) => this.appendLog(line),
@@ -1245,14 +1257,10 @@ class DashboardController {
     if (this.phase === "charging") {
       return chargingPreviewMessage(this.glassesDisplayState());
     }
-    if (this.silentMode && this.phase === "connected") {
-      // Say how to leave it. Silent mode is entered and exited only by the
-      // same gesture on the glasses, the firmware ignores all input and blanks
-      // the display while it is on, and nothing here can turn it off -- there
-      // is no setter, only onSilentMode. So a user who triggered it by
-      // accident sees a connected pair of glasses that answers nothing, with
-      // no way to find out why. The instruction belongs where they are looking.
-      return "Connected (Silent mode — long-press both touchpads on the glasses to exit)";
+    if (shell.isSilentMode() && this.phase === "connected") {
+      // Someone who turned it on by accident sees a connected pair of glasses
+      // that answers nothing, so say how to leave it where they are looking.
+      return "Connected (Silent mode — long-press both touchpads on the glasses, or tap the moon, to exit)";
     }
     // The preview compositor keeps the mirror live (including as a black
     // frame while the simulated screen is off), so never cover it.
@@ -1283,7 +1291,7 @@ class DashboardController {
     const batteries = shell.getBatteryLevels();
     return {
       phase: this.phase,
-      silentMode: this.silentMode,
+      silentMode: shell.isSilentMode(),
       screenOn: shell.isScreenOn(),
       battery: this.lastHeadsetBattery,
       glassesModel: glassesModelName(),
@@ -1675,9 +1683,7 @@ class DashboardController {
         });
       });
       this.offSilentMode = communicator.onSilentMode((silent) => {
-        if (this.silentMode === silent) return;
-        this.silentMode = silent;
-        this.emit();
+        this.silentLink.report(silent);
       });
       this.offWearState = communicator.onWearState((wearing) => {
         this.handleWearState(wearing);
@@ -2558,6 +2564,7 @@ class DashboardController {
       }
       const inputEvent = rawInputEventToInputEvent(event);
       if (!acceptInput(inputEvent)) return;
+      if (shell.takeSilentInput(inputEvent)) return;
       // The gesture, plus which app is on screen and whether input goes to it,
       // the sidebar, or a shell overlay. Java only knows the raw event codes,
       // and without the target the export says what was pressed but not who
@@ -3158,7 +3165,7 @@ class DashboardController {
   }
 
   private async playBuzzerSequence(payload: Uint8Array): Promise<void> {
-    if (this.phase !== "connected" || !this.communicator) {
+    if (this.phase !== "connected" || !this.communicator || shell.isSilentMode()) {
       return;
     }
     await this.communicator.playBuzzerSequence(payload);
@@ -3196,11 +3203,9 @@ class DashboardController {
       connected: phase === "connected" || phase === "charging",
       charging: phase === "charging" || (shell.getBatteryLevels().headsetCharging ?? false),
     });
-    if (phase === "disconnected") {
-      // Kept across "connecting": silent mode blocks app launches, so it can
-      // itself cause the reconnect churn, and Java re-reports it either way.
-      this.silentMode = false;
-    }
+    // Kept across "connecting": the glasses' own silent mode blocks app launches,
+    // so it can itself cause the reconnect churn, and Java re-reports it either way.
+    if (phase === "disconnected") this.silentLink.reset();
     this.emit();
   }
 

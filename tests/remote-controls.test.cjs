@@ -3,18 +3,32 @@ const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 
 function fixture() {
-  let style = 'watch';
+  let style = 'watch', silent = false;
   const changes = [], navigations = [];
   class Observable {
     notifyPropertyChange(name, value) { changes.push([name, value]); }
   }
   const { RemoteControlsViewModel } = loader({}, {
     '@nativescript/core': { Observable, Frame: { topmost: () => ({ navigate: entry => navigations.push(entry) }) } },
-    '../ui/dashboard-settings': { phoneInputStyleSetting: { get: () => style } },
+    '../ui/dashboard-settings': { phoneInputStyleSetting: { get: () => style },
+      silentModeSetting: { get: () => silent, set: value => { silent = value; } } },
   })('app/phone-ui/remote-controls-view-model.ts');
   return { model: new RemoteControlsViewModel(), create: () => new RemoteControlsViewModel(), changes, navigations,
     setStyle: value => { style = value; } };
 }
+
+test('the moon button switches silent mode and shows it, whoever switched it', () => {
+  const h = fixture();
+  assert.equal(h.model.silentButtonClass, 'control-button');
+  h.model.onSilentTap(); h.model.refreshInputStyle();
+  assert.equal(h.model.silentButtonClass, 'control-button control-button-on');
+  assert.equal(h.model.silentIconClass, 'control-icon control-icon-on');
+  assert.equal(h.model.silentLabel, 'Silent mode, on');
+  assert.deepEqual(h.changes.map(([name]) => name), ['silentButtonClass', 'silentIconClass', 'silentLabel']);
+  assert.equal(h.create().silentLabel, 'Silent mode, on', 'a page built later');
+  h.model.onSilentTap(); h.model.refreshInputStyle();
+  assert.equal(h.model.silentButtonClass, 'control-button');
+});
 
 test('the touchpad follows the Phone input style setting and only notifies when it changes', () => {
   const h = fixture();
@@ -105,7 +119,7 @@ test('the control bar keeps the EvenHub button leftmost and the pads bound to th
   assert.ok(order.every(index => index >= 0), 'all four buttons are in the bar');
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // A leading star column takes the slack, so the app button's coming and going moves no other button.
-  assert.match(xml, /columns="\*,auto,auto,auto,auto"[^>]*class="control-bar"/);
+  assert.match(xml, /columns="\*,auto,auto,auto,auto,auto"[^>]*class="control-bar"/);
   assert.match(xml, /visibility="\{\{ watchPadVisibility \}\}"/);
   assert.match(xml, /visibility="\{\{ ringPadVisibility \}\}"/);
   assert.doesNotMatch(xml, /TabVisibility|TabClass|TabTap/);

@@ -321,7 +321,7 @@ function shellEnv({ wakeAction = 'voice-input', skipConfirmation = false, wake =
     '../long-press-settings': { longPressActionSetting: { get: () => longPress.action },
       longPressListenUntilSetting: { get: () => longPress.listenUntil } },
     '../system-menu': systemMenu,
-    './chrome-layer': { ShellChromeLayer: class {} }, './modal-layer': {}, './tool-debug-layer': {},
+    './chrome-layer': { ShellChromeLayer: class {} }, './modal-layer': {}, './silent-notice': {}, './tool-debug-layer': {},
     './brightness-picker-layer': {}, './notification-modal-queue': load('app/ui/shell/notification-modal-queue.ts', {}),
     './notification-popup-timeout': {},
     '../../native/notification-icons': {}, '../../native/notification-sources': {},

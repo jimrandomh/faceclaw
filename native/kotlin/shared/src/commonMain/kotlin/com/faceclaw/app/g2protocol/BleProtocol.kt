@@ -622,6 +622,21 @@ class BleProtocol {
         }
 
         /**
+         * Turn the glasses' own silent mode on or off (DeviceReceiveInfoFromAPP field 6,
+         * DeviceReceive_Silent_Mode_Setting.silentModeSwitch). They ignore it while their page
+         * announcing the last change is up; parseSilentModePush reports the outcome.
+         */
+        @JvmStatic
+        fun buildSetSilentMode(magic: Int, silent: Boolean): ByteArray =
+            concat(
+                CollectionUtils.listOf(
+                    encodeVarintField(1, 1),
+                    encodeVarintField(2, magic),
+                    encodeMessageField(3, encodeMessageField(6, encodeVarintField(1, if (silent) 1 else 0))),
+                )
+            )
+
+        /**
          * The application authentication request: DEVICE_SETTINGS/AUTHENTICATION(4) on sid 0x80,
          * flag 0x00. Carries no key material — it arms the firmware's "security auth" flag; the
          * firmware sends the success notification once the flag is set AND the BLE link is

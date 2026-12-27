@@ -3,7 +3,7 @@
   margin: 0 8 0 8;
 }
 /* The bar of icon buttons above the touchpad: the foreground EvenHub app's
- * phone UI (when there is one), voice input, the keyboard dialog, Settings.
+ * phone UI (when there is one), silent mode, voice input, the keyboard dialog, Settings.
  * The XML gives the bar the watch face's width, so the buttons line up with
  * that pad's right edge. */
 .control-bar {
@@ -31,6 +31,13 @@
 .control-icon {
   height: 20;
   tint-color: #333333;
+}
+/* Silent mode is on. */
+.control-button-on {
+  background-color: #333333;
+}
+.control-icon-on {
+  tint-color: #ffffff;
 }
 /* Landscape uses the full page height and a narrower column. */
 .landscape-layout .remote-controls {

@@ -39,8 +39,8 @@ audio input in preview mode. The phone path requires both Speech Recognition
 and Microphone permissions and stops when Faceclaw leaves the foreground;
 connected-glasses capture retains its existing background behavior.
 
-The iOS microphone, keyboard and settings image assets (`ic_control_*`) are 3x
+The iOS silent mode, microphone, keyboard and settings image assets (`ic_control_*`) are 3x
 rasterizations of the Android vector drawables with the same names; regenerate
 them from those vectors if the icon designs change. The EvenHub button's icon
-is the app's own, rendered white on transparent; `.control-icon` tints all four
+is the app's own, rendered white on transparent; `.control-icon` tints all five
 alike.

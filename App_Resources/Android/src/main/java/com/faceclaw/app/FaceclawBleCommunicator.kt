@@ -269,6 +269,8 @@ class FaceclawBleCommunicator(context: Context, rightAddress: String?, leftAddre
 
     fun enableWearDetectionAndRequestState() = core.enableWearDetectionAndRequestState()
 
+    fun setSilentMode(silent: Boolean) = core.setSilentMode(silent)
+
     fun startBandwidthBenchmark(messageSize: Int, windowSize: Int, durationMs: Int): Boolean =
         core.startBandwidthBenchmark(messageSize, windowSize, durationMs)
 

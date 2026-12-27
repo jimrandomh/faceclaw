@@ -59,9 +59,12 @@ function fixture() {
     requestRender() { void controller?.displayReady.then(() => controller.display?.submitSurfaceFrame('launcher', launcherPixels, fullRect, 'launcher')); }, setScreenOn() {} };
   const shell = {
     configure: options => { shellOptions = options; }, registerWindow: window => registered.push(window), focusWindow() {},
-    wake: () => { screenOn = true; shellOptions.onScreenStateChanged(true); },
+    wake: () => { if (shell.silent) return; screenOn = true; shellOptions.onScreenStateChanged(true); },
     sleep: () => { screenOn = false; shellOptions.onScreenStateChanged(false); },
     isScreenOn: () => screenOn, getWindows: () => [window], foregroundWindow: () => window,
+    // The real shell's silent mode, without its notice.
+    silent: false, isSilentMode() { return this.silent; }, takeSilentInput() { return this.silent; },
+    setSilentMode(silent) { this.silent = silent; if (silent) this.sleep(); else this.wake(); },
     // Only the launcher is open, which counts as no app.
     getForegroundApp: () => null, getBatteryLevels: () => battery,
     setBatteryLevels: levels => Object.assign(battery, levels), underlayDim: () => 1, getFocus: () => 'app', hasOverlay: () => false,
@@ -122,6 +125,7 @@ function fixture() {
     constructor(addresses) { super(); bridge = this; this.addresses = addresses; }
     on(kind, fn) { this.listeners[kind] = fn; return () => { if (this.listeners[kind] === fn) delete this.listeners[kind]; }; }
     onStateChange(fn) { return this.on('state', fn); } onRingEvent(fn) { return this.on('ring', fn); }
+    silentAsked = []; async setSilentMode(silent) { this.silentAsked.push(silent); } onSilentMode(fn) { return this.on('silent', fn); }
     onWearState(fn) { return this.on('wear', fn); } onBatteryState(fn) { return this.on('battery', fn); } onCaseState(fn) { return this.on('case', fn); } onFirmwareInfo(fn) { return this.on('firmware', fn); }
     onFrameMetrics() { return noop(); } onPreviewAnimationFrame() { return noop(); } addCompassListener() { return noop(); } onAncsRelayFrame() { return noop(); }
     onAncsAuthorization() { return noop(); } setRequiresAncs() {} ancsRelayAvailable() { return relay.available; } rightWriteLimit() { return 20; } onPhoneLockSignal() {}
@@ -129,6 +133,7 @@ function fixture() {
     emitState(phase, status = phase) { if (phase === 'connected' || phase === 'disconnected') this.phase = phase; this.listeners.state?.({ phase, status }); }
     emitRing(input) { this.listeners.ring?.(input); }
     emitWear(wearing) { this.listeners.wear?.(wearing); }
+    emitSilent(silent) { this.listeners.silent?.(silent); }
     emitBattery(state) { this.listeners.battery?.(state); }
     emitCase(state) { this.listeners.case?.(state); }
     async start() { this.emitState('connected', 'Connected.'); }
@@ -170,6 +175,8 @@ function fixture() {
     '../native/nightscout-bridge': { nightscoutBridge: { async start() {}, async stop() {} } },
     '../native/weather': { weatherBridge: { setSessionActive() {} } },
     './glance-host': { GlanceHost }, './events': events,
+    './silent-mode': load('app/g2/silent-mode.ts', { '../ui/shell/shell': { shell }, '../ui/dashboard-settings': {
+      onAnySettingChanged() {}, silentModeSetting: { get: () => settings.silent ?? false, set: value => { settings.silent = value; } } } }, clock),
     '../ui/wake-gesture-settings': { wakeGestureDestination: gesture => wake[gesture] },
     // Whole-panel mirror: the pixel assertions below index the full 640x480 preview.
     './phone-preview-crop': { phonePreviewCrop: () => null, mirrorToPanelFraction: (_crop, nx, ny) => ({ nx, ny }) },
@@ -418,6 +425,22 @@ test('the charging case reading reaches the shell and keeps its level once the g
   // Out of the case there is no level, and whether the case is on USB is unknown.
   f.bridge.emitCase({ battery: null, charging: false, docked: false });
   assert.deepEqual([f.battery.case, f.battery.caseCharging], [64, null]);
+});
+
+test('both sides held: the session is silent, its glasses leave their own silent mode, and nothing shows', async () => {
+  const f = fixture();
+  await f.connect();
+  f.bridge.emitSilent(true); f.bridge.emitSilent(false); await f.render();
+  assert.equal(f.shell.isSilentMode(), true);
+  assert.deepEqual(f.bridge.silentAsked, [false]);
+  assert.equal(f.previews.at(-1).pad.label, 'Silent mode');
+  const before = f.received.length;
+  await f.hardware(3); await f.phone('double-tap');
+  assert.equal(f.shell.isScreenOn(), false);
+  assert.equal(f.received.length, before);
+  f.bridge.emitSilent(true); f.bridge.emitSilent(false); await f.render();
+  assert.equal(f.shell.isSilentMode(), false);
+  assert.equal(f.shell.isScreenOn(), true);
 });
 
 test('the switcher can open the Notifications window in the background, once, with a live surface', async () => {

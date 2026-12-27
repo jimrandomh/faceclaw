@@ -730,6 +730,16 @@ export function getBrightnessPreferences() {
     curve: autoBrightnessCurveSetting.getValidValue(), fadeMs: scaleAnimationDuration(SCREEN_FADE_MS, screenFadeSetting.get()) };
 }
 
+/** Kept so that a restart or a reconnect doesn't end it. SilentModeLink (g2/silent-mode.ts) carries it to the shell. */
+export const silentModeSetting = new ConfigSettingBoolean({
+  id: "silent-mode",
+  label: "Silent mode",
+  storageKey: "display.silentMode",
+  defaultValue: false,
+  reportInAnalytics: false,
+  description: "Keep the display dark, whatever happens. Holding both sides of the glasses turns this on and off.",
+});
+
 export const screenTimeoutSetting = new ConfigSettingEnum<ScreenTimeoutSetting>({
   id: "screen-timeout",
   label: "Screen timeout",

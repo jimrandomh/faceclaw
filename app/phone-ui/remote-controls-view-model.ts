@@ -1,5 +1,5 @@
 import { Frame, Observable, type ImageSource } from '@nativescript/core';
-import { phoneInputStyleSetting, type PhoneInputStyle } from '../ui/dashboard-settings';
+import { phoneInputStyleSetting, silentModeSetting, type PhoneInputStyle } from '../ui/dashboard-settings';
 import type { PhoneUiButton } from '../apps/evenhub/manager';
 import type { GlassesPadStatus } from '../g2/glasses-display-state';
 
@@ -8,6 +8,7 @@ export class RemoteControlsViewModel extends Observable {
   // The pad on screen. Cached so a settings-store change only notifies (and the
   // host only cancels gestures in flight) when the style really changed.
   private _inputStyle: PhoneInputStyle = phoneInputStyleSetting.get();
+  private _silent = silentModeSetting.get();
   private _evenHubPhoneUi: PhoneUiButton | null = null;
   private _padStatus: GlassesPadStatus = { label: "", asleep: false, detail: "" };
 
@@ -21,8 +22,15 @@ export class RemoteControlsViewModel extends Observable {
     return this._inputStyle === "ring" ? "visible" : "collapse";
   }
 
-  /** Re-read the input style; the host calls this when any setting changes (it can change from the glasses too). */
+  /** Re-read the input style and silent mode; the host calls this when any setting changes (they can change from the glasses too). */
   public refreshInputStyle(): void {
+    const silent = silentModeSetting.get();
+    if (silent !== this._silent) {
+      this._silent = silent;
+      this.notifyPropertyChange("silentButtonClass", this.silentButtonClass);
+      this.notifyPropertyChange("silentIconClass", this.silentIconClass);
+      this.notifyPropertyChange("silentLabel", this.silentLabel);
+    }
     const style = phoneInputStyleSetting.get();
     if (style === this._inputStyle) return;
     this._inputStyle = style;
@@ -78,7 +86,7 @@ export class RemoteControlsViewModel extends Observable {
     return this.padDetailLine ? "visible" : "collapse";
   }
 
-  // ---- the button bar: EvenHub phone UI, voice, keyboard, settings ----
+  // ---- the button bar: EvenHub phone UI, silent mode, voice, keyboard, settings ----
   //
   // The mic and keyboard buttons (onSyntheticMicTap, onKeyboardTap) are the
   // host's: they go straight to its transport.
@@ -122,6 +130,23 @@ export class RemoteControlsViewModel extends Observable {
     // Gated on the icon like the button's visibility, so a hidden button does nothing.
     const button = this._evenHubPhoneUi;
     if (button?.icon) this.showEvenHubPhoneUi(button.windowId);
+  }
+
+  get silentButtonClass(): string {
+    return this._silent ? "control-button control-button-on" : "control-button";
+  }
+
+  get silentIconClass(): string {
+    return this._silent ? "control-icon control-icon-on" : "control-icon";
+  }
+
+  get silentLabel(): string {
+    return this._silent ? "Silent mode, on" : "Silent mode, off";
+  }
+
+  /** The moon button: the way out of silent mode when the glasses are out of reach. */
+  onSilentTap(): void {
+    silentModeSetting.set(!silentModeSetting.get());
   }
 
   /** The gear button: display mode, brightness, battery levels and the input style. */

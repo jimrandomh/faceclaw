@@ -42,6 +42,11 @@ class GlassesSessionCore(
             BleProtocol.ImageTileOptions("img00", 10, 0, 0, 576, 288)
 
         internal const val FACECLAW_WAKE_LEASE_RENEW_MS = 45_000L
+        // The glasses report silent mode as the wearer asks for it, show a page about it for some
+        // 3 s, and only then switch and report it again. A settings read in between still says off.
+        internal const val SILENT_ENTRY_MS = 5_000L
+        // Entering and leaving silent mode, a page each. Not reported off by then: read it instead.
+        internal const val SILENT_LEAVE_MS = 8_000L
         internal const val FACECLAW_WAKE_CONTROL_WAIT_MS = 1_500L
         internal const val CFW_CLEANUP_WAIT_MS = 4_000L
         /** How long an arm gets to hang up after a release request; it normally takes a few connection intervals. */
@@ -433,6 +438,9 @@ class GlassesSessionCore(
     // When to read the battery after the case reported the glasses docking
     // (0 = not scheduled). See updateCaseInfoLocked and the drive loop.
     internal var dockedBatteryCheckAtMs = 0L
+    // When the glasses said they were entering silent mode, until they say they have (0 = settled). See SILENT_ENTRY_MS.
+    internal var silentEnteringAtMs = 0L
+    internal var silentSinceMs = 0L
     // Silent mode: 1 = on, 0 = off, -1 = not yet known. See updateSilentModeLocked.
     internal var silentMode = -1
     internal var wearState = -1
@@ -726,6 +734,7 @@ class GlassesSessionCore(
             clearAllMessagesLocked("disconnect")
             // Unknown until the next connection's first push or settings poll.
             silentMode = -1
+            silentEnteringAtMs = 0L
         }
         if (!armLinksReleased) {
             armLinksReleased = true
@@ -1169,6 +1178,21 @@ class GlassesSessionCore(
             pendingMessages.addFirst(queryRight)
             pendingMessages.addFirst(enable)
             logLine("queue wear detection enable + current-state query")
+        }
+        interruptibleSleep.interrupt()
+    }
+
+    /** Ask the glasses to enter or leave their own silent mode; onSilentMode tells when they have. */
+    fun setSilentMode(silent: Boolean) {
+        monitor.withLock {
+            if (!running || !sessionReady) {
+                logLine("skip silent mode; session not ready")
+                return
+            }
+            clearMessagesOfKindLocked("silent-mode-control")
+            pendingMessages.addFirst(messageBuilder.setSilentMode(silent))
+            if (!silent && silentMode == 1 && now() - silentSinceMs > SILENT_LEAVE_MS) lastBatteryRefreshAtMs = 0L
+            logLine("queue silent mode " + (if (silent) "on" else "off"))
         }
         interruptibleSleep.interrupt()
     }
@@ -2353,7 +2377,7 @@ class GlassesSessionCore(
                 // match nothing, and be logged as an unexpected ack.
                 val pushedSilentMode = BleProtocol.parseSilentModePush(frame.pb)
                 if (pushedSilentMode >= 0) {
-                    updateSilentModeLocked(pushedSilentMode > 0)
+                    updateSilentModeLocked(pushedSilentMode > 0, pushed = true)
                     return
                 }
             }
