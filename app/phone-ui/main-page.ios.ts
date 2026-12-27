@@ -4,6 +4,7 @@ import { isPreviewOnlyMode } from './onboarding-state'
 import { isAutoReconnectSuppressed, resumeAutoReconnect, suppressAutoReconnect } from '../g2/reconnect-policy'
 import { RemoteControlsViewModel } from './remote-controls-view-model'
 import { IosPreviewController } from '../g2/ios-preview-controller'
+import { BLE_STATE_POWERED_ON, iosBluetooth } from '../native/ios-bluetooth'
 import { PhoneGestureRecognizer } from './phone-gestures'
 import { BleBandwidthMeter } from './ble-bandwidth-meter'
 import { sampleBleTraffic } from '../native/ble-traffic'
@@ -243,6 +244,13 @@ export function createMainPage(): Page {
     cancelGestures(); controller.pause()
   }
   const resume = () => { foreground = true; controller.resume(); syncBandwidth() }
+  const autoConnect = (fromBackground = false) => {
+    if (!isPreviewOnlyMode() && !isAutoReconnectSuppressed() && !deviceAddressError(loadDeviceAddresses())) void controller.connect(fromBackground)
+  }
+  // Started by iOS (a glasses connection landed, see IosBleCentral) or by the watch: the page doesn't load until the app is opened.
+  if (UIApplication.sharedApplication.applicationState === UIApplicationState.Background) autoConnect(true)
+  // A connect asked for while Bluetooth was off failed before there was a session to retry it.
+  iosBluetooth().onEvent(event => { if (event.kind === 'state' && event.state === BLE_STATE_POWERED_ON) autoConnect(true) })
   let keyboardObserver: any = null
   let offSettings: (() => void) | null = null
   page.on('loaded', () => {
@@ -256,7 +264,7 @@ export function createMainPage(): Page {
     Application.on(Application.suspendEvent, pause); Application.on(Application.resumeEvent, resume)
     offSettings?.(); offSettings = onAnySettingChanged(() => { model.refreshInputStyle(); syncBandwidth() })
     model.refreshInputStyle(); resume()
-    if (!isPreviewOnlyMode() && !isAutoReconnectSuppressed() && !deviceAddressError(loadDeviceAddresses())) void controller.connect()
+    autoConnect()
   })
   page.on('unloaded', () => {
     if (keyboardObserver) NSNotificationCenter.defaultCenter.removeObserver(keyboardObserver)

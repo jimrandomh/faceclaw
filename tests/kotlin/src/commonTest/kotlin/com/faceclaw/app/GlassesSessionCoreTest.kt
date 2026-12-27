@@ -89,6 +89,30 @@ private class FakeLink(private val platform: ProtocolPlatform) : SessionLink {
 
     override fun keepsLinkAfterDisconnect(): Boolean = keepsLink
 
+    /** Behave like CoreBluetooth: a requested connection stays pending with the OS. */
+    @Volatile var holdsPending = false
+    private val requested = ArrayList<String>()
+    val requestedConnects: List<String>
+        get() = lock.withLock { requested.toList() }
+
+    override fun holdsPendingConnects(): Boolean = holdsPending
+
+    override fun requestConnect(address: String) {
+        lock.withLock { requested.add(address) }
+    }
+
+    /** The far end went away: the platform reports the arm's link down. */
+    fun drop(address: String) {
+        lock.withLock { connected.remove(address) }
+        core.onConnectionStateChange(address, false)
+    }
+
+    /** A pending connection found its arm. */
+    fun land(address: String) {
+        lock.withLock { connected.add(address) }
+        core.onConnectionStateChange(address, true)
+    }
+
     override fun releaseFromPeer(address: String, characteristicUuid: String, request: ByteArray, timeoutMs: Int): Boolean {
         lock.withLock {
             releases.add(Release(address, characteristicUuid, request.copyOf(), writesList.count { it.kind == "cfw-cleanup" }, disconnected.size))
@@ -1472,5 +1496,71 @@ class GlassesSessionCoreTest {
             assertEquals(setOf(RIGHT, LEFT), stopWrites().map { it.address }.toSet())
             assertTrue(lastStop in 0 until enable, "stop at $lastStop, enable at $enable")
         } finally { s.core.close() }
+    }
+
+    @Test
+    fun aDroppedArmStaysDialedAndLandingStartsTheNextSessionAtOnce() {
+        val s = Session()
+        s.link.holdsPending = true
+        s.link.firmwareExtension = "Faceclaw/45"
+        try {
+            s.startAndAwaitLayout()
+            s.platform.offsetMs += ConnectionOptions.STABLE_SESSION_MS + 1_000L
+            s.link.unreachable = LEFT
+            s.link.drop(LEFT)
+            assertEquals(setOf(RIGHT, LEFT), s.link.requestedConnects.toSet())
+            // The attempt fails while the arm is away; the pending connections are asked for again.
+            s.platform.offsetMs += ConnectionOptions.RECONNECT_BACKOFF_MS[0].toLong()
+            assertTrue(waitUntil(5_000) { s.host.hasLog("Transport failure: left arm not found") }, s.host.logs().takeLast(10).toString())
+            assertEquals(4, s.link.requestedConnects.size)
+            assertTrue(s.core.monitor.withLock { s.core.reconnectAfterMs } > s.platform.elapsedRealtimeMs() + 1_000)
+            s.link.unreachable = null
+            s.link.land(LEFT)
+            assertTrue(s.core.monitor.withLock { s.core.reconnectAfterMs } > s.platform.elapsedRealtimeMs() + 1_000, "one arm is not enough")
+            s.link.land(RIGHT)
+            assertTrue(waitUntil(5_000) { s.layoutCreated() }, s.host.logs().takeLast(10).toString())
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun aFailureConnectedGlassesWouldRepeatKeepsItsBackoff() {
+        val s = Session()
+        s.link.holdsPending = true
+        s.link.firmwareExtension = "Faceclaw/45"
+        try {
+            s.startAndAwaitLayout()
+            val connects = s.link.connects
+            s.core.handleTransportFailure("test drop")
+            assertEquals(listOf(RIGHT, LEFT), s.link.requestedConnects)
+            s.link.land(RIGHT)
+            s.link.land(LEFT)
+            sleepMs(400)
+            assertEquals(connects, s.link.connects)
+        } finally {
+            s.core.close()
+        }
+    }
+
+    @Test
+    fun nothingIsLeftDialedWhenTheSessionIsOver() {
+        val halted = Session()
+        halted.link.holdsPending = true
+        halted.core.setRequiredFirmwareRevision(36)
+        halted.link.firmwareExtension = ""
+        try {
+            assertTrue(halted.core.start())
+            assertTrue(waitUntil(5_000) { halted.listener.phases.contains("incompatible-firmware") })
+            assertEquals(emptyList(), halted.link.requestedConnects)
+        } finally {
+            halted.core.close()
+        }
+        val ended = Session()
+        ended.link.holdsPending = true
+        ended.link.firmwareExtension = "Faceclaw/45"
+        ended.startAndAwaitLayout()
+        ended.core.disconnect()
+        assertEquals(emptyList(), ended.link.requestedConnects)
     }
 }
