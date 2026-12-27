@@ -31,9 +31,9 @@ const MENU_BODY_PADDING = 8;
 /** Gap between the last item row and a footer hint line. */
 const MENU_FOOTER_GAP = 8;
 /** Horizontal inset of the row (highlight) boxes from the menu box's edges. */
-const MENU_ROW_INSET = 12;
+export const MENU_ROW_INSET = 12;
 /** Horizontal inset of row text from the row box. */
-const MENU_ROW_TEXT_INSET = 10;
+export const MENU_ROW_TEXT_INSET = 10;
 /** A page menu's title: how far below the window's top padding, and the gap under its band. */
 const PAGE_TITLE_OFFSET_Y = 2;
 const PAGE_TITLE_GAP = 4;
@@ -411,8 +411,8 @@ export class MenuLayer implements Layer {
     },
     public readonly paintOverBase = false,
     /**
-     * A column in a shared box fits labels to its width and hands scrolling
-     * past either end to the host. A standalone menu wraps instead.
+     * A column in a shared box hands scrolling past either end to the host.
+     * A standalone menu wraps instead.
      */
     private readonly column?: { top: () => void; bottom: () => void },
   ) {
@@ -440,7 +440,7 @@ export class MenuLayer implements Layer {
             ctx: this.paintCtx!,
           });
         } else {
-          const label = column ? truncateText(font, item.label, width - 2 * MENU_ROW_TEXT_INSET) : item.label;
+          const label = truncateText(font, item.label, width - 2 * MENU_ROW_TEXT_INSET);
           image.drawText(font, x + MENU_ROW_TEXT_INSET, y + LIST_ROW_TEXT_INSET, label,
             disabled ? 70 : selected ? 255 : 200);
         }
@@ -553,8 +553,7 @@ export class MenuLayer implements Layer {
     const listWidth = Math.max(1, box.width - 2 * MENU_ROW_INSET);
     const listHeight = visibleRowCount * rowHeight;
     if (this.title) {
-      const title = this.column ? truncateText(font, this.title, listWidth) : this.title;
-      image.drawText(font, bodyX, box.y + MENU_BODY_PADDING, title, 220);
+      image.drawText(font, bodyX, box.y + MENU_BODY_PADDING, truncateText(font, this.title, listWidth), 220);
     }
     if (footer) {
       const text = footerText(footer, font, listWidth - MENU_ROW_TEXT_INSET);
@@ -588,7 +587,7 @@ export class MenuLayer implements Layer {
     let fixedTop = padding.top;
     if (this.title) {
       const titleY = padding.top + PAGE_TITLE_OFFSET_Y;
-      image.drawText(font, x + MENU_ROW_TEXT_INSET, titleY, this.title, 220);
+      image.drawText(font, x + MENU_ROW_TEXT_INSET, titleY, truncateText(font, this.title, available - 2 * MENU_ROW_TEXT_INSET), 220);
       top = fixedTop = titleY + menuTitleHeight(font) + PAGE_TITLE_GAP;
     }
     let bottom = height;

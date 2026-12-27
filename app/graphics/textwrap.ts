@@ -79,6 +79,14 @@ export function truncateLeft(font: WrapFont, text: string, maxWidth: number): st
   return `...${out}`;
 }
 
+/** The first `maxLines` of already wrapped lines, the last one ending in "..." when some are left out. */
+export function clampLines(font: WrapFont, lines: string[], maxLines: number, width: number): string[] {
+  if (lines.length <= maxLines) return lines;
+  const kept = lines.slice(0, Math.max(0, maxLines));
+  const last = kept.pop();
+  return last === undefined ? kept : [...kept, truncateText(font, `${last}...`, width)];
+}
+
 function wrapParagraph(font: WrapFont, paragraph: string, targetWidth: number, opts: WrapTextOptions): string[] {
   if (paragraph.length === 0) {
     return [""];

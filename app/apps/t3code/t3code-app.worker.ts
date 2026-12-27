@@ -40,6 +40,7 @@ import { onSettingsStoreChanged } from "../../native/settings-store";
 import { openSocket } from "../../native/socket";
 import { fetchWithUserAgent } from "../../util/http";
 import { drawSubmenuIndicator, submenuItem, type MenuItem } from "../../ui/menu";
+import { menuTextRows } from "../../ui/menu-text-rows";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { LIST_ROW_TEXT_INSET, lineStep, listRowHeight } from "../../ui/metrics";
 import { WindowMenu, WindowMenuLayer } from "../../ui/window-menu";
@@ -955,7 +956,8 @@ function openResponseMenu(pending: PendingRequest): void {
   if (pending.kind === "approval") {
     const { label, detail } = describeRequest(pending.item);
     const items: MenuItem[] = [];
-    if (detail) items.push({ label: detail, disabled: true, onSelect: () => {} });
+    // The highlight skips these rows: the menu opens on the first answer.
+    if (detail) items.push(...menuTextRows(detail));
     for (const option of approvalOptions(pending.item)) {
       items.push({
         label: option.label,
@@ -1817,7 +1819,8 @@ function openEnvironmentActions(client: T3EnvironmentClient): void {
   if (!window) return;
   const name = environmentName(client);
   const items: MenuItem[] = [
-    { label: baseUrlLabel(client.config.httpBaseUrl), disabled: true, onSelect: () => {} },
+    ...menuTextRows(baseUrlLabel(client.config.httpBaseUrl)),
+    ...(client.status ? menuTextRows(client.status) : []),
     client.config.enabled
       ? { label: "Disconnect", onSelect: (ctx) => { ctx.stack.pop(); setEnvironmentEnabled(client, false); } }
       : { label: "Connect", onSelect: (ctx) => { ctx.stack.pop(); setEnvironmentEnabled(client, true); } },
@@ -1831,7 +1834,6 @@ function openEnvironmentActions(client: T3EnvironmentClient): void {
       },
     },
   ];
-  if (client.status) items.splice(1, 0, { label: client.status, disabled: true, onSelect: () => {} });
   openWindowMenu(items, name);
 }
 
