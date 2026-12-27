@@ -195,6 +195,18 @@ Apple's on iOS) for the name of the place.
   Open-Meteo: https://open-meteo.com/en/terms
 
 
+## Health
+
+On iOS, the Health app and the Glanceboard's Health card show your activity,
+heart rate, steps, sleep, vitals and workouts from Apple Health, if you allow
+it. Faceclaw only reads them; it never writes to Apple Health. It keeps a copy
+of the last 7 days on your phone, outside of backups, because Apple Health
+can't be read while the phone is locked, and shows it on your glasses.
+Faceclaw doesn't transmit it to anyone. As with everything displayed on the
+glasses, the AI assistant can see it while it is on the screen. You can turn
+the access off in the phone's Settings > Privacy & Security > Health.
+
+
 ## Spotify
 
 On iOS, the Music app, Glanceboard and the voice assistant can show and
