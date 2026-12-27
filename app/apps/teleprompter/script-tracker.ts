@@ -1,3 +1,5 @@
+import { NON_WORD_RUN } from "../../util/unicode-class";
+
 /**
  * Follows a speaker through a script from live speech-to-text. Pure logic
  * (no NativeScript imports) so it runs under plain node for the tests.
@@ -10,6 +12,7 @@
  * transcript against a window of script words around the current position,
  * with a local alignment that tolerates misrecognized, skipped and ad-libbed
  * words, and moves the position to just after the last aligned script word.
+ * The farther away that is, the more words have to match (matchesNeeded).
  */
 
 export type ScriptToken = {
@@ -17,7 +20,9 @@ export type ScriptToken = {
   text: string;
   /** Paragraph number (newline-separated), for layout. */
   paragraph: number;
-  /** Lowercased alphanumeric key, or "" for punctuation-only tokens. */
+  /** Follows the token before it without a space (Chinese and Japanese characters). */
+  joined: boolean;
+  /** What is compared with speech (see normalizeWord), or "" for punctuation-only tokens. */
   key: string;
   /** Index into the tracker's word list, or -1 when key is empty. */
   wordIndex: number;
@@ -31,41 +36,58 @@ export type TokenizedScript = {
   wordTokens: number[];
 };
 
-/** Lowercase, strip everything but letters/digits, fold common apostrophes. */
+/** Accents, Arabic vowel marks and the marks a decomposed letter leaves, the tatweel, and joiners: written or not, the word is the same. */
+const MARKS = /[\u0300-\u036f\u0483-\u0487\u0591-\u05c7\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed\u200b-\u200f]/g;
+const PUNCTUATION = new RegExp(NON_WORD_RUN.source, "g");
+/** What NON_WORD_RUN leaves out: Arabic, Hebrew and Hindi punctuation. */
+const MORE_PUNCTUATION = /[\u055a-\u055f\u0589\u05be\u05c0\u05c3\u05f3\u05f4\u060c\u060d\u061b\u061e\u061f\u066a-\u066d\u06d4\u0964\u0965\ufeff]/g;
+/** Letters Persian and Arabic keyboards and recognizers write in different ways. */
+const LETTER_VARIANTS: Record<string, string> = { "\u064a": "\u06cc", "\u0649": "\u06cc", "\u0643": "\u06a9", "\u0629": "\u0647", "\u06c0": "\u0647" };
+const LETTER_VARIANT = /[\u064a\u0649\u0643\u0629\u06c0]/g;
+const ARABIC_DIGIT = /[\u0660-\u0669\u06f0-\u06f9]/g;
+/** Chinese and Japanese, which have no spaces between words: each character counts as a word. */
+const UNSPACED = /[\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+const UNSPACED_PIECES = /[\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff][^\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\w]*|[^\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g;
+
+/** A word as it is compared: letters and digits only, in one spelling. */
 export function normalizeWord(raw: string): string {
   return raw
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(MARKS, "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "");
+    .replace(PUNCTUATION, "")
+    .replace(MORE_PUNCTUATION, "")
+    .replace(LETTER_VARIANT, (letter) => LETTER_VARIANTS[letter]!)
+    // Both sets of digits have their value in the low four bits.
+    .replace(ARABIC_DIGIT, (digit) => String(digit.charCodeAt(0) & 0xf));
+}
+
+/** The words of a line as written, those of unspaced scripts character by character. */
+function splitWords(line: string): { text: string; joined: boolean }[] {
+  return line.split(/\s+/).filter(Boolean).flatMap((text) =>
+    (UNSPACED.test(text) ? text.match(UNSPACED_PIECES)! : [text]).map((piece, index) => ({ text: piece, joined: index > 0 })));
 }
 
 export function tokenizeScript(text: string): TokenizedScript {
   const tokens: ScriptToken[] = [];
   const words: string[] = [];
   const wordTokens: number[] = [];
-  const paragraphs = text.replace(/\r/g, "").split("\n");
-  for (let paragraph = 0; paragraph < paragraphs.length; paragraph++) {
-    for (const raw of paragraphs[paragraph]!.split(/\s+/)) {
-      if (!raw) continue;
-      const key = normalizeWord(raw);
-      const wordIndex = key ? words.length : -1;
+  text.replace(/\r\n?/g, "\n").split("\n").forEach((line, paragraph) => {
+    for (const word of splitWords(line)) {
+      const key = normalizeWord(word.text);
       if (key) {
         words.push(key);
         wordTokens.push(tokens.length);
       }
-      tokens.push({ text: raw, paragraph, key, wordIndex });
+      tokens.push({ ...word, paragraph, key, wordIndex: key ? words.length - 1 : -1 });
     }
-  }
+  });
   return { tokens, words, wordTokens };
 }
 
 /** Split a transcript into normalized keys, dropping empties. */
 export function transcriptKeys(text: string): string[] {
-  return text
-    .split(/\s+/)
-    .map(normalizeWord)
-    .filter((key) => key.length > 0);
+  return splitWords(text).map((word) => normalizeWord(word.text)).filter(Boolean);
 }
 
 // Function words match so often that on their own they say little about
@@ -74,6 +96,8 @@ const STOP_WORDS = new Set([
   "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "is", "it", "its",
   "i", "we", "you", "he", "she", "they", "that", "this", "as", "be", "are", "was", "were",
   "with", "by", "so", "if", "not", "no", "do", "have", "has", "had", "will", "can",
+  // Persian: and, in, to, from, that, this, (object marker), with, is, for, a, that, (plural and verb parts), one.
+  "و", "در", "به", "از", "که", "این", "را", "با", "است", "برای", "ان", "ها", "های", "می", "یک",
 ]);
 
 const MATCH_SCORE = 3;
@@ -82,9 +106,13 @@ const STOP_WORD_MATCH_SCORE = 1.5;
 const FUZZY_MATCH_SCORE = 2;
 const MISMATCH_SCORE = -2;
 const GAP_SCORE = -1.5;
-/** The alignment must be worth at least this to move the position at all. */
-const MIN_ALIGNMENT_SCORE = 4.5;
-const MIN_MATCHED_WORDS = 2;
+/** The alignment must be worth at least this for each word it needs, so that common words alone don't move the position. */
+const MIN_SCORE_PER_NEEDED_MATCH = 2.25;
+/** How many words must match to go that many script words away, in either direction. */
+const EVIDENCE = [{ within: 8, matches: 2 }, { within: 30, matches: 3 }, { within: 80, matches: 4 }] as const;
+const MAX_MATCHES_NEEDED = 5;
+/** Steps back this small are the recognizer changing its mind, not the speaker going back. */
+const MIN_STEP_BACK = 4;
 /** Per-word cost of ending an alignment away from the expected position (a tie-breaker). */
 const FORWARD_DISTANCE_COST = 0.02;
 const BACKWARD_DISTANCE_COST = 0.1;
@@ -98,7 +126,13 @@ export type TrackerOptions = {
   tailWords?: number;
 };
 
-const DEFAULT_OPTIONS: Required<TrackerOptions> = { back: 30, ahead: 160, tailWords: 20 };
+const DEFAULT_OPTIONS: Required<TrackerOptions> = { back: 60, ahead: 160, tailWords: 10 };
+/** Words of a finished utterance the next one is aligned together with, so its first words already count. */
+const CONTEXT_WORDS = 6;
+
+function matchesNeeded(distance: number): number {
+  return EVIDENCE.find(({ within }) => Math.abs(distance) <= within)?.matches ?? MAX_MATCHES_NEEDED;
+}
 
 /**
  * Edit distance capped at 1 (true when the strings are within one edit),
@@ -130,7 +164,7 @@ export function withinOneEdit(a: string, b: string): boolean {
 /** Score of aligning transcript key `spoken` with script key `expected`. */
 function matchScore(spoken: string, expected: string, isLastSpoken: boolean): number {
   if (spoken === expected) {
-    return STOP_WORDS.has(expected) ? STOP_WORD_MATCH_SCORE : MATCH_SCORE;
+    return STOP_WORDS.has(expected) || UNSPACED.test(expected) ? STOP_WORD_MATCH_SCORE : MATCH_SCORE;
   }
   // The final transcript word is often still being recognized: a prefix of
   // the script word counts, once it is long enough not to be noise.
@@ -153,8 +187,9 @@ export type AlignmentResult = {
 /**
  * Align the transcript tail against script words [windowStart, windowEnd).
  * Local alignment (free start on both sides) that must consume the last
- * transcript word and may end anywhere in the window. Returns null when the
- * best alignment is too weak to trust.
+ * transcript word and may end anywhere in the window. A word written as two
+ * and heard as one, or the other way around, matches too. Returns null when
+ * no alignment has the evidence its distance asks for.
  */
 export function alignTail(
   words: readonly string[],
@@ -167,64 +202,69 @@ export function alignTail(
   const n = windowEnd - windowStart;
   if (m === 0 || n <= 0) return null;
 
-  // H[i][j]: best score of an alignment ending with spoken[i-1] / window[j-1]
-  // (or a gap), clamped at 0 (free start). Matches counts how many spoken
-  // words matched along the path that produced H[i][j].
+  // score[i, j]: best score of an alignment ending with spoken[i-1] / window[j-1]
+  // (or a gap), clamped at 0 (free start). Along the path that produced it,
+  // matches counts the spoken words that matched and starts is the window
+  // column it began after.
   const width = n + 1;
   const score = new Float64Array((m + 1) * width);
   const matches = new Uint16Array((m + 1) * width);
+  const starts = new Uint16Array((m + 1) * width);
   for (let i = 1; i <= m; i++) {
-    const spokenWord = spoken[i - 1]!;
-    const isLast = i === m;
+    const heard = spoken[i - 1]!;
+    const heardPair = i > 1 ? spoken[i - 2]! + heard : null;
     for (let j = 1; j <= n; j++) {
       const here = i * width + j;
-      const s = matchScore(spokenWord, words[windowStart + j - 1]!, isLast);
-      const diagonal = score[here - width - 1]! + s;
-      const skipScript = score[here - 1]! + GAP_SCORE;
-      const skipSpoken = score[here - width]! + GAP_SCORE;
+      const expected = words[windowStart + j - 1]!;
       let best = 0;
       let bestMatches = 0;
-      if (diagonal > best) {
-        best = diagonal;
-        bestMatches = matches[here - width - 1]! + (s > 0 ? 1 : 0);
+      let bestStart = j;
+      const consider = (from: number, column: number, gain: number, matched: number) => {
+        const total = score[from]! + gain;
+        if (total <= best) return;
+        best = total;
+        bestMatches = matches[from]! + matched;
+        bestStart = score[from]! > 0 ? starts[from]! : column;
+      };
+      const single = matchScore(heard, expected, i === m);
+      consider(here - width - 1, j - 1, single, single > 0 ? 1 : 0);
+      if (heardPair === expected) consider(here - 2 * width - 1, j - 1, MATCH_SCORE, 1);
+      if (j > 1 && heard.length > expected.length && words[windowStart + j - 2]! + expected === heard) {
+        consider(here - width - 2, j - 2, MATCH_SCORE, 1);
       }
-      if (skipScript > best) {
-        best = skipScript;
-        bestMatches = matches[here - 1]!;
-      }
-      if (skipSpoken > best) {
-        best = skipSpoken;
-        bestMatches = matches[here - width]!;
-      }
+      consider(here - 1, j, GAP_SCORE, 0);
+      consider(here - width, j, GAP_SCORE, 0);
       score[here] = best;
       matches[here] = bestMatches;
+      starts[here] = bestStart;
     }
   }
 
-  let bestColumn = -1;
+  let result: AlignmentResult | null = null;
   let bestAdjusted = -Infinity;
   for (let j = 1; j <= n; j++) {
-    const raw = score[m * width + j]!;
-    if (raw <= 0) continue;
+    const end = m * width + j;
+    const needed = matchesNeeded(windowStart + starts[end]! - expectedPosition);
+    if (matches[end]! < needed || score[end]! < needed * MIN_SCORE_PER_NEEDED_MATCH) continue;
     const position = windowStart + j;
     const distance = position - expectedPosition;
-    const adjusted = raw - (distance >= 0 ? distance * FORWARD_DISTANCE_COST : -distance * BACKWARD_DISTANCE_COST);
-    if (adjusted > bestAdjusted) {
-      bestAdjusted = adjusted;
-      bestColumn = j;
-    }
+    const adjusted = score[end]! - (distance >= 0 ? distance * FORWARD_DISTANCE_COST : -distance * BACKWARD_DISTANCE_COST);
+    if (adjusted <= bestAdjusted) continue;
+    bestAdjusted = adjusted;
+    result = { position, score: score[end]!, matchedWords: matches[end]! };
   }
-  if (bestColumn < 0) return null;
-  const rawScore = score[m * width + bestColumn]!;
-  const matchedWords = matches[m * width + bestColumn]!;
-  if (rawScore < MIN_ALIGNMENT_SCORE || matchedWords < MIN_MATCHED_WORDS) return null;
-  return { position: windowStart + bestColumn, score: rawScore, matchedWords };
+  return result;
 }
 
 export class ScriptTracker {
   private readonly options: Required<TrackerOptions>;
   /** Index of the next word the speaker is expected to say (0..words.length). */
   position = 0;
+  /** The last words of the utterance before this one. */
+  private context: string[] = [];
+  /** Words in the utterance so far, and how many of them were said before the position was last set by hand. */
+  private heard = 0;
+  private heardBeforeAnchor = 0;
 
   constructor(
     private readonly words: readonly string[],
@@ -237,23 +277,37 @@ export class ScriptTracker {
     return this.words.length;
   }
 
-  /** Jump the expected position (manual scroll, restart). */
+  /** Jump the expected position (a line back or forward, restart). What was said until now no longer counts. */
   anchor(position: number): void {
     this.position = Math.max(0, Math.min(this.words.length, position));
+    this.context = [];
+    this.heardBeforeAnchor = this.heard;
   }
 
   /**
    * Apply a transcript update (the whole current utterance, partial or
    * final). Returns true when the position moved.
    */
-  feed(text: string): boolean {
-    const keys = transcriptKeys(text);
-    if (keys.length === 0) return false;
-    const tail = keys.length > this.options.tailWords ? keys.slice(-this.options.tailWords) : keys;
+  feed(text: string, isFinal = false): boolean {
+    const all = transcriptKeys(text);
+    // Far fewer words than before: another utterance began without the last one's final.
+    if (all.length < this.heardBeforeAnchor / 2) this.heardBeforeAnchor = 0;
+    const keys = all.slice(this.heardBeforeAnchor);
+    this.heard = all.length;
+    const moved = keys.length > 0 && this.follow([...this.context, ...keys].slice(-this.options.tailWords));
+    if (isFinal) {
+      this.context = [...this.context, ...keys].slice(-CONTEXT_WORDS);
+      this.heard = this.heardBeforeAnchor = 0;
+    }
+    return moved;
+  }
+
+  private follow(tail: readonly string[]): boolean {
     const windowStart = Math.max(0, this.position - this.options.back);
     const windowEnd = Math.min(this.words.length, this.position + this.options.ahead);
     const result = alignTail(this.words, tail, windowStart, windowEnd, this.position);
     if (!result || result.position === this.position) return false;
+    if (result.position < this.position && this.position - result.position < MIN_STEP_BACK) return false;
     this.position = result.position;
     return true;
   }
