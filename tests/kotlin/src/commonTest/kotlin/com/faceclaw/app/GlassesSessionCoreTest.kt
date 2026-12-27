@@ -594,6 +594,46 @@ class GlassesSessionCoreTest {
     }
 
     @Test
+    fun leavingSilentModeMakesTheGlassesWriteTheirBrightnessAgain() {
+        val s = Session()
+        s.core.setRequiredFirmwareRevision(45)
+        s.link.firmwareExtension = "Faceclaw/45"
+        s.core.configureBrightness(false, 70, 2, 100, "0:0,1000:100", 280)
+        s.core.configureCompositorScreen(64, 32)
+        s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+        s.startAndAwaitLayout()
+        try {
+            fun levels() = s.link.writes.filter { it.kind == "brightness-output" }.map { it.message!![2].toInt() }
+            fun silentPush(silent: Int) = s.core.onNotification(RIGHT, BleProtocol.NOTIFY_CHAR_UUID, BleProtocol.framePb(
+                BleProtocol.encodeVarintField(1, 3) + BleProtocol.encodeVarintField(2, 0) +
+                    BleProtocol.encodeBytesField(5, BleProtocol.encodeVarintField(2, silent)),
+                BleProtocol.SID_UI_SETTING, BleProtocol.FLAG_NOTIFY, 9)[0])
+            fun step() {
+                s.platform.offsetMs += SILENT_MODE_SETTLE_STEP_MS
+                s.core.interruptibleSleep.interrupt()
+            }
+            s.submitFrame(1, 0x70, 1)
+            // The session start carried the first level, visible.
+            assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() }, s.host.logs().takeLast(20).toString())
+            silentPush(0)
+            step()
+            sleepMs(300)
+            assertEquals(emptyList(), levels(), "silent mode was never on")
+            silentPush(1)
+            silentPush(0)
+            // The firmware ignores a level it already has, so every step has to change it.
+            val after = listOf(69, 70, 69, 70)
+            for (sent in 1..after.size) {
+                step()
+                assertTrue(waitUntil(3_000) { levels() == after.take(sent) }, "step $sent sent ${levels()}")
+            }
+            step()
+            sleepMs(300)
+            assertEquals(after, levels(), "then left alone")
+        } finally { s.core.close() }
+    }
+
+    @Test
     fun faceclawFirmwareKeepsTheSessionAliveWithPrivateNoOps() {
         val s = Session()
         s.core.setRequiredFirmwareRevision(45)

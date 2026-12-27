@@ -435,6 +435,8 @@ class GlassesSessionCore(
     internal var dockedBatteryCheckAtMs = 0L
     // Silent mode: 1 = on, 0 = off, -1 = not yet known. See updateSilentModeLocked.
     internal var silentMode = -1
+    /** When the glasses last left silent mode, 0 if they haven't; see silentModeSettleLevelLocked. */
+    internal var silentModeEndedAtMs = 0L
     internal var wearState = -1
     internal var phoneLockState = -1
     internal var lastPhoneLockCheckAtMs = 0L
