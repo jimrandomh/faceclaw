@@ -34,6 +34,8 @@
     "../app/g2/ios-peripheral-identity.ts",
     "../app/graphics/image.ts",
     "../app/graphics/textwrap.ts",
+    "../app/graphics/bidi.ts",
+    "../app/graphics/arabic-forms.ts",
     "../app/graphics/rtl-text.ts",
     "../app/graphics/lvgl-wrap.ts",
     "../app/graphics/battery.ts",

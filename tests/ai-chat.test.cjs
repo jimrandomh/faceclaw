@@ -702,8 +702,8 @@ test('a hold let go while its voice dialog is still opening listens until a tap 
 
 function chatLayerEnv() {
   const env = conversations();
-  const textwrap = load('app/graphics/textwrap.ts', {});
-  const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} });
+  const textwrap = require('../.test-build/app/graphics/textwrap.js');
+  const { BdfFont } = require('./helpers/bdf-font.cjs');
   const graphics = require('../.test-build/app/graphics/image.js');
   const font = BdfFont.parse(fs.readFileSync(path.join(__dirname, '../app/fonts/terminus/ter-u12n.bdf'), 'utf8'));
   let windowOptions;

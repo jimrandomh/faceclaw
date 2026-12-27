@@ -3,6 +3,7 @@ function bytes(data: NSData | null): Uint8Array {
   return data ? new Uint8Array(interop.bufferFromData(data)).slice() : new Uint8Array()
 }
 export const fontRenderer = {
+  readFile: (path: string): Uint8Array => bytes(NSData.dataWithContentsOfFile(path)),
   canLoadFont: (path: string): boolean => !!FaceclawFontRenderer.canLoadFont(path),
   getFontName: (path: string): string => String(FaceclawFontRenderer.getFontName(path) ?? ''),
   getFontMetrics: (path: string, size: number): string => String(FaceclawFontRenderer.getFontMetricsSize(path, size) ?? ''),

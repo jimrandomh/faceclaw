@@ -1,6 +1,6 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { truncateText, wrapText } from "../../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
 import { ASSISTANT_MODEL_CHOICES, assistantModelLabel, resolveAssistantModel } from "../../assistant/models";
 import type { AssistantTranscriptEntry } from "../../assistant/session";
 import type { AssistantConversations, ReasoningLevel } from "../../assistant/conversations";
@@ -87,7 +87,7 @@ class AiChatLayer implements Layer {
     const first = this.firstLine === null ? this.maxFirstLine : Math.min(this.firstLine, this.maxFirstLine);
     for (let row = 0; row < visible; row++) {
       const line = lines[first + row];
-      if (line) image.drawText(font, left, historyTop + row * step, line.text, line.color);
+      if (line) image.drawText(font, lineLeft(font, line.text, left, width - 8), historyTop + row * step, line.text, line.color);
     }
     if (this.maxFirstLine > 0) {
       const track = visible * step;
@@ -98,7 +98,7 @@ class AiChatLayer implements Layer {
     const state = this.draft.active ? this.draft.status : record.session?.status || this.draft.status;
     if (state) image.drawText(font, left, footerTop + 5, truncateText(font, state, width), 160);
     const pending = wrapText(font, this.draft.text || (this.draft.active ? "Listening..." : "Hold to speak; release to send"), width);
-    pending.slice(-2).forEach((text, i) => image.drawText(font, left, footerTop + step * (i + 1) + 5, text, 220));
+    pending.slice(-2).forEach((text, i) => image.drawText(font, lineLeft(font, text, left, width), footerTop + step * (i + 1) + 5, text, 220));
     footer.forEach((text, i) => image.drawText(font, left + width - font.measureText(text), footerY + i * step, text, 120));
     return image;
   }

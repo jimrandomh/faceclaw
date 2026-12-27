@@ -1,5 +1,5 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
-import { wrapText, truncateText } from "../../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { Menu, type MenuDrawArgs } from "../menu-core";
 import { listRowHeight, textInkBounds } from "../metrics";
@@ -122,7 +122,8 @@ export function paintInputDialog<T extends InputDialogRow>(image: GrayImage, con
   const wrapped = wrapText(font, content.text, textMaxWidth());
   const firstLine = Math.max(0, wrapped.length - maxLines);
   for (let index = firstLine; index < wrapped.length; index++) {
-    image.drawText(font, left, textTop + (index - firstLine) * 16, wrapped[index]!, 235);
+    const line = wrapped[index]!;
+    image.drawText(font, lineLeft(font, line, left, textMaxWidth()), textTop + (index - firstLine) * 16, line, 235);
   }
 
   if (menu && rowCount > 0) {

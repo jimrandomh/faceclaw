@@ -1,3 +1,4 @@
+import { keepDirection } from "../../graphics/rtl-text";
 import type { Viewport } from "../../ui/viewport";
 
 type TranscriptEvent = {
@@ -115,6 +116,7 @@ export function transcriptLayout(viewport: Viewport, top: number, lineHeight: nu
 export function wrapTranscribeText(measure: (text: string) => number, text: string, maxWidth: number): string[] {
   const lines: string[] = [];
   for (const paragraph of text.split("\n")) {
+    const first = lines.length;
     let line = "";
     for (const word of paragraph.split(/\s+/).filter(Boolean)) {
       const candidate = line ? `${line} ${word}` : word;
@@ -136,6 +138,7 @@ export function wrapTranscribeText(measure: (text: string) => number, text: stri
       }
     }
     lines.push(line);
+    lines.push(...keepDirection(paragraph, lines.splice(first)));
   }
   return lines;
 }

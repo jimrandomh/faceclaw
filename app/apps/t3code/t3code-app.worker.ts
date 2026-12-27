@@ -33,7 +33,7 @@ import { GrayImage, type UiFont } from "../../graphics/image";
 import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../../graphics/plane";
 import { prepareFrameDraws } from "../../graphics/glyph-wire";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { truncateText, wrapText } from "../../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
 import * as frameTimings from "../../native/frame-timings";
 import { getActiveDisplay } from "../../native/active-display";
 import { onSettingsStoreChanged } from "../../native/settings-store";
@@ -2068,7 +2068,7 @@ function paintThread(win: AppWindow): GrayImage {
     const first = view.firstLine ?? view.maxFirstLine;
     for (let row = 0; row < visible; row++) {
       const line = lines[first + row];
-      if (line?.text) image.drawText(f, left + line.indent, bodyTop + row * step, line.text, line.value);
+      if (line?.text) image.drawText(f, lineLeft(f, line.text, left + line.indent, width - line.indent), bodyTop + row * step, line.text, line.value);
     }
     if (view.maxFirstLine > 0) {
       const track = visible * step;

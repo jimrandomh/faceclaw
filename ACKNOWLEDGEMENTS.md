@@ -46,6 +46,11 @@ The TerminusV proportional font is by ohnonot, derived from Terminus:
 https://framagit.org/ohnonot/terv-terc. It is also distributed under the SIL
 Open Font License; see app/fonts/terminusv/LICENSE.
 
+Persian/Farsi, Arabic and Urdu words are drawn in Vazirmatn by Saber Rastikerdar
+and the Vazirmatn project authors: https://github.com/rastikerdar/vazirmatn. It
+is distributed under the SIL Open Font License, Version 1.1; see
+app/fonts/vazirmatn/LICENSE.txt. Faceclaw includes a subset of three weights.
+
 The CJK font is Source Han Sans SC Light by Adobe:
 https://github.com/adobe-fonts/source-han-sans. It is distributed under the SIL
 Open Font License, Version 1.1; see app/fonts/source-han-sans/LICENSE.txt.
