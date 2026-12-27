@@ -1422,6 +1422,21 @@ export const terminalSshPasswordSetting = new ConfigSettingString({
 });
 
 /**
+ * Staging buffer for naming a Terminal connection: the phone's text editor
+ * types into it, and the worker stores the name on the connection when the
+ * user confirms on the glasses. Not listed in the Settings app.
+ */
+export const terminalConnectionNameSetting = new ConfigSettingString({
+  id: "terminal-connection-name",
+  label: "Connection name",
+  storageKey: "terminal.connectionNameDraft",
+  defaultValue: "",
+  editorTitle: "Connection name",
+  glassesEditTitle: "Connection name",
+  normalize: (value) => (value ?? "").replace(/[\x00-\x1f]+/g, " ").trim(),
+});
+
+/**
  * Staging buffer for the T3 Code app's Pair-environment screen: the phone
  * text editor types the `t3 pair` link into it, and the app reads it back
  * when the user confirms on the glasses. Cleared after each attempt (the link

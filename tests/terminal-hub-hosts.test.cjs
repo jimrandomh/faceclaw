@@ -9,27 +9,33 @@ const ts = require('typescript');
 function hub({ presets = [] } = {}) {
   const file = 'app/apps/terminal/terminal-app.worker.ts';
   const source = ts.createSourceFile(file, fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = new Set(['hubSessionItems', 'isControlConnected', 'controlStatusWord', 'orderedSessions', 'recencyKey', 'sessionLabel']);
-  const selected = source.statements.filter((s) => ts.isFunctionDeclaration(s) && functions.has(s.name?.text));
-  const connected = [];
+  const functions = new Set(['hubSessionItems', 'isControlConnected', 'controlStatusWord', 'orderedSessions', 'recencyKey', 'sessionLabel', 'disconnectedHostRow', 'sshIssueAction', 'launchAction']);
+  const variables = new Set(['endingSessions', 'SHELL_PRESET']);
+  const selected = source.statements.filter((s) =>
+    ts.isFunctionDeclaration(s) && functions.has(s.name?.text) ||
+    ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => variables.has(d.name.getText(source))));
+  const connected = [], fixed = [], launched = [];
   const context = {
     controls: new Map(), sessionRecency: new Map(),
     launchPresetNames: () => presets,
     connectionDisplayName: (config) => config.name,
-    clientOptionsFor: (config) => (config.url === 'bad' ? null : {}),
+    clientOptionsFor: (config) => (config.url === 'bad' ? null : { kind: config.url === 'tmux' ? 'tmux' : 'g2mirror' }),
     isSessionActive: () => false, viewGlyphForSocket: () => null, viewWindowIdForSocket: () => null,
     connectControl: (control) => connected.push(control.config.name),
+    openSshIssuePage: (_window, control) => fixed.push(control.config.name),
+    launchOnHost: (_window, control) => launched.push(control.config.name),
   };
   vm.runInNewContext(ts.transpileModule(selected.map((s) => s.getText(source)).join('\n'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText, context);
   const window = { sessionOrder: [] };
   return {
-    connected,
-    add(name, { enabled = true, phase = null, sessions = [], retrying = false, url = 'ok' } = {}) {
+    connected, fixed, launched,
+    add(name, { enabled = true, phase = null, sessions = [], retrying = false, url = 'ok', status = '', retryable = true, sshIssue = null } = {}) {
       context.controls.set(name, {
         config: { id: name, name, url, enabled },
-        state: phase && { phase, sessions: sessions.map((title) => ({ socket: title, title, command: title })) },
+        sshIssue,
+        state: phase && { phase, status, retryable, sessions: sessions.map((title) => ({ socket: title, title, command: title })) },
         reconnectTimer: retrying ? 1 : null,
       });
     },
@@ -38,9 +44,11 @@ function hub({ presets = [] } = {}) {
 }
 
 // Array.from: the items are arrays from the vm realm.
-const rows = (items) => Array.from(items, (item) => `${item.heading ? '# ' : ''}${item.label}${item.onSelect ? '' : ' [x]'}`);
+const rows = (items) => Array.from(items, (item) => [
+  item.host ? '# ' : '', item.label, item.detail ? `  (${item.detail})` : '', item.action ? ` > ${item.action}` : '', item.onSelect ? '' : ' [x]',
+].join(''));
 
-test('every configured host gets a heading in stored order, whatever its state', () => {
+test('every configured host gets a row in stored order that says its state and its next step', () => {
   const h = hub();
   h.add('alpha', { phase: 'connecting' });
   h.add('beta', { phase: 'connected', sessions: ['vim'] });
@@ -51,21 +59,54 @@ test('every configured host gets a heading in stored order, whatever its state',
     '# alpha  (connecting) [x]',
     '# beta [x]',
     'vim',
-    '# gamma  (retrying) [x]',
-    'Connect now',
-    '# delta  (off) [x]',
-    'Connect',
+    '# gamma  (retrying) > Connect now',
+    '# delta  (off) > Connect',
     '# epsilon  (bad connection string) [x]',
   ]);
-  h.items().find((item) => item.label === 'Connect').onSelect();
+  h.items().find((item) => item.label === 'delta').onSelect();
   assert.deepEqual(h.connected, ['delta']);
 });
 
-test('a lone host still shows its heading; connected headings launch when presets exist', () => {
+test('a lone host still shows its row; a connected host launches when presets exist', () => {
   const h = hub({ presets: ['shell'] });
   h.add('solo', { phase: 'connected' });
-  assert.deepEqual(rows(h.items()), ['# solo', '(no live sessions; run g2mirror <command>)']);
+  assert.deepEqual(rows(h.items()), ['# solo > New shell', '(no live sessions; run g2mirror <command>)']);
   const lone = hub();
   lone.add('solo', { phase: 'connecting' });
   assert.deepEqual(rows(lone.items()), ['# solo  (connecting) [x]']);
+});
+
+test('a tmux host can always start a shell, and says so instead of explaining an empty list', () => {
+  const h = hub();
+  h.add('box', { url: 'tmux', phase: 'connected' });
+  assert.deepEqual(rows(h.items()), ['# box > New shell']);
+  h.items()[0].onSelect();
+  assert.deepEqual(h.launched, ['box']);
+});
+
+test('the launch step names the preset, or that there is a choice of them', () => {
+  const one = hub({ presets: ['htop'] });
+  one.add('box', { phase: 'connected', sessions: ['vim'] });
+  assert.deepEqual(rows(one.items()), ['# box > Launch htop', 'vim']);
+  const two = hub({ presets: ['shell', 'htop'] });
+  two.add('box', { phase: 'connected', sessions: ['vim'] });
+  assert.deepEqual(rows(two.items()), ['# box > Launch...', 'vim']);
+});
+
+test('a host that needs the user names the fix, and selecting it opens that', () => {
+  const h = hub();
+  h.add('new', { phase: 'failed', sshIssue: { kind: 'hostkey-unknown' } });
+  h.add('locked', { phase: 'failed', sshIssue: { kind: 'auth', passwordAllowed: true } });
+  assert.deepEqual(rows(h.items()), [
+    '# new  (verify host key) > Verify host key...',
+    '# locked  (password needed) > Enter password...',
+  ]);
+  h.items()[1].onSelect();
+  assert.deepEqual(h.fixed, ['locked']);
+});
+
+test('a failure retrying cannot fix says why under its host', () => {
+  const h = hub();
+  h.add('old', { phase: 'failed', retryable: false, status: 'tmux is not installed.' });
+  assert.deepEqual(rows(h.items()), ['# old  (failed) > Connect', 'tmux is not installed. [x]']);
 });
