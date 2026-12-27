@@ -6,15 +6,28 @@ import { syncLiveRecords } from "../../../health/health-live";
 import { isFixtureData } from "../../../health/health-seed";
 import { healthStore } from "../../../health/health-store-files";
 import { startOfLocalDay } from "../../../health/health-types";
+import { snapshotCard } from "../../../health/snapshot-card";
+import { appleHealth } from "../../../native/apple-health";
 import { type GlanceCard, type GlanceWidget } from "../widget";
 
-/** Saved daily metrics, refreshed while visible without extra BLE polling. */
+/** Saved daily metrics, refreshed while visible without extra BLE polling; on an iPhone, Apple Health's. */
 export class HealthWidget implements GlanceWidget {
   private data: HealthCardData = { kind: "empty" };
   private timer: ReturnType<typeof setInterval> | null = null;
+  private unwatch: (() => void) | null = null;
 
   start(requestRender: () => void): void {
     this.stop();
+    const source = appleHealth();
+    if (source) {
+      const update = (): void => {
+        this.data = snapshotCard(source, Date.now());
+        requestRender();
+      };
+      update();
+      this.unwatch = source.watch(update);
+      return;
+    }
     const refresh = (): void => {
       this.refresh();
       requestRender();
@@ -26,6 +39,8 @@ export class HealthWidget implements GlanceWidget {
   stop(): void {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
+    this.unwatch?.();
+    this.unwatch = null;
   }
 
   private refresh(): void {
