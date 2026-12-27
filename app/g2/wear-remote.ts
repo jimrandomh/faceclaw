@@ -41,6 +41,7 @@ import {
   watchSoundEffectsSetting,
   watchVibrateOnInputSetting,
 } from "../ui/dashboard-settings";
+import { isWatchInput, type InputEvent } from "../ui/gestures";
 import { shell, type AssistantActivityEvent } from "../ui/shell/shell";
 import { voiceActivity } from "../ui/shell/voice-activity";
 import { FACECLAW_VERSION } from "../version";
@@ -80,6 +81,26 @@ const INPUT_KINDS: readonly WearRemoteInputKind[] = [
   "swipe-up",
   "swipe-down",
 ];
+
+/** The hand tilted in the air: the shell says what that means where it is (see Shell.tiltInput). */
+const TILTS: Record<string, "left" | "right" | "up" | "down"> = {
+  "tilt-left": "left",
+  "tilt-right": "right",
+  "tilt-up": "up",
+  "tilt-down": "down",
+};
+
+/** `by` of a gesture made in the air. Keep in sync with sendGesture in apple-watch/Faceclaw/PhoneLink.swift. */
+const BY_HAND = "hand";
+/**
+ * How long after a touch of the glasses, the ring, a watch's screen or the
+ * phone the hand is taken to be busy there: whatever it does in the air
+ * meanwhile isn't meant. Keep in sync with touchTime in
+ * apple-watch/Faceclaw/AirGestures.swift.
+ */
+const HAND_YIELDS_MS = 1500;
+/** Held up this long on the way, a gesture in the air would only surprise. */
+const HAND_STALE_MS = 1500;
 
 const COMMANDS = [
   "launch-app",
@@ -150,6 +171,7 @@ export class WearRemote {
   private assistantStreamTimer: ReturnType<typeof setTimeout> | null = null;
   private assistantPendingText: string | null = null;
   private lastAssistantSentAtMs = 0;
+  private touchedAtMs = Number.NEGATIVE_INFINITY;
   private lastWatchBatteryPollAtMs = 0;
   private watchBatteryKnown = false;
   private watchBatteryReportedAtMs = 0;
@@ -410,8 +432,41 @@ export class WearRemote {
     }
   }
 
+  /** Something was touched: movements in the air don't count for a while. */
+  noteTouch(): void {
+    this.touchedAtMs = Date.now();
+  }
+
+  /** Input from the glasses, the ring or a keyboard; the watch's own is told apart in handleInput. */
+  noteInput(event: InputEvent): void {
+    if (event.type === "display-wake" || event.type === "wakeword" || isWatchInput(event)) return;
+    this.noteTouch();
+  }
+
+  /** Whether a gesture made in the air should do nothing now. */
+  private handYields(gesture: string, atMs: number): boolean {
+    // The end of a hold always counts, or the microphone would stay on.
+    if (gesture === "long-press-release") return false;
+    if (Date.now() - atMs > HAND_STALE_MS) return true;
+    // Dark glasses aren't in use, whatever was touched before, and only wake.
+    if (!shell.isScreenOn()) return gesture !== "double-click";
+    return Date.now() - this.touchedAtMs < HAND_YIELDS_MS;
+  }
+
   private async handleInput(payload: Record<string, unknown>, ack: (ok: boolean, text?: string) => void): Promise<void> {
-    const gesture = String(payload.gesture ?? "");
+    const named = String(payload.gesture ?? "");
+    if (payload.by !== BY_HAND) {
+      this.noteTouch();
+    } else if (this.handYields(named, readNumber(payload.at, Date.now()))) {
+      ack(true);
+      return;
+    }
+    const tilt = Object.hasOwn(TILTS, named) ? TILTS[named] : undefined;
+    const gesture = tilt ? shell.tiltInput(tilt) : named;
+    if (gesture === null) {
+      ack(true);
+      return;
+    }
     if (!(INPUT_KINDS as readonly string[]).includes(gesture)) {
       ack(false, `Unknown gesture: ${gesture}`);
       return;

@@ -29,6 +29,7 @@ let glassesType = 'g2';
 function fixture() {
   const relay = { available: true, starts: 0, client: null, message: undefined };
   const observers = new Map(), phoneState = { protectedDataAvailable: true };
+  const noted = [];
   let settingsChanged, remoteHost, wearOptions, controller, bridge = null;
   let now = 1000, nextTask = 0, screenOn = true, shellOptions;
   const agentBridge = [];
@@ -177,7 +178,8 @@ function fixture() {
     './glasses-presence': load('app/g2/glasses-presence.ts', {}),
     './glasses-display-state': require('../.test-build/app/g2/glasses-display-state.js'),
     './device-addresses': { loadDeviceAddresses: () => ({ right: 'AA', left: 'BB', ring: '' }) }, './ios-peripheral-identity': { deviceAddressError: () => null },
-    './wear-remote': { WearRemote: class { constructor(options) { wearOptions = options; } schedulePublish() {} } },
+    './wear-remote': { WearRemote: class { constructor(options) { wearOptions = options; } schedulePublish() {}
+      noteTouch() { noted.push('touch'); } noteInput(event) { noted.push(`${event.source} ${event.type}`); } } },
     './firmware-compat': load('app/g2/firmware-compat.ts', {}), './reconnect-policy': load('app/g2/reconnect-policy.ts', {}),
     './ring-connection': { directRingRole: () => 'phone', noteRingSessionMode() {}, handRingBackToGlassesIfNeeded: () => false },
     './keyboard/service': { keyboardService: keyboard },
@@ -241,7 +243,7 @@ function fixture() {
   }
   async function phone(type, origin = 'ring') { controller.gesture(type, origin); await render(); }
   async function connect() { await controller.connect(); await render(); }
-  return { relay, controller, shell, battery, remoteHost, keyboard, keyboardChanged: session => shellOptions.onKeyboardInputChanged(session), settings, wake, phoneState, observers,
+  return { noted, relay, controller, shell, battery, remoteHost, keyboard, keyboardChanged: session => shellOptions.onKeyboardInputChanged(session), settings, wake, phoneState, observers,
     watch: async kind => { await wearOptions.injectInput(kind); await render(); },
     get shellOptions() { return shellOptions; }, registered, inProcessApps, agentBridge,
     get bridge() { return bridge; }, connect, wear: wearing => bridge.emitWear(wearing), settingsChanged: () => settingsChanged(), sent, previews, received, boardStats, hardware, phone, advance, render };
@@ -335,6 +337,17 @@ test('a double tap that the glasses report as a display wake is the Double-tap w
   await f.hardware(DISPLAY_WAKE_DOUBLE_TAP, 0);
   assert.equal(f.controller.glance.isVisible(), false);
   assert.equal(f.shell.isScreenOn(), true);
+});
+
+test('the watch remote hears of every touch, so that a hand in the air can yield to it', async () => {
+  const f = fixture();
+  await f.connect();
+  f.noted.length = 0;
+  await f.hardware(0);
+  assert.deepEqual(f.noted.splice(0), ['ring click']);
+  // The phone's gestures look like the watch's, so they are noted as touches of their own.
+  await f.phone('double-tap', 'mirror');
+  assert.deepEqual(f.noted.splice(0), ['touch', 'watch double-click']);
 });
 
 test('the watch pad names what the next gesture lands on, and reads "Display off" while the display sleeps', async () => {

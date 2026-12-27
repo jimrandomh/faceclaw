@@ -164,6 +164,8 @@ export type ShellWindow = {
    * input) a meaning; otherwise the shell forwards directionalFallback(event).
    */
   acceptsDirectional?: boolean;
+  /** Whether what is in front in the window right now gives them one, for a window whose layers differ. */
+  takesDirections?: () => boolean;
   /**
    * Window height: the standard 288px band ("min") or the full screen
    * ("max", terminal views). Decides the surface rect and where the shell
@@ -1390,6 +1392,23 @@ class Shell {
    */
   lastInputEvent(): InputEvent | null {
     return this.lastInput;
+  }
+
+  /**
+   * What the hand tilted that way in the air stands for now, or null for
+   * nothing. As a watch's swipe, with two exceptions, since tilts also happen
+   * by accident: up and down go through the app switcher wherever it lies
+   * (never into a window), and right does nothing where it would be a click.
+   */
+  tiltInput(way: "left" | "right" | "up" | "down"): "swipe-left" | "swipe-right" | "swipe-up" | "swipe-down" | "scroll-up" | "scroll-down" | null {
+    const isOverlay = !this.stack.isAtBase();
+    if (!isOverlay && this.focus === "sidebar") {
+      return way === "up" ? "scroll-up" : way === "down" ? "scroll-down" : `swipe-${way}`;
+    }
+    if (way !== "right") return `swipe-${way}`;
+    const window = this.foregroundWindow();
+    const isDirectional = isOverlay ? this.stack.acceptsDirectional() : window?.takesDirections?.() ?? window?.acceptsDirectional;
+    return isDirectional ? "swipe-right" : null;
   }
 
   /** Whether the most recent input came from the watch (see lastInputEvent). */

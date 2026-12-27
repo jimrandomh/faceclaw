@@ -663,6 +663,7 @@ export class IosPreviewController {
       if (!this.active) return
       // A mirror tap may land on a hit target rather than being a gesture.
       if (gesture === 'press' && origin === 'mirror') return
+      this.wearRemote?.noteTouch()
       if (gesture === 'tap' && origin === 'mirror' && shell.isScreenOn() && !this.glassesLocked) {
         await this.mirrorTap(nx, ny)
       } else {
@@ -708,6 +709,7 @@ export class IosPreviewController {
       this.requestShellRender()
       return
     }
+    this.wearRemote?.noteInput(event)
     if (!shell.isScreenOn()) {
       // A display-wake from a physical double tap is the Double-tap wake gesture.
       const doubleTapWake = event.type === 'display-wake' && event.doubleTap
