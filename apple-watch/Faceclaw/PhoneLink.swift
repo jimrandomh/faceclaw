@@ -16,6 +16,8 @@ struct Notice: Equatable {
  gestures, commands and text as messages, receives acks and events, and mirrors
  the phone's state. The twin of wear/.../PhoneLink.kt, with these differences:
 
+ - Input is also sent over a direct Bluetooth link while the phone offers one, which
+   is faster; see PhoneRadio.
  - Live messages only work while this app is in front. The iPhone app can't wake
    us, so the phone also leaves its state and latest event in the application
    context, which is delivered whenever we next run.
@@ -39,10 +41,17 @@ final class PhoneLink: NSObject {
     @ObservationIgnored private var batteryTimer: Task<Void, Never>?
     @ObservationIgnored private var lastBatteryReported: WatchBatteryReading?
     @ObservationIgnored private var lastEventAt: Int64 = 0
+    @ObservationIgnored private let radio = PhoneRadio()
+    /** Signs what goes over the radio; nil while the phone doesn't offer it. */
+    @ObservationIgnored private var radioKey: Data?
+    /** The app is on the display, lit or dimmed: the only time a faster link is worth its power. */
+    @ObservationIgnored var isInFront = false {
+        didSet { if isInFront != oldValue { updateRadio() } }
+    }
 
     private struct Outgoing {
         var path: String
-        var json: String
+        var body: [String: Any]
         var seq: Int64
         var quiet: Bool
     }
@@ -61,6 +70,7 @@ final class PhoneLink: NSObject {
     /** The app came to the front: catch up on everything that happened while suspended. */
     func becameActive() {
         refresh()
+        updateRadio()
         batteryTimer?.cancel()
         // watchOS has no battery-change notification, and the app is only awake to be polled here.
         batteryTimer = Task { [weak self] in
@@ -112,7 +122,7 @@ final class PhoneLink: NSObject {
      */
     func sendPress() {
         guard let state, state.takesInput, state.screenOn, session.isReachable else { return }
-        transmit(path: WirePath.press, json: "{}")
+        transmit(path: WirePath.press, body: [:])
     }
 
     func sendCommand(_ command: String, extras: [String: String] = [:]) {
@@ -143,8 +153,7 @@ final class PhoneLink: NSObject {
         nextSeq += 1
         var body = body
         body["seq"] = seq
-        guard let json = encodeJSON(body) else { return }
-        let message = Outgoing(path: path, json: json, seq: seq, quiet: quiet)
+        let message = Outgoing(path: path, body: body, seq: seq, quiet: quiet)
         if session.activationState == .activated && session.isReachable {
             transmit(message)
         } else if quiet {
@@ -155,6 +164,11 @@ final class PhoneLink: NSObject {
     }
 
     private func hold(_ message: Outgoing) {
+        if PhoneRadio.code(for: message.path) != nil, radio.isConnected {
+            // The phone's ack would come over WatchConnectivity, so there's none to wait for.
+            sendByRadio(path: message.path, body: message.body)
+            return
+        }
         log.debug("hold \(message.path, privacy: .public) seq=\(message.seq) (not reachable)")
         held.append(message)
         if held.count > Self.heldLimit { held.removeFirst() }
@@ -183,7 +197,7 @@ final class PhoneLink: NSObject {
 
     private func transmit(_ message: Outgoing) {
         log.debug("send \(message.path, privacy: .public) seq=\(message.seq)")
-        transmit(path: message.path, json: message.json) { [weak self] error in
+        transmit(path: message.path, body: message.body) { [weak self] error in
             self?.sendFailed(message, error)
         }
         // The phone acks every message; silence means its app process never received it.
@@ -193,6 +207,26 @@ final class PhoneLink: NSObject {
             if self.link.appRunning == nil { self.link.appRunning = false }
             if !message.quiet { self.showNotice("No reply from the phone.", isError: true) }
         }
+    }
+
+    /** Input goes both ways, and the phone acts on whichever copy is first; everything else only by WatchConnectivity. */
+    private func transmit(path: String, body: [String: Any], onError: (@MainActor (Error) -> Void)? = nil) {
+        let isInput = PhoneRadio.code(for: path) != nil
+        guard let json = isInput ? sendByRadio(path: path, body: body) : encodeJSON(body) else { return }
+        transmit(path: path, json: json, onError: onError)
+    }
+
+    /** Returns the message as sent, with the `id` that tells the phone its two copies are one. */
+    @discardableResult
+    private func sendByRadio(path: String, body: [String: Any]) -> String? {
+        let id = InputCounter.next()
+        guard let json = encodeJSON(body.merging(["id": id]) { $1 }) else { return nil }
+        radio.send(path: path, json: json, counter: id)
+        return json
+    }
+
+    private func updateRadio() {
+        radio.update(key: radioKey, wanted: isInFront, mayAsk: WKApplication.shared().applicationState == .active)
     }
 
     private func transmit(path: String, json: String, onError: (@MainActor (Error) -> Void)? = nil) {
@@ -231,7 +265,7 @@ final class PhoneLink: NSObject {
 
     // MARK: - Inbound
 
-    private func handleMessage(path: String, json: String, updatedAt: Int64, at: Int64) {
+    private func handleMessage(path: String, json: String, updatedAt: Int64, at: Int64, radioKey: String?) {
         switch path {
         case WirePath.ack:
             if let ack = Ack.parse(json) { handleAck(ack) }
@@ -239,7 +273,7 @@ final class PhoneLink: NSObject {
             handleEvent(json: json, at: at, fromContext: false)
         case WirePath.state:
             // A live state comes from the running dashboard, unlike one left in the context.
-            applyState(json: json, updatedAt: updatedAt)
+            applyState(json: json, updatedAt: updatedAt, radioKey: radioKey)
             link.appRunning = true
         case WirePath.batteryRequest:
             reportBattery(force: true)
@@ -278,17 +312,26 @@ final class PhoneLink: NSObject {
 
     private func applyContext(_ context: [String: Any]) {
         if let json = context[WireKey.json] as? String {
-            applyState(json: json, updatedAt: (context[WireKey.updatedAt] as? NSNumber)?.int64Value ?? 0)
+            applyState(
+                json: json, updatedAt: (context[WireKey.updatedAt] as? NSNumber)?.int64Value ?? 0,
+                radioKey: context[WireKey.radioKey] as? String
+            )
         }
         if let json = context[WireKey.event] as? String {
             handleEvent(json: json, at: (context[WireKey.eventAt] as? NSNumber)?.int64Value ?? 0, fromContext: true)
         }
     }
 
-    private func applyState(json: String, updatedAt: Int64) {
+    private func applyState(json: String, updatedAt: Int64, radioKey: String?) {
         // A live message and the context can carry the same or an older state, in either order.
         if let state, updatedAt < state.updatedAt { return }
         if let parsed = PhoneState.parse(json, updatedAt: updatedAt) { state = parsed }
+        // A state without a key withdraws the offer.
+        let key = radioKey.flatMap { Data(base64Encoded: $0) }
+        if key != self.radioKey {
+            self.radioKey = key
+            updateRadio()
+        }
     }
 
     private func updateLink() {
@@ -358,7 +401,8 @@ extension PhoneLink: WCSessionDelegate {
         let json = message[WireKey.json] as? String ?? "{}"
         let updatedAt = (message[WireKey.updatedAt] as? NSNumber)?.int64Value ?? 0
         let at = (message[WireKey.at] as? NSNumber)?.int64Value ?? 0
-        Task { @MainActor in self.handleMessage(path: path, json: json, updatedAt: updatedAt, at: at) }
+        let radioKey = message[WireKey.radioKey] as? String
+        Task { @MainActor in self.handleMessage(path: path, json: json, updatedAt: updatedAt, at: at, radioKey: radioKey) }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {

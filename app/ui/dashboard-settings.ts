@@ -882,6 +882,16 @@ export const watchSoundEffectsSetting = new ConfigSettingBoolean({
     "On: each input gets its own watchOS feedback, a sound with a vibration (watchOS can't play one alone, so this vibrates even with Vibrate on input off). Off: a light tap for every input. Only Silent Mode on the watch guarantees no sound.",
 });
 
+// Apple Watch only: the Wearable Data Layer has no faster second way.
+export const watchBluetoothLinkSetting = new ConfigSettingBoolean({
+  id: "watch-direct-link",
+  label: "Direct Bluetooth link",
+  storageKey: "watch.directLink",
+  defaultValue: false,
+  description:
+    "Also sends watch input straight over Bluetooth, which arrives sooner. The watch asks for access once, and uses more battery.",
+});
+
 export const watchMirrorAssistantSetting = new ConfigSettingBoolean({
   id: "watch-mirror-assistant",
   label: "Mirror assistant to watch",

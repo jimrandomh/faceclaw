@@ -55,5 +55,6 @@ private struct RootView: View {
         .onChange(of: link.notice?.id) { _, _ in
             if link.notice?.isError == true { Haptics(prefs: prefs).error() }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in link.isInFront = phase != .background }
     }
 }

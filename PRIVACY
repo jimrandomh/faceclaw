@@ -231,3 +231,14 @@ recognizer, which may send audio to Google under Google's privacy policy:
   Google: https://policies.google.com/privacy
 
 The phone does nothing watch-related on phones without Google Play services.
+
+
+## Apple Watch
+
+The Faceclaw app for Apple Watch (apple-watch/) talks to the iPhone app over
+Apple's WatchConnectivity, and Faceclaw does not send any of it to a server.
+If you turn on Settings > Watch > Direct Bluetooth link, gestures and commands
+(such as which app to open) also travel over a Bluetooth link between the two
+apps. They are signed, so that nobody else can control your glasses, but not
+encrypted, so someone nearby with radio equipment could read them. Typed text
+and assistant questions never use that link.

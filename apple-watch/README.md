@@ -41,6 +41,11 @@ gesture, and the pill at the bottom says why.
 With no glasses connected, the pad drives the iPhone's on-screen preview instead, so
 all of this can be tried without them.
 
+**Settings > Watch > Direct Bluetooth link** makes the glasses answer sooner. Input then
+goes straight to the iPhone app over Bluetooth as well as through WatchConnectivity, and
+whichever copy arrives first counts. It is off by default: the watch asks for Bluetooth
+access the first time, and it uses some more battery while the remote is open.
+
 ### What's different from Wear OS
 
 These come from what watchOS allows apps to do:
@@ -179,6 +184,7 @@ to Public Beta.
 ```bash
 node tests/apple-watch-native.cjs             # gestures, wire format, status line, on the Mac
 node --test tests/ios-watch-remote.test.cjs   # the phone side
+node tests/ios-watch-radio-native.cjs         # both ends of the direct link's signed frames
 ```
 
 The UI tests drive the real app with synthesized touches on a watch simulator. Those

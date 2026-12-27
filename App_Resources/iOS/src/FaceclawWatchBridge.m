@@ -1,4 +1,5 @@
 #import "FaceclawWatchBridge.h"
+#import "FaceclawWatchRadio.h"
 #import <UIKit/UIKit.h>
 #import <WatchConnectivity/WatchConnectivity.h>
 
@@ -10,6 +11,7 @@ static NSString *const kKeyEvent = @"event";
 static NSString *const kKeyEventAt = @"eventAt";
 static NSString *const kKeyAt = @"at";
 static NSString *const kKeyBattery = @"battery";
+static NSString *const kKeyRadio = @"radioKey";
 
 static NSString *const kPathState = @"/faceclaw/state";
 static NSString *const kPathStateRequest = @"/faceclaw/state/request";
@@ -30,16 +32,18 @@ static NSString *const kEmbeddedWatchDirectory = @"Watch";
 /** State requests kept for a JS handler that isn't registered yet. */
 static const NSUInteger kPendingLimit = 16;
 static const NSTimeInterval kPendingMaxAge = 30;
+/** Inputs remembered to recognize the second copy of each, one by either way. */
+static const NSUInteger kSeenLimit = 64;
 
 static long long NowMs(void) {
     return (long long)(NSDate.date.timeIntervalSince1970 * 1000);
 }
 
-static double ReadSeq(NSString *json) {
+static double ReadNumber(NSString *json, NSString *key) {
     NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    id seq = [parsed isKindOfClass:NSDictionary.class] ? parsed[@"seq"] : nil;
-    return [seq isKindOfClass:NSNumber.class] ? [seq doubleValue] : 0;
+    id value = [parsed isKindOfClass:NSDictionary.class] ? parsed[key] : nil;
+    return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
 }
 
 @interface FaceclawWatchPendingMessage : NSObject
@@ -61,6 +65,10 @@ static double ReadSeq(NSString *json) {
 @property(nonatomic) long long heldEventAt;
 /** Sends and context updates run here: they cost IPC, and the main thread also runs BLE. */
 @property(nonatomic, strong) dispatch_queue_t sendQueue;
+/** The direct link for input, from when it's first offered. */
+@property(nonatomic, strong, nullable) FaceclawWatchRadio *radio;
+@property(nonatomic) BOOL offersDirectLink;
+@property(nonatomic, strong) NSMutableOrderedSet<NSNumber *> *seen;
 /** Latest context waiting for sendQueue; nil when none is queued. Guarded by @synchronized(self). */
 @property(nonatomic, copy, nullable) NSDictionary *queuedContext;
 @end
@@ -87,6 +95,7 @@ static double ReadSeq(NSString *json) {
 - (instancetype)init {
     if ((self = [super init])) {
         _pending = [NSMutableArray new];
+        _seen = [NSMutableOrderedSet new];
         _sendQueue = dispatch_queue_create("com.faceclaw.watch.send", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -160,7 +169,28 @@ static double ReadSeq(NSString *json) {
     self.lastState = json;
     self.lastStateAt = NowMs();
     [self pushContext];
-    [self sendLive:@{kKeyPath: kPathState, kKeyJson: json, kKeyUpdatedAt: @(self.lastStateAt)}];
+    NSMutableDictionary *message = [@{kKeyPath: kPathState, kKeyJson: json, kKeyUpdatedAt: @(self.lastStateAt)} mutableCopy];
+    message[kKeyRadio] = self.radioKey;
+    [self sendLive:message];
+}
+
+/** What the watch signs its frames with, or nil while the direct link isn't offered. */
+- (NSString *)radioKey {
+    return self.offersDirectLink ? [self.radio.key base64EncodedStringWithOptions:0] : nil;
+}
+
+- (void)setDirectLink:(BOOL)offered {
+    if (offered == self.offersDirectLink) return;
+    if (!self.radio) {
+        __weak FaceclawWatchBridge *weakSelf = self;
+        self.radio = [[FaceclawWatchRadio alloc] initWithHandler:^(NSString *path, NSString *json) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf receive:path json:json]; });
+        }];
+    }
+    self.offersDirectLink = offered;
+    [self.radio setActive:offered];
+    // The watch learns of it by the key beside the state.
+    if (self.lastState) [self publishState:self.lastState force:YES];
 }
 
 - (void)sendEvent:(NSString *)json sticky:(BOOL)sticky {
@@ -204,6 +234,7 @@ static double ReadSeq(NSString *json) {
     if (self.lastState) {
         context[kKeyJson] = self.lastState;
         context[kKeyUpdatedAt] = @(self.lastStateAt);
+        context[kKeyRadio] = self.radioKey;
     }
     if (self.heldEvent) {
         context[kKeyEvent] = self.heldEvent;
@@ -233,6 +264,18 @@ static double ReadSeq(NSString *json) {
 
 #pragma mark - Receiving
 
+/** Input can come twice, by WatchConnectivity and by the radio; only the first copy counts. */
+- (void)receive:(NSString *)path json:(NSString *)json {
+    NSNumber *copyId = @(ReadNumber(json, @"id"));
+    if (copyId.doubleValue > 0) {
+        [self.radio heardElsewhere:copyId.unsignedLongLongValue];
+        if ([self.seen containsObject:copyId]) return;
+        [self.seen addObject:copyId];
+        if (self.seen.count > kSeenLimit) [self.seen removeObjectAtIndex:0];
+    }
+    [self handleMessage:path json:json];
+}
+
 - (void)handleMessage:(NSString *)path json:(NSString *)json {
     if (self.messageHandler) {
         self.messageHandler(path, json);
@@ -254,7 +297,7 @@ static double ReadSeq(NSString *json) {
         message.receivedAt = now;
         [self.pending addObject:message];
     }
-    [self sendAck:ReadSeq(json) ok:NO jsReady:NO message:@"Faceclaw is not running on the phone. Open it to connect the glasses."];
+    [self sendAck:ReadNumber(json, @"seq") ok:NO jsReady:NO message:@"Faceclaw is not running on the phone. Open it to connect the glasses."];
 }
 
 /** The watch leaves its battery in the application context while it can't message us live. */
@@ -307,7 +350,7 @@ static double ReadSeq(NSString *json) {
     id path = message[kKeyPath], json = message[kKeyJson];
     if (![path isKindOfClass:NSString.class]) return;
     NSString *body = [json isKindOfClass:NSString.class] ? json : @"{}";
-    dispatch_async(dispatch_get_main_queue(), ^{ [self handleMessage:path json:body]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ [self receive:path json:body]; });
 }
 
 - (void)session:(WCSession *)session didReceiveApplicationContext:(NSDictionary<NSString *, id> *)context {
