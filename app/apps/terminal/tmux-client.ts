@@ -36,7 +36,7 @@
  * makes scrollback paging exact; before that it assumes
  * the history hasn't hit its limit since the snapshot.
  */
-import type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, TerminalDataListener } from "./terminal-client";
+import type { ClaudeOptions, G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, TerminalDataListener } from "./terminal-client";
 
 export const TMUX_MIN_VERSION: [number, number] = [3, 2];
 
@@ -198,9 +198,62 @@ export function launchCommand(preset: string): string {
   if (command && !SAFE_LAUNCH_COMMAND.test(command)) {
     throw new Error(`Launch preset "${preset}" has characters that can't be passed to tmux.`);
   }
+  return newSessionCommand(command ? ` "${command}"` : "");
+}
+
+/** `args` go on the end of tmux's new-session, quoted for /bin/sh; `prepare` runs before it. */
+function newSessionCommand(args: string, prepare = ":"): string {
   return hostCommand(
-    `${locateTmux()}; ${utf8Locale()}; exec "$T" -u new-session -d -P -F "FACECLAW-LAUNCHED #{pane_id} #{session_id}"${command ? ` "${command}"` : ""}`,
+    `${locateTmux()}; ${prepare}; ${utf8Locale()}; exec "$T" -u new-session -d -P -F "FACECLAW-LAUNCHED #{pane_id} #{session_id}"${args}`,
   );
+}
+
+/** Where Claude Code's installers put it. */
+const CLAUDE_CANDIDATES = [
+  '"$HOME/.local/bin/claude"',
+  '"$HOME/.claude/local/claude"',
+  "/opt/homebrew/bin/claude",
+  "/usr/local/bin/claude",
+];
+/** How long the session of a Claude Code that failed to start stays, to show why. */
+const CLAUDE_FAILURE_SHOWN_S = 20;
+/** Names the window (tmux then stops renaming it after the running command). */
+const CLAUDE_WINDOW_NAME = "claude";
+/** Characters that need no quoting beyond the double quotes the folder goes in. */
+const SAFE_FOLDER = /^[A-Za-z0-9 ._/+:=@%,-]+$/;
+
+/**
+ * Sets C to the Claude Code binary: PATH as the exec shell sees it, then the
+ * usual install locations (its installer leaves PATH to the user, so no shell
+ * need have it), then PATH as an interactive login shell sees it.
+ */
+function locateClaude(): string {
+  return [
+    "C=$(command -v claude 2>/dev/null)",
+    `for c in ${CLAUDE_CANDIDATES.join(" ")}; do [ -x "$C" ] && break; C=$c; done`,
+    '[ -x "$C" ] || C=$("${SHELL:-/bin/sh}" -lic "command -v claude" 2>/dev/null </dev/null | tail -n 1)',
+    '[ -x "$C" ] || { echo FACECLAW-NO-CLAUDE; exit 127; }',
+  ].join("; ");
+}
+
+/** Sets D to the folder, relative ones being under the home folder. */
+function locateFolder(folder: string): string {
+  const path = folder.replace(/^~(?=\/|$)\/?/, "");
+  if (path && !SAFE_FOLDER.test(path)) {
+    throw new Error(`The folder "${folder}" has characters that can't be passed to the host.`);
+  }
+  return `D="${path.startsWith("/") ? path : `$HOME/${path}`}"; [ -d "$D" ] || { echo FACECLAW-NO-FOLDER; exit 1; }`;
+}
+
+/**
+ * New detached session running Claude Code, from an interactive login shell
+ * for the user's environment. Quitting Claude Code ends the session, shortly
+ * after if it failed: a shell left behind would take spoken words for commands.
+ */
+export function claudeCommand({ folder, skipPermissions }: ClaudeOptions): string {
+  const claude = skipPermissions ? "$C --dangerously-skip-permissions" : "$C";
+  const command = `exec \\$SHELL -lic \\"${claude} || sleep ${CLAUDE_FAILURE_SHOWN_S}\\"`;
+  return newSessionCommand(` -c "$D" -n ${CLAUDE_WINDOW_NAME} "${command}"`, `${locateClaude()}; ${locateFolder(folder)}`);
 }
 
 /** Ends whatever runs in a pane, and its window and session with the last pane of each. */
@@ -560,7 +613,15 @@ export class TmuxClient {
   }
 
   launchSession(preset: string): Promise<string> {
-    return this.runOnHost(`Launch of "${preset}"`, () => launchCommand(preset), /^FACECLAW-LAUNCHED (%\d+) \$\d+$/);
+    return this.launch(preset, () => launchCommand(preset));
+  }
+
+  launchClaude(options: ClaudeOptions): Promise<string> {
+    return this.launch("Claude Code", () => claudeCommand(options));
+  }
+
+  private launch(name: string, makeCommand: () => string): Promise<string> {
+    return this.runOnHost(`Launch of "${name}"`, makeCommand, /^FACECLAW-LAUNCHED (%\d+) \$\d+$/);
   }
 
   async endSession(paneId: string): Promise<void> {
@@ -601,6 +662,8 @@ export class TmuxClient {
           const match = done.exec(line);
           if (match) finish(null, match[1]);
           else if (line === "FACECLAW-NO-TMUX") finish(new Error("tmux is not installed on the host."));
+          else if (line === "FACECLAW-NO-CLAUDE") finish(new Error("Claude Code is not installed on the host."));
+          else if (line === "FACECLAW-NO-FOLDER") finish(new Error("the folder in Terminal settings does not exist on the host."));
         },
         onStderr: (line) => errors.push(line),
         onClosed: () => finish(new Error(errors.join(" ") || `${what} failed.`)),

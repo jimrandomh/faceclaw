@@ -34,11 +34,14 @@ test('hostCommand keeps scripts portable across login shells', () => {
   assert.equal(tmux.hostCommand('echo hi'), "exec /bin/sh -c 'echo hi'");
   assert.throws(() => tmux.hostCommand("echo 'hi'"));
   assert.throws(() => tmux.hostCommand('echo \\\\'));
-  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5'), tmux.endCommand('%12')]) {
+  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5'), tmux.endCommand('%12'),
+    tmux.claudeCommand({ folder: '~/src/my app', skipPermissions: true })]) {
     assert.match(command, /^exec \/bin\/sh -c '[^']*'$/);
   }
   assert.throws(() => tmux.viewerCommand('work'));
   assert.throws(() => tmux.endCommand('%1; kill-server'));
+  assert.throws(() => tmux.claudeCommand({ folder: '~/$(reboot)', skipPermissions: false }));
+  assert.throws(() => tmux.claudeCommand({ folder: '~/a"; reboot', skipPermissions: false }));
   assert.throws(() => tmux.launchCommand('rm -rf ~; echo $HOME'));
 });
 
@@ -238,6 +241,46 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
     await waitFor(() => detached !== null, 'detach on pane exit');
   } finally {
     for (const client of clients) client.stop();
+    tm('kill-server');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code starts in its folder, asks for permission unless told not to, and takes its session along', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-claude-'));
+  // A stand-in, first on PATH: a real one must never start here.
+  const stub = path.join(dir, 'claude');
+  fs.writeFileSync(stub, '#!/bin/sh\necho "arguments:[$*]"\necho "folder:$(basename "$PWD")"\nread line\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(dir, 'my project'));
+  const env = { ...sshLikeEnv(dir), HOME: dir, PATH: `${dir}:${process.env.PATH}` };
+  const tm = (...args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
+  const run = localChannel(env);
+  let isInstalled = true;
+  const openChannel = (command, listener) =>
+    run(!isInstalled && command.includes('FACECLAW-NO-CLAUDE') ? 'echo FACECLAW-NO-CLAUDE' : command, listener);
+  const control = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: 'claude-host' });
+  const screen = (pane) => tm('capture-pane', '-p', '-t', pane).stdout;
+  try {
+    control.start();
+    await waitFor(() => control.state().phase === 'connected', 'connected');
+
+    const asking = await control.launchClaude({ folder: '~/my project', skipPermissions: false });
+    await waitFor(() => screen(asking).includes('folder:my project'), 'Claude Code in its folder');
+    assert.match(screen(asking), /arguments:\[\]/);
+    await waitFor(() => control.state().sessions.some((s) => s.socket === asking), 'its session in the listing');
+    tm('send-keys', '-t', asking, 'Enter');
+    await waitFor(() => !tm('list-panes', '-a').stdout.includes(asking), 'its session gone with it');
+
+    const skipping = await control.launchClaude({ folder: '', skipPermissions: true });
+    await waitFor(() => screen(skipping).includes(`folder:${path.basename(dir)}`), 'Claude Code in the home folder');
+    assert.match(screen(skipping), /arguments:\[--dangerously-skip-permissions\]/);
+
+    await assert.rejects(control.launchClaude({ folder: 'missing', skipPermissions: false }), /folder .* does not exist/);
+    await assert.rejects(control.launchClaude({ folder: '$(reboot)', skipPermissions: false }), /characters/);
+    isInstalled = false;
+    await assert.rejects(control.launchClaude({ folder: '', skipPermissions: false }), /not installed/);
+  } finally {
+    control.stop();
     tm('kill-server');
     fs.rmSync(dir, { recursive: true, force: true });
   }

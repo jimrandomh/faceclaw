@@ -1489,6 +1489,36 @@ export const terminalLaunchPresetsSetting = new ConfigSettingString({
     "Comma-separated names of g2mirror launch presets that can be started from the glasses. Presets are defined in the server's config; the wire protocol has no way to list them, so name them here. The default server config defines \"shell\".",
 });
 
+export const terminalClaudeButtonSetting = new ConfigSettingBoolean({
+  id: "terminal-claude-button",
+  label: "Claude Code button",
+  storageKey: "terminal.claudeButton",
+  defaultValue: false,
+  description:
+    "Show a row in the Terminal app that starts Claude Code in a new tmux session on a connected ssh:// host. Claude Code must be installed and signed in on that host.",
+});
+
+export const terminalClaudeFolderSetting = new ConfigSettingString({
+  id: "terminal-claude-folder",
+  label: "Claude folder",
+  storageKey: "terminal.claudeFolder",
+  defaultValue: "",
+  editorTitle: "Folder Claude Code starts in, such as ~/src/project",
+  glassesEditTitle: "Claude folder",
+  normalize: (value) => (value ?? "").replace(/[\x00-\x1f]+/g, "").trim(),
+  formatValue: (value) => value || "~",
+  description: "Folder on the host that Claude Code starts in. Empty for the home folder.",
+});
+
+export const terminalClaudeSkipPermissionsSetting = new ConfigSettingBoolean({
+  id: "terminal-claude-skip-permissions",
+  label: "Skip permission prompts",
+  storageKey: "terminal.claudeSkipPermissions",
+  defaultValue: false,
+  description:
+    "Start Claude Code with --dangerously-skip-permissions. It then runs any command and changes any file on the host as your user, without asking first. A misheard request or text it reads on a web page can cost you data. Only for hosts you can afford to lose.",
+});
+
 export const terminalAutoReconnectSetting = new ConfigSettingBoolean({
   id: "terminal-auto-reconnect",
   label: "Auto-reconnect",

@@ -39,7 +39,7 @@ function fakeImageModule() {
 
 // Runs the real worker against the shell's message protocol, stubbing only what
 // sits behind it: the websocket client, the display and the menu host.
-function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, endSession = null } = {}) {
+function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, endSession = null, launchClaude = null } = {}) {
   const replies = [], clients = [], frames = [], menus = [];
   const global = { postMessage: (message) => replies.push(message) };
 
@@ -53,6 +53,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
       this.listeners = { state: [], bell: [], activity: [] };
       this.statusText = 'Connected.';
       if (endSession) this.endSession = endSession;
+      if (launchClaude) this.launchClaude = launchClaude;
       clients.push(this);
     }
     state() { return { phase: this.stopped ? 'idle' : this.attached ? 'attached' : 'connected', readonly: this.readonly, status: this.statusText, serverName: 'host', sessions: sessions.map((title) => ({ socket: title, title, cwdHint: '' })) }; }
@@ -92,6 +93,8 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
   }
 
   const setting = (value) => ({ id: 'setting', get: () => value, set() {} });
+  let skips = false;
+  const skipPermissions = { id: 'skip', get: () => skips, set: (value) => { skips = value; } };
   const image = fakeImageModule();
   const load = loader({ global, setTimeout, clearTimeout, setInterval, clearInterval }, {
     '@nativescript/core/globals': {},
@@ -128,8 +131,11 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
     './tmux-client': { TmuxClient: class {} },
     '../../native/settings-store': { onSettingsStoreChanged() {} },
     '../../ui/dashboard-settings': {
-      enumSettingMenuItem() {}, textSettingMenuItem() {}, toggleSettingMenuItem() {},
+      enumSettingMenuItem() {}, textSettingMenuItem() {}, toggleSettingMenuItem: (item) => ({ label: item.id }),
       terminalAutoReconnectSetting: setting(false),
+      terminalClaudeButtonSetting: setting(launchClaude !== null),
+      terminalClaudeFolderSetting: setting('~/project'),
+      terminalClaudeSkipPermissionsSetting: skipPermissions,
       terminalDisplayLayoutSetting: setting('default'),
       terminalLaunchPresetsSetting: setting(presets),
       terminalConnectionNameSetting: setting(''),
@@ -162,7 +168,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
   };
   const repliesOf = (type) => replies.filter((reply) => reply.type === type);
   return {
-    clients, frames, replies, menus, send, input, openWindow, repliesOf,
+    clients, frames, replies, menus, skipPermissions, send, input, openWindow, repliesOf,
     lastFrame: () => frames[frames.length - 1],
     // Where the last frame drew a line of text, as [x, y].
     textAt: (text) => frames[frames.length - 1].positions.find((entry) => entry[0] === text).slice(1),
@@ -560,6 +566,58 @@ test('a host that cannot end sessions has no End session', () => {
   const t = hubShowingList();
   t.openMenu();
   assert.ok(!t.menuLabels().includes('End session'));
+});
+
+test('Claude Code starts once however often it is tapped, asking for permission, and gets a window', async () => {
+  const starts = [];
+  let started;
+  const t = terminal({ launchClaude: (options) => { starts.push({ ...options }); return new Promise((resolve) => { started = resolve; }); } });
+  t.openWindow(HUB, MIN);
+  t.input('scroll-down');
+  t.input('scroll-down');
+  t.input('click');
+  t.input('click');
+  assert.deepEqual(starts, [{ folder: '~/project', skipPermissions: false }]);
+  started('%7');
+  await tick();
+  assert.deepEqual(t.repliesOf('open-window-request').map((request) => request.title), ['Claude Code']);
+});
+
+test('Claude Code that cannot start says why on the status line', async () => {
+  const t = terminal({ launchClaude: async () => { throw new Error('Claude Code is not installed on the host.'); } });
+  t.openWindow(HUB, MIN);
+  t.input('scroll-down');
+  t.input('scroll-down');
+  t.input('click');
+  await tick();
+  t.send({ type: 'render', windowId: HUB, focused: true });
+  assert.match(t.lastFrame().texts.join(' '), /Could not start Claude Code: .*not installed on the host/);
+  assert.deepEqual(t.repliesOf('open-window-request'), []);
+});
+
+test('skipping permission prompts is off until the page that states the risk is confirmed', () => {
+  const t = terminal({ launchClaude: async () => '%7' });
+  t.openWindow(HUB, MIN);
+  const choose = () => {
+    t.input('click');
+    const menu = t.menus.find((candidate) => candidate.isOpen());
+    menu.opened.find((item) => item?.label === 'skip').onSelect({ stack: { clearToBase: () => menu.close() } });
+    menu.close();
+  };
+  const isPageShown = () => t.lastFrame().texts.join(' ').includes('without asking first');
+  t.input('scroll-down');
+  choose();
+  t.input('double-click');
+  assert.equal(t.skipPermissions.get(), false, 'backing out leaves it off');
+  t.input('scroll-down');
+  choose();
+  t.send({ type: 'render', windowId: HUB, focused: true });
+  assert.ok(isPageShown());
+  t.input('click');
+  assert.equal(t.skipPermissions.get(), true);
+  t.input('scroll-down');
+  choose();
+  assert.equal(t.skipPermissions.get(), false, 'turning it off needs no page');
 });
 
 test('Open in new window on a selected session opens a window and leaves the list up', async () => {

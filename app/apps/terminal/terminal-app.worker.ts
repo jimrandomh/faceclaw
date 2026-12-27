@@ -52,7 +52,7 @@ import { flattenPlanesWithDraws, planesFingerprint, type Plane } from "../../gra
 import { prepareFrameDraws } from "../../graphics/glyph-wire";
 import { getDefaultMediumFont, getDefaultSmallFont, getTerminalFontConfig } from "../../graphics/ui-fonts";
 import { HUB_TITLE_INSET_X, layoutHubHeader } from "./hub-header";
-import { renderIcon, TERMINAL_ICON_GLYPHS, type IconActivity } from "../../graphics/icons";
+import { renderIcon, TERMINAL_ICON_GLYPHS, type IconActivity, type IconName } from "../../graphics/icons";
 import {
   drawSessionRow,
   TERMINAL_SESSIONS_STATE_KEY,
@@ -84,6 +84,9 @@ import { clamp } from "../../util/numeric-util";
 import {
   enumSettingMenuItem,
   terminalAutoReconnectSetting,
+  terminalClaudeButtonSetting,
+  terminalClaudeFolderSetting,
+  terminalClaudeSkipPermissionsSetting,
   terminalDisplayLayoutSetting,
   terminalLaunchPresetsSetting,
   terminalConnectionNameSetting,
@@ -150,6 +153,10 @@ const RECONNECT_MAX_DELAY_MS = 60_000;
 const NEW_CONNECTION_DRAFT_KEY = "terminal.newConnectionDraft";
 // Storage key of terminalLaunchPresetsSetting, edited from the window menu.
 const LAUNCH_PRESETS_KEY = "terminal.launchPresets";
+// Storage key of terminalClaudeFolderSetting, edited from the window menu.
+const CLAUDE_FOLDER_KEY = "terminal.claudeFolder";
+// Storage key of terminalClaudeButtonSetting.
+const CLAUDE_BUTTON_KEY = "terminal.claudeButton";
 // Storage key of terminalSshPasswordSetting (the password page's draft).
 const SSH_PASSWORD_DRAFT_KEY = "terminal.sshPasswordDraft";
 // Storage key of terminalConnectionNameSetting (the name page's draft).
@@ -589,9 +596,10 @@ onSettingsStoreChanged((key) => {
       }
       return;
     case LAUNCH_PRESETS_KEY:
-      // Live keystrokes from the phone editor (Settings > Launch presets in
-      // the window menu): repaint its edit page, and the hub, whose host
-      // headings launch presets.
+    case CLAUDE_FOLDER_KEY:
+    case CLAUDE_BUTTON_KEY:
+      // Changed from the window menu's Settings, or live keystrokes from the
+      // phone editor: repaint the menu, and the hub, whose rows depend on them.
       for (const window of windows.values()) {
         if (window.menu?.isOpen()) scheduleRender(window);
       }
@@ -1335,7 +1343,7 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
   if (endable) items.push(endSessionItem(window, endable));
   items.push(
     submenuItem("Settings", (ctx) => {
-      ctx.stack.push(new WindowMenuLayer("Terminal settings", settingsMenuItems()));
+      ctx.stack.push(new WindowMenuLayer("Terminal settings", settingsMenuItems(window)));
     }),
   );
   if (window.kind === "hub") {
@@ -1396,7 +1404,7 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
  * The app's settings (the window menu's Settings submenu). Connections are
  * managed in the hub's Manage Connections section instead.
  */
-function settingsMenuItems(): MenuItem[] {
+function settingsMenuItems(window: TerminalWindow): MenuItem[] {
   return [
     enumSettingMenuItem(terminalDisplayLayoutSetting),
     terminalFontPickerMenuItem(),
@@ -1404,7 +1412,39 @@ function settingsMenuItems(): MenuItem[] {
     textSettingMenuItem(terminalLaunchPresetsSetting),
     toggleSettingMenuItem(terminalAutoReconnectSetting),
     toggleSettingMenuItem(terminalWakeOnBellSetting),
+    toggleSettingMenuItem(terminalClaudeButtonSetting),
+    textSettingMenuItem(terminalClaudeFolderSetting),
+    // Turning it on takes a page to explain, which only the hub has.
+    ...(window.kind === "hub" ? [skipPermissionsItem(window)] : []),
   ];
+}
+
+/** The toggle for running Claude Code without its permission prompts. Turning it on says what that risks first. */
+function skipPermissionsItem(window: HubWindow): MenuItem {
+  const setting = terminalClaudeSkipPermissionsSetting;
+  return {
+    ...toggleSettingMenuItem(setting),
+    onSelect: (ctx) => {
+      if (setting.get()) {
+        setting.set(false);
+        return;
+      }
+      ctx.stack.clearToBase();
+      openHubPage(window, {
+        title: "Skip Claude Code's permission prompts?",
+        body: () =>
+          "Claude Code will run any command and change any file on the host as your user, without asking first. " +
+          "A misheard request, or text it reads on a web page, can cost you data.\n\n" +
+          "Only for hosts you can afford to lose. Applies to sessions started from now on.",
+        hint: `click turn on  ${GESTURE_DOUBLE_CLICK} cancel`,
+        onClick: () => {
+          setting.set(true);
+          closeHubPage(window, "sessions");
+        },
+        onBack: () => closeHubPage(window, "sessions"),
+      });
+    },
+  };
 }
 
 function handleInput(window: TerminalWindow, event: InputEvent, frameId: number): void {
@@ -1517,9 +1557,11 @@ type HubItem = {
   label: string;
   /** The host this row stands for: its icon and name, unindented above its sessions. */
   host?: ControlConnection;
+  /** Drawn like a host's row, with this icon: starts Claude Code. */
+  icon?: IconName;
   /** A host row's state, after its name. */
   detail?: string;
-  /** What selecting a host row does, at its right end. */
+  /** What selecting a row with an icon does, at its right end. */
   action?: string;
   /**
    * Top-level action (Manage Connections, Settings): drawn
@@ -1572,11 +1614,11 @@ function hubMenu(window: HubWindow): Menu<HubItem> {
 }
 
 function hubRowHeight(item: HubItem): number {
-  if (!item.host) return listRowHeight(chromeFont());
+  if (!item.host && !item.icon) return listRowHeight(chromeFont());
   return Math.max(HOST_ICON_SIZE, getDefaultMediumFont().lineHeight) + 2 * HOST_ROW_PADDING_Y;
 }
 
-function drawHostRow({ image, item, x, y, width, height, selected }: MenuDrawArgs<HubItem>, icon: ConnectionIcon): void {
+function drawHostRow({ image, item, x, y, width, height, selected }: MenuDrawArgs<HubItem>, icon: IconName): void {
   const font = chromeFont();
   const nameFont = getDefaultMediumFont();
   const bitmap = renderIcon(icon, HOST_ICON_SIZE);
@@ -1599,8 +1641,9 @@ function drawHostRow({ image, item, x, y, width, height, selected }: MenuDrawArg
 
 function drawHubRow(args: MenuDrawArgs<HubItem>): void {
   const { image, item, x, y, width, height, selected } = args;
-  if (item.host) {
-    drawHostRow(args, item.host.config.icon ?? CONNECTION_ICONS[0]);
+  const icon = item.host ? item.host.config.icon ?? CONNECTION_ICONS[0] : item.icon;
+  if (icon) {
+    drawHostRow(args, icon);
     return;
   }
   const font = chromeFont();
@@ -1854,9 +1897,10 @@ function hubSessionItems(window: HubWindow): HubItem[] {
       label: "Settings",
       topLevel: true,
       submenu: true,
-      onSelect: () => windowMenu(window).open(settingsMenuItems(), "Terminal settings"),
+      onSelect: () => windowMenu(window).open(settingsMenuItems(window), "Terminal settings"),
     },
   ];
+  if (terminalClaudeButtonSetting.get()) items.push(claudeItem(window));
   const multiHost = controls.size > 1;
   const canLaunch = launchPresetNames().length > 0;
   const isTmux = (control: ControlConnection) => clientOptionsFor(control.config)?.kind === "tmux";
@@ -2468,6 +2512,53 @@ function launchFromUi(control: ControlConnection, preset: string): void {
     setHubNotice(`Could not launch ${preset}: ${error instanceof Error ? error.message : String(error)}`);
     console.warn(`terminal launch ${preset} failed: ${error}`);
   });
+}
+
+let isClaudeStarting = false;
+
+/** The row that starts Claude Code, on the one connected host that can or a chosen one. */
+function claudeItem(window: HubWindow): HubItem {
+  const hosts = connectedControls().filter(({ client }) => client && "launchClaude" in client);
+  const item: HubItem = { label: "Claude Code", icon: "bot" };
+  // Still selectable, so that a second tap doesn't land on another row.
+  if (isClaudeStarting) return { ...item, detail: "starting", onSelect: () => {} };
+  if (!hosts.length) return { ...item, detail: "no ssh:// host connected" };
+  if (hosts.length === 1) return { ...item, action: "Start", onSelect: () => void startClaude(hosts[0]!) };
+  return {
+    ...item,
+    action: "Start...",
+    onSelect: () =>
+      windowMenu(window).open(
+        hosts.map((control) => ({
+          label: connectionDisplayName(control.config),
+          onSelect: (ctx) => {
+            ctx.stack.pop();
+            void startClaude(control);
+          },
+        })),
+        "Start Claude Code on",
+      ),
+  };
+}
+
+async function startClaude(control: ControlConnection): Promise<void> {
+  if (isClaudeStarting) return;
+  isClaudeStarting = true;
+  renderHubWindows();
+  try {
+    const socket = await control.client?.launchClaude?.({
+      folder: terminalClaudeFolderSetting.get(),
+      skipPermissions: terminalClaudeSkipPermissionsSetting.get(),
+    });
+    if (!socket) throw new Error("not connected.");
+    // With every window closed meanwhile, the session waits in the list.
+    if (windows.size) openViewWindow(control, socket, "Claude Code");
+  } catch (error) {
+    setHubNotice(`Could not start Claude Code: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    isClaudeStarting = false;
+    renderHubWindows();
+  }
 }
 
 /** Launch a preset on a host and open a view window on the new session. */
