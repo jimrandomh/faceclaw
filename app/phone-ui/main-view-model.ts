@@ -45,6 +45,7 @@ export class MainViewModel extends RemoteControlsViewModel {
   private _activeTextSettingId: string | null = null;
   private _activeTextEditorTitle = "";
   private _activeTextSettingTitle = "";
+  private _activeTextSettingHelp = "";
   private _activeTextSettingValue = "";
   private _activeTextSettingInputKind: "text" | "email" | "password" = "text";
   private _secondaryTextSettingId: string | null = null;
@@ -95,6 +96,7 @@ export class MainViewModel extends RemoteControlsViewModel {
       this.activeTextSettingId = snapshot.activeTextSettingId;
       this.activeTextEditorTitle = snapshot.activeTextEditorTitle;
       this.activeTextSettingTitle = snapshot.activeTextSettingTitle;
+      this.activeTextSettingHelp = snapshot.activeTextSettingHelp;
       this.activeTextSettingValue = snapshot.activeTextSettingValue;
       this.activeTextSettingInputKind = snapshot.activeTextSettingInputKind;
       this.secondaryTextSettingId = snapshot.secondaryTextSettingId;
@@ -349,6 +351,22 @@ export class MainViewModel extends RemoteControlsViewModel {
       this._activeTextSettingTitle = value;
       this.notifyPropertyChange("activeTextSettingTitle", value);
     }
+  }
+
+  get activeTextSettingHelp(): string {
+    return this._activeTextSettingHelp;
+  }
+
+  set activeTextSettingHelp(value: string) {
+    if (this._activeTextSettingHelp !== value) {
+      this._activeTextSettingHelp = value;
+      this.notifyPropertyChange("activeTextSettingHelp", value);
+      this.notifyPropertyChange("activeTextSettingHelpVisibility", this.activeTextSettingHelpVisibility);
+    }
+  }
+
+  get activeTextSettingHelpVisibility(): "visible" | "collapse" {
+    return this._activeTextSettingHelp ? "visible" : "collapse";
   }
 
   get activeTextSettingValue(): string {

@@ -1399,11 +1399,11 @@ export class IosPreviewController {
     if (this.glassesLocked || !this.active) return
     shell.startKeyboardInput()
   }
-  private async editSetting(setting: { editorTitle: string; inputKind?: string; get(): string; set(value: string): void; validationError?(value?: string): string | null }): Promise<boolean> {
+  private async editSetting(setting: { editorTitle: string; editorHelp: string; inputKind?: string; get(): string; set(value: string): void; validationError?(value?: string): string | null }): Promise<boolean> {
     if (!this.active) { this.logBluetooth('Editing text settings requires opening Faceclaw on the phone'); return false }
     let draft = setting.get()
     while (true) {
-      const result = await Dialogs.prompt({ title: setting.editorTitle, defaultText: draft, inputType: setting.inputKind, okButtonText: 'Save', cancelButtonText: 'Cancel' })
+      const result = await Dialogs.prompt({ title: setting.editorTitle, message: setting.editorHelp, defaultText: draft, inputType: setting.inputKind, okButtonText: 'Save', cancelButtonText: 'Cancel' })
       if (!result.result) return false
       draft = result.text
       const error = setting.validationError?.(draft)
