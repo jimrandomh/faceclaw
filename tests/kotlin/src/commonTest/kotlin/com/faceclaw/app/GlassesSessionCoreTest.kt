@@ -376,6 +376,60 @@ class GlassesSessionCoreTest {
         } finally { s.core.close() }
     }
 
+    @Test fun aStandbySurfaceIsUploadedInTheDarkSoShowingItUploadsNothing() {
+        for (standby in listOf(false, true)) {
+            val s = Session()
+            s.core.configureCompositorScreen(640, 480)
+            s.core.configureSurface("s", 0, 0, 64, 32, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+            s.core.configureSurface("glance", 0, 0, 640, 480, 900, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+            s.core.setSurfaceVisible("glance", false)
+            s.startAndAwaitLayout()
+            s.core.monitor.withLock { s.core.customFirmwareDetected = true }
+            try {
+                s.submitFrame(1, 0x70, 1)
+                assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() })
+                // A picture that doesn't compress to nothing, drawn at (100, 60).
+                val noise = kotlin.random.Random(1)
+                val art = ByteArray(64 * 64) { (17 * noise.nextInt(1, 16)).toByte() }
+                val pixels = ByteArray(640 * 480)
+                for (y in 0 until 64) art.copyInto(pixels, (60 + y) * 640 + 100, y * 64, y * 64 + 64)
+                val id = ImageAtlas.ensure("standby-art", 64, 64, ArrayByteReader(art))
+                val draw = byteArrayOf(1, id.toByte(), (id ushr 8).toByte(), (id ushr 16).toByte(), (id ushr 24).toByte(), 100, 0, 60, 0)
+                s.core.submitSurfaceFrame(ArrayByteReader(pixels), "glance", 0, 0, 640, 480, "board", 0, 2, ArrayByteReader(draw))
+                if (standby) s.core.setStandbySurface("glance")
+                fun commands(from: Int) = s.link.writes.drop(from).filter { it.address == LEFT && it.kind == "resources" }.mapNotNull { it.message }
+                fun uploads(from: Int) = commands(from).filter { it[0].toInt() == ResourceCacheState.UPLOAD_MODE }
+                val lit = s.link.writes.size
+                sleepMs(200)
+                assertEquals(0, commands(lit).size, "nothing goes ahead of what is on a lit screen")
+
+                s.core.setScreenBlanked(true)
+                assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() })
+                sleepMs(400)
+                // Wherever the blank frame's own list went, the picture goes only with a standby surface.
+                val dark = uploads(lit)
+                assertEquals(standby, dark.any { it.size > art.size / 4 }, s.host.logs().takeLast(20).toString())
+                sleepMs(300)
+                assertEquals(dark.size, uploads(lit).size, "once, not on every pass")
+
+                val before = s.link.writes.size
+                s.core.setSurfaceVisible("glance", true)
+                s.core.setScreenBlanked(false)
+                assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() })
+                assertEquals(!standby, uploads(before).isNotEmpty(), "whether showing it had to upload")
+
+                // Dark again with nothing new: nothing to send.
+                s.core.setSurfaceVisible("glance", false)
+                s.core.setScreenBlanked(true)
+                assertTrue(waitUntil(5_000) { s.displayedMatchesDesired() })
+                val again = s.link.writes.size
+                if (standby) s.core.setStandbySurface("glance")
+                sleepMs(300)
+                assertEquals(0, uploads(again).size)
+            } finally { s.core.close() }
+        }
+    }
+
     @Test
     fun connectsAuthenticatesPreludesAndCreatesTheLayout() {
         val s = Session()

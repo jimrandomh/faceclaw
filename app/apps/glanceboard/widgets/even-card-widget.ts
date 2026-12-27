@@ -43,6 +43,8 @@ export function evenCardWidgetDefinition(id: string): GlanceWidgetDefinition | n
     id: id as EvenCardId,
     label: app.name,
     settingsNote: `${app.name} keeps its card's settings in its phone UI.`,
+    // Started, it keeps the app's widget code running.
+    onlyWhileShowing: true,
     create: () => new EvenCardWidget(app.packageId),
   };
 }

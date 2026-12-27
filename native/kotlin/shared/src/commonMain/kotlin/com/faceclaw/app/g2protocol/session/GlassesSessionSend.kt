@@ -259,6 +259,9 @@ internal fun GlassesSessionCore.driveSession(): Long {
                     logLine("Enqueued image update")
                     enqueueDesiredImageLocked()
                     return 0
+                } else if (messageToPrewrite == null && standbyUploadDueLocked()) {
+                    enqueueStandbyUploadLocked()
+                    return 0
                 } else if (messageToPrewrite == null && shouldPollBatteryLocked(now)) {
                     logLine("Writing battery query")
                     messageToWrite = createBatteryQueryMessageLocked()

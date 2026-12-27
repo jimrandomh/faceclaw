@@ -9,7 +9,7 @@ import { findGlanceWidget, glanceWidgetSpans } from "./widgets";
 /** Brightness of the hairlines between regions: the dimmest shade that survives 4bpp quantization. */
 const DIVIDER_VALUE = 20;
 
-type LiveRegion = { region: GlanceRegion; key: string; widget: GlanceWidget | null };
+type LiveRegion = { region: GlanceRegion; key: string; widget: GlanceWidget | null; onlyWhileShowing: boolean };
 
 /** Identity of a region for diffing: which widget, in which slots. */
 function regionKey(region: GlanceRegion): string {
@@ -21,12 +21,14 @@ function regionKey(region: GlanceRegion): string {
  * painted as one image. A widget chosen for two vertically adjacent slots
  * (when it supports that) gets one double-height region with no divider
  * between the slots. Widgets are created and started when the board starts
- * and stopped when it stops; a settings change meanwhile restarts only the
- * regions that changed.
+ * and stopped when it stops (those that run only while showing, when it goes
+ * on standby too); a settings change meanwhile restarts only the regions that
+ * changed.
  */
 export class GlanceBoard {
   private regions: LiveRegion[] = [];
   private started = false;
+  private standby = false;
   private unsubscribeSettings: (() => void) | null = null;
   private currentLayout: GlanceLayout;
 
@@ -49,9 +51,10 @@ export class GlanceBoard {
     return this.layout.height;
   }
 
-  start(): void {
+  start(standby = false): void {
     if (this.started) return;
     this.started = true;
+    this.standby = standby;
     this.applySlotSettings();
     this.unsubscribeSettings = onAnySettingChanged(() => this.applySlotSettings());
   }
@@ -63,6 +66,16 @@ export class GlanceBoard {
     this.unsubscribeSettings = null;
     for (const live of this.regions) live.widget?.stop();
     this.regions = [];
+  }
+
+  setStandby(standby: boolean): void {
+    if (!this.started || standby === this.standby) return;
+    this.standby = standby;
+    for (const live of this.regions) {
+      if (!live.onlyWhileShowing) continue;
+      if (standby) live.widget?.stop();
+      else live.widget?.start(this.requestRender);
+    }
   }
 
   private currentRegions(): GlanceRegion[] {
@@ -89,9 +102,11 @@ export class GlanceBoard {
         next.push(kept);
         continue;
       }
-      const widget = findGlanceWidget(region.choice)?.create() ?? null;
-      widget?.start(this.requestRender);
-      next.push({ region, key, widget });
+      const definition = findGlanceWidget(region.choice);
+      const widget = definition?.create() ?? null;
+      const onlyWhileShowing = definition?.onlyWhileShowing ?? false;
+      if (!(this.standby && onlyWhileShowing)) widget?.start(this.requestRender);
+      next.push({ region, key, widget, onlyWhileShowing });
       changed = true;
     }
     for (const removed of previous.values()) {

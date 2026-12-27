@@ -6,6 +6,10 @@
  * the visibility state machine (glance-state.ts), its auto-hide timer, and
  * the board's render loop; the controller feeds it sleep-time input and the
  * wake barrier, and takes the compositor back to blank when the board hides.
+ *
+ * A controller may also have the board kept ready while the screen is off
+ * (prepare): started, painted into its hidden surface, and what it needs
+ * uploaded to the glasses ahead, so that looking up shows all of it at once.
  */
 import { GrayImage } from "../graphics/image";
 import { prepareFrameDraws } from "../graphics/glyph-wire";
@@ -25,7 +29,14 @@ export const GLANCE_SURFACE_Z_ORDER = 900;
 
 /** Surface operations needed by the board, shared by Android and iOS. */
 export type GlanceDisplay = Pick<DisplayTarget,
-  "configureSurface" | "setSurfaceVisible" | "setSurfaceDepth" | "setScreenBlanked" | "submitSurfaceFrame">;
+  "configureSurface" | "setSurfaceVisible" | "setSurfaceDepth" | "setScreenBlanked" | "submitSurfaceFrame"> & {
+  /** Have the glasses hold what a hidden surface needs before it shows. */
+  preloadSurface?: (id: string) => Promise<void>;
+};
+
+/** The first repaint of a board kept ready follows soon (data that had to load), the rest rarely. */
+const STANDBY_FIRST_REPAINT_MS = 1_000;
+const STANDBY_REPAINT_MS = 10_000;
 
 export type GlanceHostOptions = {
   getDisplay: () => GlanceDisplay | null;
@@ -55,6 +66,10 @@ export class GlanceHost {
   /** Whether the surface is currently visible on the compositor. */
   private shown = false;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The board is to be kept ready while hidden (see prepare). */
+  private standby = false;
+  private standbyTimer: ReturnType<typeof setTimeout> | null = null;
+  private standbyRepaintMs = STANDBY_FIRST_REPAINT_MS;
   private configuredFor: GlanceDisplay | null = null;
   /** The screen the surface was sized to; another pair of glasses' may differ. */
   private configuredSize: { width: number; height: number } | null = null;
@@ -127,11 +142,55 @@ export class GlanceHost {
   }
 
   /**
+   * The screen is off: get the board ready to show and keep it so until the
+   * regular UI wakes (dismiss) or the display goes away (reset). Safe to call
+   * again, for settings or a display that changed.
+   */
+  prepare(): void {
+    this.standby = true;
+    this.standbyRepaintMs = STANDBY_FIRST_REPAINT_MS;
+    void this.enqueue(() => this.renderStandby());
+  }
+
+  private async renderStandby(): Promise<void> {
+    if (!this.standby || this.state.visible) return;
+    const display = this.options.getDisplay();
+    const provider = this.options.getProvider();
+    if (!display || !provider?.isEnabled() || !this.options.canShow()) {
+      this.stopBoard();
+      return;
+    }
+    if (!this.surfaceConfigured(display)) await this.configureSurface(display);
+    this.ensureBoard(provider, true);
+    await this.render(frameTimings.startFrame("render:glanceboard standby"));
+    await display.preloadSurface?.(GLANCE_SURFACE_ID);
+  }
+
+  private ensureBoard(provider: GlanceboardProvider, standby: boolean): void {
+    if (this.board) {
+      this.board.setStandby(standby);
+      return;
+    }
+    this.board = provider.createBoard(() => this.requestRender());
+    this.board.start(standby);
+  }
+
+  private stopBoard(): void {
+    if (this.standbyTimer !== null) clearTimeout(this.standbyTimer);
+    this.standbyTimer = null;
+    this.board?.stop();
+    this.board = null;
+    this.renderPending = false;
+  }
+
+  /**
    * Hide because the regular UI is waking (a wake gesture, a notification, ...):
    * the shell's own wake path handles the compositor from here, so no re-blank.
    */
   dismiss(): void {
-    if (!this.state.visible && !this.shown && !this.board) return;
+    const wasStandby = this.standby;
+    this.standby = false;
+    if (!this.state.visible && !this.shown && !this.board && !wasStandby) return;
     this.state = GLANCE_HIDDEN;
     this.armHideTimer();
     void this.enqueue(() => this.hide(false));
@@ -141,11 +200,10 @@ export class GlanceHost {
   reset(): void {
     this.state = GLANCE_HIDDEN;
     this.armHideTimer();
-    this.board?.stop();
-    this.board = null;
+    this.standby = false;
+    this.stopBoard();
     this.shown = false;
     this.configuredFor = null;
-    this.renderPending = false;
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -203,10 +261,7 @@ export class GlanceHost {
       return;
     }
     if (!this.surfaceConfigured(display)) await this.configureSurface(display);
-    if (!this.board) {
-      this.board = provider.createBoard(() => this.requestRender());
-      this.board.start();
-    }
+    this.ensureBoard(provider, false);
     // Submit the first frame and reveal the surface while the compositor is
     // still blanked, so the unblank below composites the board on top of the
     // sleeping UI in one step rather than flashing the app first.
@@ -233,9 +288,8 @@ export class GlanceHost {
       }
       await display.setSurfaceVisible(GLANCE_SURFACE_ID, false);
     }
-    this.board?.stop();
-    this.board = null;
-    this.renderPending = false;
+    if (stillAsleep && this.standby) this.board?.setStandby(true);
+    else this.stopBoard();
     if (wasShown && stillAsleep) this.options.onHiddenWhileAsleep();
     if (wasShown) this.options.onVisibilityChanged();
   }
@@ -244,6 +298,17 @@ export class GlanceHost {
     if (!this.board) return;
     if (this.rendering) {
       this.renderPending = true;
+      return;
+    }
+    if (!this.state.visible) {
+      // Nobody sees it, and showing the board paints it afresh: this only
+      // keeps the glasses supplied, so let changes gather.
+      if (this.standbyTimer !== null) return;
+      this.standbyTimer = setTimeout(() => {
+        this.standbyTimer = null;
+        void this.enqueue(() => this.renderStandby());
+      }, this.standbyRepaintMs);
+      this.standbyRepaintMs = STANDBY_REPAINT_MS;
       return;
     }
     void this.enqueue(() => this.render(frameTimings.startFrame("render:glanceboard")));

@@ -155,6 +155,43 @@ class ScenePlanner(
             " encode=" + result.encodeMs + "ms; " + (if (result.fullFrame) "full frame" else result.rectCount.toString() + " rects") +
             ", " + result.drawnGlyphs + " glyphs in " + result.runCount + " runs, " + result.drawnImages + " images, " +
             result.fwGlyphs + " stock glyphs, " + result.bakedCandidates + " baked, uploads " + result.uploadBytes + "B"
+
+    /**
+     * The uploads [plan] would need to show this frame next, without drawing any of it: what is on
+     * the screen, and what the next [plan] starts from, stay as they are. Empty when the glasses
+     * already hold everything, before the first frame, and for a scene with shell layers.
+     */
+    fun preload(
+        screen: ByteArray, width: Int, height: Int, draws: Array<SurfaceCompositor.ScreenDraw>?,
+        scene: ShellScene, maxRects: Int, finalCall: ByteArray?,
+    ): List<ByteArray> {
+        if (epoch != cache.generation || root < 0 || width != screenWidth || height != screenHeight) return emptyList()
+        if (scene.layers.isNotEmpty()) return emptyList()
+        val rollback = cache.checkpoint()
+        try {
+            val commands = ArrayList<ByteArray>()
+            val drawings = cache.prepare(scene.retainedResources)
+            commands.addAll(cache.drainCommands())
+            TexturePlanner.plan(previous, screen, width, height, draws, cache, 1, true, maxRects, platform)
+                ?.let { commands.addAll(it.resourceCommands) }
+            // A drawing that doesn't fit is baked into the pixels by [plan], so its list is another one.
+            if (drawings.none { it < 0 }) {
+                val calls = scene.calls(width, height, IntArray(0), drawings)
+                cache.prepare(listOf(CachedResource(DrawProtocol.displayList(if (finalCall == null) calls else calls + finalCall))))
+                commands.addAll(cache.drainCommands())
+            }
+            // The current root list is pinned, so it stays, but an eviction needs it detached.
+            if (commands.any { it[0].toInt() == ResourceCacheState.EVICT_MODE }) {
+                commands.add(0, DrawProtocol.root(DrawProtocol.SCREEN))
+                commands.add(DrawProtocol.root(root))
+            }
+            return commands
+        } catch (t: Throwable) {
+            rollback()
+            throw t
+        }
+    }
+
     private fun pixelCalls(old: ByteArray?, next: ByteArray, width: Int, height: Int, target: Int?): List<ByteArray> {
         val stride = (width + 1) / 2
         if (old != null && old.contentEquals(next)) return emptyList()

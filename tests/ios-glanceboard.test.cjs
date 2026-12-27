@@ -37,7 +37,7 @@ function fixture() {
   // The keyboard bridge's service, as the controller sees it: what it was told, and the host it was given.
   const keyboard = { host: null, calls: [], setHost(host) { this.host = host; }, linkReady() { this.calls.push('ready'); },
     linkLost(release) { this.calls.push(release ? 'lost+release' : 'lost'); }, retryNow() { this.calls.push('retry'); }, handleUnhandledKey() {} };
-  const boardStats = { starts: 0, stops: 0, paints: 0 };
+  const boardStats = { starts: 0, stops: 0, paints: 0, standby: null, requestRender: null };
   const registered = [], inProcessApps = [];
   const settings = { lock: true, enabled: true, tap: true, tilt: true, duration: 3000, depth: 0 };
   // Settings > Wake gestures, as before it had settings: a double-tap wakes, either hold shows the Glanceboard.
@@ -118,7 +118,8 @@ function fixture() {
   }
   const noop = () => () => {};
   class FaceclawCommunicatorBridge extends Display {
-    phase = 'disconnected'; listeners = {};
+    phase = 'disconnected'; listeners = {}; preloads = 0;
+    async preloadSurface() { this.preloads++; }
     constructor(addresses) { super(); bridge = this; this.addresses = addresses; }
     on(kind, fn) { this.listeners[kind] = fn; return () => { if (this.listeners[kind] === fn) delete this.listeners[kind]; }; }
     onStateChange(fn) { return this.on('state', fn); } onRingEvent(fn) { return this.on('ring', fn); }
@@ -138,8 +139,10 @@ function fixture() {
   }
   const provider = {
     isEnabled: () => settings.enabled, showOnTap: () => settings.tap, showOnHeadTilt: () => settings.tilt,
-    tapTimeoutMs: () => settings.duration, depth: () => settings.depth,
-    createBoard: () => ({ start: () => boardStats.starts++, stop: () => boardStats.stops++,
+    tapTimeoutMs: () => settings.duration, tiltTimeoutMs: () => null, depth: () => settings.depth,
+    createBoard: requestRender => ({
+      start: (standby = false) => { boardStats.starts++; boardStats.standby = standby; boardStats.requestRender = requestRender; },
+      setStandby: standby => { boardStats.standby = standby; }, stop: () => boardStats.stops++,
       paint: () => { boardStats.paints++; return new images.GrayImage(100, 80, 200); } }),
   };
   const inputMonitor = load("app/ui/input-monitor.ts", {});
@@ -293,8 +296,9 @@ test('phone preview gestures use Glanceboard; losing runtime cleans up holds and
   await f.phone('long-press-release', 'ring'); assertBlank(f.previews.at(-1).pixels);
   await f.phone('short-then-long-press', 'ring'); assert.equal(f.controller.glance.isVisible(), true);
   f.controller.pause(); await f.render(); assert.equal(f.controller.glance.isVisible(), false);
-  f.controller.resume(); await f.render(); assertBlank(f.previews.at(-1).pixels);
   assert.equal(f.boardStats.starts, f.boardStats.stops);
+  f.controller.resume(); await f.render(); assertBlank(f.previews.at(-1).pixels);
+  assert.deepEqual([f.boardStats.starts, f.boardStats.standby], [f.boardStats.stops + 1, true], 'still asleep, so a board is ready');
 });
 
 test('wake gestures show the Glanceboard only when set to it, and dismiss it on their way elsewhere', async () => {
@@ -360,6 +364,47 @@ test('the watch pad names what the next gesture lands on, and reads "Display off
   // A dropped link outranks the screen state: nothing reaches the glasses.
   f.bridge.emitState('retrying', 'Reconnecting'); await f.render();
   assert.deepEqual(pad(), { label: 'Glasses disconnected', asleep: false, detail: '' });
+});
+
+test('while the screen is off the board is kept ready, painted and uploaded, and a head tilt only reveals it', async () => {
+  const f = fixture(); await f.connect();
+  assert.equal(f.boardStats.starts, 0, 'nothing is kept while the regular UI shows');
+  f.shell.sleep(); await f.render();
+  assert.deepEqual([f.boardStats.starts, f.boardStats.standby, f.bridge.preloads], [1, true, 1]);
+  assertBlank(f.sent.at(-1));
+
+  await f.hardware(12); assertBoard(f.sent.at(-1));
+  assert.deepEqual([f.boardStats.starts, f.boardStats.standby], [1, false], 'the same board shows, with nothing to start');
+  await f.hardware(15); assertBlank(f.sent.at(-1));
+  assert.deepEqual([f.boardStats.stops, f.boardStats.standby], [0, true], 'it goes back to being ready');
+
+  // Whatever changes in the dark is gathered: one repaint soon, then one per ten seconds.
+  const paints = f.boardStats.paints;
+  for (let i = 0; i < 60; i++) { f.boardStats.requestRender(); await f.advance(500); }
+  assert.ok(f.boardStats.paints - paints >= 3 && f.boardStats.paints - paints <= 5, `${f.boardStats.paints - paints} repaints in 30 s`);
+  assertBlank(f.sent.at(-1));
+
+  await f.hardware(3); assert.equal(f.shell.isScreenOn(), true);
+  assert.equal(f.boardStats.stops, 1, 'the regular UI woke, so the board stops');
+  const after = f.boardStats.paints;
+  await f.advance(60_000); assert.equal(f.boardStats.paints, after);
+});
+
+test('a board is not kept ready while the glasses are locked or the Glanceboard is off', async () => {
+  const f = fixture(); await f.connect(); f.shell.sleep(); await f.render();
+  f.wear(false); f.observers.get('lock')(); await f.render();
+  assert.equal(f.boardStats.starts, f.boardStats.stops, 'locked');
+  f.observers.get('unlock')(); await f.render();
+  if (f.shell.isScreenOn()) { f.shell.sleep(); await f.render(); }
+  assert.equal(f.boardStats.starts, f.boardStats.stops + 1, 'ready again once unlocked');
+  f.settings.enabled = false; f.settingsChanged(); await f.render();
+  assert.equal(f.boardStats.starts, f.boardStats.stops, 'turned off');
+});
+
+test('waking before the board got ready leaves none running', async () => {
+  const f = fixture(); await f.connect();
+  f.shell.sleep(); f.shell.wake(); await f.render();
+  assert.equal(f.boardStats.starts, f.boardStats.stops);
 });
 
 test('the agent bridge follows the runtime: synced as it starts and on each settings change, dropped when it stops', async () => {
