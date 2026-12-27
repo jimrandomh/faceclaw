@@ -110,6 +110,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../native/frame-timings': { spanCurrent: (_name, fn) => fn() },
     '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
+    './dashboard-settings': { watchCrownStepsIconsSetting: { get: () => false } },
   };
   const load = loader({ Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array }, mocks);
   const { GrayImage } = load('app/graphics/image.ts');

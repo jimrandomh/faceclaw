@@ -861,6 +861,15 @@ export const watchCrownClockwiseNextSetting = new ConfigSettingBoolean({
     "Choose which crown direction moves to the next item. Off: clockwise moves to the previous item. On: clockwise moves to the next item.",
 });
 
+export const watchCrownStepsIconsSetting = new ConfigSettingBoolean({
+  id: "watch-crown-steps-icons",
+  label: "Crown steps through icons",
+  storageKey: "watch.crownStepsIcons",
+  defaultValue: false,
+  description:
+    "What the crown does in a grid of icons, such as the launcher. Off: moves up and down a column. On: moves along each row, then on to the next.",
+});
+
 // Apple Watch only: Wear OS has no sounds, and keeps its vibration setting on the watch.
 // The watch reads these from the mirrored state (apple-watch/Faceclaw/WatchPrefs.swift).
 export const watchVibrateOnInputSetting = new ConfigSettingBoolean({

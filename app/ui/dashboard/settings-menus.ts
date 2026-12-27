@@ -92,6 +92,7 @@ import {
   wakeWordActionSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
+  watchCrownStepsIconsSetting,
   watchMirrorAssistantSetting,
   watchRemoteEnabledSetting,
   watchSoundEffectsSetting,
@@ -259,6 +260,7 @@ function settingsSections(): SettingsSection[] {
             toggleSettingMenuItem(watchSoundEffectsSetting),
           ] : []),
           toggleSettingMenuItem(watchCrownClockwiseNextSetting),
+          toggleSettingMenuItem(watchCrownStepsIconsSetting),
           toggleSettingMenuItem(watchCanUnlockSetting),
           toggleSettingMenuItem(watchMirrorAssistantSetting),
         ];

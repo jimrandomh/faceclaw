@@ -15,6 +15,7 @@ import { MenuHighlightMotion, type MenuHighlightAnimation } from "./menu-highlig
 import { MenuScrollMotion, scrollOffsetExpression, type MenuScrollAnimation } from "./menu-scroll-motion";
 import { iconGridMinRowHeight } from "./metrics";
 import { shell } from "./shell/shell";
+import { watchCrownStepsIconsSetting } from "./dashboard-settings";
 
 /**
  * Side of a grid cell's icon square: on the G2, and on a RayNeo iO, where
@@ -144,7 +145,9 @@ type Highlight = { key: number; x: number; y: number; width: number; height: num
  * opened by a click in either mode. Watch input skips row mode and moves one
  * cell at a time in four directions: up/down (and the crown) between rows
  * keeping the column, right/left within the row, and left from the first
- * column (or a wide row) backs out, as does the watch's back.
+ * column (or a wide row) backs out, as does the watch's back. With
+ * watchCrownStepsIconsSetting on, the crown traverses items linearly instead,
+ * as the ring does in item mode.
  *
  * Navigation animates on the glasses as menus do: the highlight slides to
  * the new selection, rows scroll into view, and moving past an end bounces.
@@ -546,26 +549,7 @@ export class IconGrid<T> {
           this.moved(from);
           return;
         }
-        // Past a row's edge, item selection continues onto the adjacent row
-        // (a wide row counts as a single item), stopping at the grid's ends.
-        if (row?.kind === "cells") {
-          const next = this.selectedCol + delta;
-          if (next >= 0 && next < row.items.length) {
-            this.selectedCol = next;
-            this.moved(from);
-            return;
-          }
-        }
-        const adjacent = rows[this.selectedRow + delta];
-        if (!adjacent) {
-          this.bounce(delta);
-          return;
-        }
-        this.selectedRow += delta;
-        if (adjacent.kind === "cells") {
-          this.selectedCol = delta > 0 ? 0 : adjacent.items.length - 1;
-        }
-        this.moved(from);
+        this.stepItem(rows, delta);
         return;
       }
       case "click":
@@ -608,6 +592,11 @@ export class IconGrid<T> {
       case "scroll-up":
       case "scroll-down": {
         const delta = event.type === "swipe-down" || event.type === "scroll-down" ? 1 : -1;
+        const isScroll = event.type === "scroll-up" || event.type === "scroll-down";
+        if (isScroll && watchCrownStepsIconsSetting.get()) {
+          this.stepItem(rows, delta);
+          return;
+        }
         const next = this.selectedRow + delta;
         if (next < 0 || next >= rows.length) {
           this.bounce(delta);
@@ -642,6 +631,33 @@ export class IconGrid<T> {
       default:
         return;
     }
+  }
+
+  /**
+   * Move the item selection one item along. Past a row's edge it continues onto the
+   * adjacent row (a wide row counts as a single item), stopping at the grid's ends.
+   */
+  private stepItem(rows: readonly GridRow<T>[], delta: -1 | 1): void {
+    const from = this.selectionKey(rows);
+    const row = rows[this.selectedRow];
+    if (row?.kind === "cells") {
+      const next = this.selectedCol + delta;
+      if (next >= 0 && next < row.items.length) {
+        this.selectedCol = next;
+        this.moved(from);
+        return;
+      }
+    }
+    const adjacent = rows[this.selectedRow + delta];
+    if (!adjacent) {
+      this.bounce(delta);
+      return;
+    }
+    this.selectedRow += delta;
+    if (adjacent.kind === "cells") {
+      this.selectedCol = delta > 0 ? 0 : adjacent.items.length - 1;
+    }
+    this.moved(from);
   }
 
   /** The highlight key (see Highlight) of the selection while focused. */
