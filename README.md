@@ -194,6 +194,23 @@ connections without TLS to most addresses, so put the bridge behind a TLS
 proxy (for example `tailscale serve`) and enter its full `wss://` address as
 the Bridge host.
 
+## Scripts from your computers
+
+The **Teleprompter** can show scripts that are on your computers, next to the
+files on your phone. Put them in this folder, on any computer you connect to
+over SSH in the **Terminal** app (macOS or Linux):
+
+    ~/.faceclaw/teleprompter/
+
+Then choose **Get scripts from my computers** in the Teleprompter. Each `.txt` or
+`.md` file is a script, and its name is the title. The newest 50 are listed, up
+to 360 KB each. A new or changed file shows up within seconds while the list is
+open, and what was fetched stays on the phone for when the computer is off.
+
+An AI agent on the computer can write there as well. For example, tell it:
+"Save the talk as plain text, one thought per paragraph, in
+`~/.faceclaw/teleprompter/<title>.txt`."
+
 ## EvenHub App Notes
 
 Faceclaw is mostly compatible with EvenHub apps. If you are developing an

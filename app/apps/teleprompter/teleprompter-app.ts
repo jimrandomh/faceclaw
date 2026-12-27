@@ -12,12 +12,14 @@ import {
 } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import { FileBrowserLayer } from "../files/file-browser";
+import { AgentScripts, plainText } from "./agent-scripts";
 import { TeleprompterReaderLayer } from "./reader";
 import { readingTimeLabel } from "./reading-time";
 import { addRecentFile, clearRecentFiles, getRecentFiles, removeRecentFile } from "./recent-files";
 import { placeOf, resumePosition, savePlace } from "./script-places";
+import { ScriptSync, scriptComputers } from "./script-sync";
 import { tokenizeScript } from "./script-tracker";
-import { scrollSpeed } from "./teleprompter-settings";
+import { computerScriptsSetting, scrollSpeed } from "./teleprompter-settings";
 
 export const TELEPROMPTER_WINDOW_ID = "teleprompter";
 export const TELEPROMPTER_SURFACE_ID = "window:teleprompter";
@@ -29,6 +31,8 @@ const DETAIL_GAP = 12;
 const TITLE_VALUE = 200;
 const SELECTED_VALUE = 255;
 const DETAIL_VALUE = 90;
+/** How soon the scripts start and stop being fetched as the display comes on and goes off. */
+const SYNC_CHECK_MS = 2_000;
 
 export type TeleprompterAppOptions = InProcessAppOptions & {
   /** Hold continuous mic capture while a script follows the voice. */
@@ -37,14 +41,7 @@ export type TeleprompterAppOptions = InProcessAppOptions & {
   appendLog: (message: string) => void;
 };
 
-/** Everything but line breaks and tabs that isn't text, and marks that would turn the text's direction around. */
-const UNREADABLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-
-function plainText(text: string): string {
-  return text.replace(UNREADABLE, "");
-}
-
-/** A script in the list. */
+/** A script in the list, from a computer or from the phone's files. */
 type Script = {
   title: string;
   /** What its place is remembered by. */
@@ -60,16 +57,24 @@ type Script = {
 };
 
 /**
- * The Teleprompter: the phone files opened before, newest first, and the
- * reader over them (TeleprompterReaderLayer), which gets the whole panel.
+ * The Teleprompter: the phone files opened before and, if wanted, the scripts
+ * of the user's computers, newest first, and the reader over them
+ * (TeleprompterReaderLayer), which gets the whole panel.
  */
 export function createTeleprompterAppWindow(options: TeleprompterAppOptions): InProcessWindow {
+  const agentScripts = new AgentScripts();
+  const sync = new ScriptSync(agentScripts, () => {
+    refreshHome();
+    created.requestRender();
+  }, options.appendLog);
+  let syncTimer: ReturnType<typeof setInterval> | null = null;
   /** The scripts of the rows, to keep the selection on its script as the list changes. */
   let rows: Script[] = [];
 
   const home = new MenuLayer("Teleprompter", [], {
     page: true,
     width: LIST_WIDTH,
+    footer: () => (sync.offline ? "Offline" : ""),
   });
 
   /** The layer on top of the window's stack (the list at its base). */
@@ -83,14 +88,18 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
   };
 
   function listScripts(): Script[] {
-    return getRecentFiles().map(({ path, name, openedMs, position }): Script => ({
+    const fromComputers = agentScripts.list().map(({ title, sum, words, modifiedMs }): Script => ({
+      title, key: `computer:${title}`, words, sinceMs: modifiedMs, position: 0, read: () => agentScripts.read(sum), forget: () => {},
+    }));
+    const fromPhone = getRecentFiles().map(({ path, name, openedMs, position }): Script => ({
       title: name.replace(SCRIPT_FILE, ""), key: `file:${path}`, words: placeOf(`file:${path}`)?.words ?? null, sinceMs: openedMs, position,
       read: () => {
         const text = readTextFile(path);
         return text === null ? null : plainText(text);
       },
       forget: () => removeRecentFile(path),
-    })).sort((a, b) => b.sinceMs - a.sinceMs);
+    }));
+    return [...fromComputers, ...fromPhone].sort((a, b) => b.sinceMs - a.sinceMs);
   }
 
   /** How far it was read, else how long it takes. */
@@ -120,6 +129,9 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     rows = listScripts();
     const items = rows.map(scriptItem);
     items.push({ label: "Open a file", onSelect: openBrowser });
+    if (!computerScriptsSetting.get() && scriptComputers().length > 0) {
+      items.push({ label: "Get scripts from my computers", onSelect: () => setComputerScripts(true) });
+    }
     const kept = selected ? rows.findIndex((script) => script.key === selected.key) : -1;
     home.setItems(items, onOpenFile ? rows.length : Math.max(0, kept));
   }
@@ -147,7 +159,28 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     });
     ctx.stack.push(reader);
     created.setImmersive(true);
+    syncIfShown();
     reader.start();
+  }
+
+  function setComputerScripts(on: boolean): void {
+    computerScriptsSetting.set(on);
+    syncIfShown();
+    if (!on) agentScripts.keepOnly([]);
+    refreshHome();
+  }
+
+  /** Scripts are fetched only while their list is on the glasses. */
+  function syncIfShown(): void {
+    const shown = syncTimer !== null && shell.isWindowVisible(TELEPROMPTER_WINDOW_ID) && !(topLayer() instanceof TeleprompterReaderLayer);
+    if (shown && computerScriptsSetting.get()) sync.start();
+    else sync.stop();
+  }
+
+  function watchVisibility(foreground: boolean): void {
+    if (syncTimer) clearInterval(syncTimer);
+    syncTimer = foreground ? setInterval(syncIfShown, SYNC_CHECK_MS) : null;
+    syncIfShown();
   }
 
   function openBrowser(ctx: LayerContext): void {
@@ -180,17 +213,28 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       const top = topLayer();
       if (top instanceof TeleprompterReaderLayer) return top.menuItems();
       if (top instanceof FileBrowserLayer) return top.buildMenuItems();
-      if (top !== home || getRecentFiles().length === 0) return [];
-      return [
-        {
+      if (top !== home) return [];
+      const items: MenuItem[] = [];
+      if (getRecentFiles().length > 0) {
+        items.push({
           label: "Clear opened files",
           onSelect: (ctx) => {
             clearRecentFiles();
             refreshHome();
             ctx.stack.pop();
           },
-        },
-      ];
+        });
+      }
+      if (computerScriptsSetting.get()) {
+        items.push({
+          label: "Stop scripts from computers",
+          onSelect: (ctx) => {
+            ctx.stack.pop();
+            setComputerScripts(false);
+          },
+        });
+      }
+      return items;
     },
     onFocus: (lastInput) => {
       const top = topLayer();
@@ -199,6 +243,7 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     onForegroundChanged: (foreground) => {
       const top = topLayer();
       if (!foreground && top instanceof TeleprompterReaderLayer) top.pause();
+      watchVisibility(foreground);
     },
     // Paused, it may turn off like anywhere else.
     keepsScreenOn: () => {
@@ -210,7 +255,10 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,
     reconfigureSurface: options.reconfigureSurface,
-    onClosed: options.onClosed,
+    onClosed: () => {
+      watchVisibility(false);
+      options.onClosed();
+    },
   });
   refreshHome();
   return created;

@@ -1,5 +1,5 @@
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
-import { ConfigSettingEnum } from "../../ui/dashboard-settings";
+import { ConfigSettingBoolean, ConfigSettingEnum } from "../../ui/dashboard-settings";
 import { clamp } from "../../util/numeric-util";
 import { DEFAULT_WORDS_PER_MINUTE, MAX_WORDS_PER_MINUTE, MIN_WORDS_PER_MINUTE } from "./reading-time";
 
@@ -18,6 +18,14 @@ export const textSizeSetting = new ConfigSettingEnum<"medium" | "large">({
   storageKey: "teleprompter.textSize",
   defaultValue: "medium",
   values: ["medium", "large"],
+});
+
+/** Off until asked for: it runs a command on every computer the Terminal app connects to over SSH. */
+export const computerScriptsSetting = new ConfigSettingBoolean({
+  id: "teleprompter-computer-scripts",
+  label: "Scripts from computers",
+  storageKey: "teleprompter.computerScripts",
+  defaultValue: false,
 });
 
 const SPEED_KEY = "teleprompter.wordsPerMinute";
