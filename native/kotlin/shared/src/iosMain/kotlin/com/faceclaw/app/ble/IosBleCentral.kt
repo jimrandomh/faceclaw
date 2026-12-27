@@ -97,7 +97,7 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         var notifyResult: Boolean? = null
         var writePending = false
         var writeError: String? = null
-        var readyForWriteWithoutResponse = false
+        val writer = PacedFrameWriter(IosProtocolPlatform)
         var requiresAncs = false
         var reportedConnected = false
         /** [releaseFromPeer] is asking the device to hang up: its connection events are not reported. */
@@ -421,74 +421,58 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
             if (mode == GattWriteMode.WITHOUT_RESPONSE && withoutResponseSupported) CBCharacteristicWriteWithoutResponse
             else CBCharacteristicWriteWithResponse
         val limit = peer.peripheral.maximumWriteValueLengthForType(type).toInt()
-        val deadline = platform.elapsedRealtimeMs() + timeoutMs
         for (frame in frames) {
             if (frame.size > limit) {
                 log("write $key: ${frame.size} bytes exceeds the ${limit}-byte limit")
                 return false
             }
-            val data = frame.data()
-            if (type == CBCharacteristicWriteWithResponse) {
-                cond.withLock {
-                    peer.writePending = true
-                    peer.writeError = null
-                }
-                dispatch_sync(queue) { peer.peripheral.writeValue(data, characteristic, type) }
-                val ok = cond.withLock {
-                    while (peer.writePending && peer.connected) {
-                        val left = deadline - platform.elapsedRealtimeMs()
-                        if (left <= 0) break
-                        cond.awaitMs(left)
-                    }
-                    val done = !peer.writePending && peer.writeError == null && peer.connected
-                    peer.writePending = false
-                    done
-                }
-                if (!ok) {
-                    log("write $key failed: " + (cond.withLock { peer.writeError } ?: "timeout"))
-                    return false
-                }
-                IosBleTraffic.recordWrite(frame.size)
-            } else {
-                while (true) {
-                    var sent = false
-                    var connected = true
-                    dispatch_sync(queue) {
-                        if (peer.peripheral.state != CBPeripheralStateConnected) {
-                            connected = false
-                        } else if (peer.peripheral.canSendWriteWithoutResponse) {
-                            peer.peripheral.writeValue(data, characteristic, type)
-                            sent = true
-                        }
-                    }
-                    if (!connected) return false
-                    if (sent) {
-                        IosBleTraffic.recordWrite(frame.size)
-                        break
-                    }
-                    // Pace on the controller's buffer: wait for peripheralIsReadyToSendWriteWithoutResponse.
-                    val ready = cond.withLock {
-                        peer.readyForWriteWithoutResponse = false
-                        while (!peer.readyForWriteWithoutResponse && peer.connected) {
-                            val left = deadline - platform.elapsedRealtimeMs()
-                            if (left <= 0) break
-                            cond.awaitMs(minOf(left, 50))
-                            // canSendWriteWithoutResponse may flip without a callback; re-check.
-                            if (peer.peripheral.canSendWriteWithoutResponse) break
-                        }
-                        peer.connected && (peer.readyForWriteWithoutResponse || peer.peripheral.canSendWriteWithoutResponse)
-                    }
-                    if (!ready) {
-                        if (platform.elapsedRealtimeMs() >= deadline) {
-                            log("write $key: timed out waiting for the write buffer")
-                            return false
-                        }
-                        if (!cond.withLock { peer.connected }) return false
-                    }
-                }
+        }
+        if (type == CBCharacteristicWriteWithoutResponse) {
+            val written = peer.writer.write(frames, timeoutMs, unacknowledgedPort(peer, characteristic))
+            if (!written && peer.peripheral.state == CBPeripheralStateConnected) {
+                log("write $key: timed out waiting for the write buffer")
             }
+            return written
+        }
+        val deadline = platform.elapsedRealtimeMs() + timeoutMs
+        for (frame in frames) {
+            val data = frame.data()
+            cond.withLock {
+                peer.writePending = true
+                peer.writeError = null
+            }
+            dispatch_sync(queue) { peer.peripheral.writeValue(data, characteristic, type) }
+            val ok = cond.withLock {
+                while (peer.writePending && peer.connected) {
+                    val left = deadline - platform.elapsedRealtimeMs()
+                    if (left <= 0) break
+                    cond.awaitMs(left)
+                }
+                val done = !peer.writePending && peer.writeError == null && peer.connected
+                peer.writePending = false
+                done
+            }
+            if (!ok) {
+                log("write $key failed: " + (cond.withLock { peer.writeError } ?: "timeout"))
+                return false
+            }
+            IosBleTraffic.recordWrite(frame.size)
         }
         return true
+    }
+
+    private fun unacknowledgedPort(peer: Peer, characteristic: CBCharacteristic) = object : PacedWritePort {
+        override fun onQueue(block: () -> Unit) = dispatch_sync(queue) { block() }
+
+        override fun isConnected(): Boolean =
+            peer.peripheral.state == CBPeripheralStateConnected && cond.withLock { peer.connected }
+
+        override fun canSend(): Boolean = peer.peripheral.canSendWriteWithoutResponse
+
+        override fun write(frame: ByteArray) {
+            peer.peripheral.writeValue(frame.data(), characteristic, CBCharacteristicWriteWithoutResponse)
+            IosBleTraffic.recordWrite(frame.size)
+        }
     }
 
     override fun isConnected(address: String): Boolean =
@@ -611,11 +595,11 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
             peer.discoverPending = false
             peer.notifyPending = null
             peer.writePending = false
-            peer.readyForWriteWithoutResponse = false
             peer.characteristics.clear()
             cond.signalAll()
             reported
         }
+        peer.writer.wake()
         if (notifyListeners && wasReported) emitConnectionState(peer.identifier, false)
     }
 
@@ -752,11 +736,7 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
     }
 
     private fun onReadyForWriteWithoutResponse(peripheral: CBPeripheral) {
-        val peer = remember(peripheral)
-        cond.withLock {
-            peer.readyForWriteWithoutResponse = true
-            cond.signalAll()
-        }
+        remember(peripheral).writer.wake()
     }
 
     private fun onAncsAuthorization(peripheral: CBPeripheral) {
