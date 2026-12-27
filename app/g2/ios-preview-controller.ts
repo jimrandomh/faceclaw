@@ -60,7 +60,7 @@ import { onAnySettingChanged,
   previewColorSetting, lockScreenEnabledSetting, getBrightnessPreferences, getStringSettingById,
   nightscoutSiteUrlSetting, nightscoutApiTokenSetting, voiceProviderSetting, elevenLabsApiKeySetting,
   openAiApiKeySetting, sonioxApiKeySetting, whisperServerApiKeySetting, whisperServerLanguageSetting,
-  whisperServerModelSetting, whisperServerUrlSetting, effectiveRingConnectionMode, type RingConnectionMode, saveRecordingSetting, glassesTypeSetting, glassesModelName, shouldPopUpNewNotification } from '../ui/dashboard-settings'
+  whisperServerModelSetting, whisperServerUrlSetting, effectiveRingConnectionMode, type RingConnectionMode, saveRecordingSetting, glassesTypeSetting, glassesModelName, screenTimeoutMs, shouldPopUpNewNotification } from '../ui/dashboard-settings'
 import { transcriptionKey, type VoiceProviderSelection } from '../native/cloud-stt-provider'
 import type { PhoneGesture } from '../phone-ui/phone-gestures'
 import { claimGlassesOnboardingAutoLaunch, ONBOARDING_APP_ID } from '../apps/onboarding/onboarding-progress'
@@ -72,6 +72,7 @@ const SHELL_SURFACE_Z_ORDER = 1
 const LOCK_SURFACE_Z_ORDER = 1000
 /** The shell render loop waits this long for the glasses to take a frame before moving on. */
 const FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS = 2000
+const SCREEN_TIMEOUT_CHECK_MS = 1000
 
 export type SessionPhase = 'disconnected' | 'connecting' | 'connected' | 'retrying' | 'disconnecting' | 'error'
 export type SessionState = { phase: SessionPhase; status: string; battery: number | null; charging: boolean | null;
@@ -145,6 +146,7 @@ export class IosPreviewController {
   private shellRenderQueued = false
   /** The shell woke; the next shell render unblanks the compositor after submitting. */
   private unblankAfterShellRender = false
+  private screenTimeoutTimer: ReturnType<typeof setInterval> | null = null
   private nextFrameId = 1
   private nextWorkerFrame = 0
   private inputQueue: Promise<void> = Promise.resolve()
@@ -223,7 +225,7 @@ export class IosPreviewController {
         get history() { return session.history },
       } : null),
       prepareVoiceCapture: () => this.prepareVoiceCapture(),
-      getScreenTimeoutMs: () => null,
+      getScreenTimeoutMs: appInUse => screenTimeoutMs(appInUse && !this.glassesLocked),
       requestShellRender: () => this.requestShellRender(),
       onWindowsChanged: () => { this.requestShellRender(); this.syncEvenHubPhoneUi(); this.wearRemote?.schedulePublish() },
       openNotificationsWindow: () =>
@@ -242,6 +244,7 @@ export class IosPreviewController {
         // brightness fade-in starts on.
         this.unblankAfterShellRender = on
         if (!on) void this.display?.setScreenBlanked(true).catch(error => this.fail(error))
+        this.syncScreenTimeoutTimer()
         this.requestShellRender()
         this.wearRemote?.schedulePublish()
         if (on) keyboardService.retryNow()
@@ -417,6 +420,7 @@ export class IosPreviewController {
     const running = this.runtimeNeeded
     if (running === this.runtimeRunning) return
     this.runtimeRunning = running
+    this.syncScreenTimeoutTimer()
     for (const window of shell.getWindows()) window.setScreenOn?.(running && shell.isScreenOn())
     if (!running) {
       void nightscoutBridge.stop().catch(error => this.fail(error))
@@ -494,6 +498,12 @@ export class IosPreviewController {
     this.communicator?.onPhoneLockSignal()
     if (!locked) this.setGlassesLocked(false)
     else if (this.lockEnabled && this.glassesWorn === false) this.setGlassesLocked(true)
+  }
+  /** Check the screen timeout only while there is a lit screen, so a dark one doesn't wake the phone every second. */
+  private syncScreenTimeoutTimer(): void {
+    if (this.screenTimeoutTimer !== null) clearInterval(this.screenTimeoutTimer)
+    this.screenTimeoutTimer = this.runtimeRunning && shell.isScreenOn()
+      ? setInterval(() => { shell.applyScreenTimeout() }, SCREEN_TIMEOUT_CHECK_MS) : null
   }
   private handleWearState(wearing: boolean): void {
     // Sample false to catch a notification missed during suspension. Do not

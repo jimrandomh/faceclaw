@@ -41,7 +41,7 @@ export type BatteryIndicatorVisibility = "always" | "low" | "never";
 export type TimeFormat = "24h" | "12h";
 export type TemperatureUnit = "fahrenheit" | "celsius";
 export type DistanceUnit = "miles" | "kilometers";
-export type ScreenTimeoutSetting = "15s" | "30s" | "1m" | "3m" | "never";
+export type ScreenTimeoutSetting = "10s" | "15s" | "30s" | "1m" | "3m" | "never";
 /** Whether new phone notifications pop up on the glasses, and for how long without interaction. */
 export type NewNotificationDisplay = "off" | "until-dismissed" | "5s" | "15s" | "1m";
 // Auto runs Faceclaw's light curve. Numeric values use the calibrated firmware
@@ -734,10 +734,18 @@ export const screenTimeoutSetting = new ConfigSettingEnum<ScreenTimeoutSetting>(
   id: "screen-timeout",
   label: "Screen timeout",
   storageKey: "display.screenTimeout",
-  defaultValue: "30s",
-  values: ["15s", "30s", "1m", "3m", "never"],
+  defaultValue: global.isIOS ? "never" : "30s",
+  values: ["10s", "15s", "30s", "1m", "3m", "never"],
   formatValue: screenTimeoutLabel,
   description: "How long the display stays on after the last input before turning itself off. \"Never\" keeps it on until turned off manually.",
+});
+
+export const stayOnInUseSetting = new ConfigSettingBoolean({
+  id: "stay-on-in-use",
+  label: "Longer while using an app",
+  storageKey: "display.stayOnInUse",
+  defaultValue: false,
+  description: "After an input in an open app, the display stays on for at least a minute, so there is time to read.",
 });
 
 export const newNotificationDisplaySetting = new ConfigSettingEnum<NewNotificationDisplay>({
@@ -1690,8 +1698,19 @@ export const navigateDestinationAddressDraftSetting = new ConfigSettingString({
 });
 
 
-export function screenTimeoutSettingToMs(value: ScreenTimeoutSetting): number | null {
+/** The least time an app in use stays on after the last input (stayOnInUseSetting): enough to read a screenful. */
+const IN_USE_TIMEOUT_MS = 60_000;
+
+/** How long the display stays on without input, given whether an app is being used; null for ever. */
+export function screenTimeoutMs(appInUse: boolean): number | null {
+  const timeoutMs = screenTimeoutSettingToMs(screenTimeoutSetting.get());
+  return timeoutMs !== null && appInUse && stayOnInUseSetting.get() ? Math.max(timeoutMs, IN_USE_TIMEOUT_MS) : timeoutMs;
+}
+
+function screenTimeoutSettingToMs(value: ScreenTimeoutSetting): number | null {
   switch (value) {
+    case "10s":
+      return 10_000;
     case "15s":
       return 15_000;
     case "30s":
