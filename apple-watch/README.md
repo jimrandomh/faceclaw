@@ -46,7 +46,8 @@ all of this can be tried without them.
 These come from what watchOS allows apps to do:
 
 - **No two-finger gestures.** SwiftUI on watchOS only reports one finger.
-- **No side buttons.** The crown press and side button belong to the system.
+- **No side buttons.** The crown press and side button belong to the system. A build of
+  your own can make a crown press select; see [Crown press](#crown-press).
 - **Vibration and sound come as a pair.** watchOS has no call that plays only one, and
   only the watch's own Silent Mode mutes the sound. With sound effects off, every input
   gets a light tap rather than its own cue; with them on, inputs vibrate even if
@@ -145,6 +146,17 @@ A hook (`scripts/apple-watch-embed.cjs`) adds the watch project to the generated
 project after each prepare, and takes it back out if the setting is removed. The
 bundle ID follows `IOS_BUNDLE_ID` (the watch app's is `<that>.watchremote`) and the
 version follows `app/version.ts`.
+
+### Crown press
+
+`export FACECLAW_WATCH_CROWN_PRESS=1` in `build_paths.sh` makes a press of the crown
+select. watchOS closes the app on a press and no app can prevent it, so the remote sends
+the select and reopens itself, about a second in all. To leave, swipe up for the buttons
+first and then press. **Crown press selects** in the watch's own settings turns it off.
+
+Reopening uses a private call (`LSApplicationWorkspace`), which App Review rejects. The
+code is left out unless you ask for it, and always left out of Release builds, so it
+can't reach TestFlight.
 
 ### TestFlight releases
 

@@ -36,7 +36,7 @@ private struct RootView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            RemoteScreen(link: link, prefs: prefs, open: { path.append($0) })
+            RemoteScreen(link: link, prefs: prefs, isOnTop: path.isEmpty, open: { path.append($0) })
                 .navigationDestination(for: Destination.self) { destination in
                     switch destination {
                     case .assistant: AssistantScreen()
