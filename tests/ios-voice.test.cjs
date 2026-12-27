@@ -106,6 +106,24 @@ test('missing microphone data ends the session and disables the mic with an acti
   assert.deepEqual(h.commands, [true, false]); assert.match(h.bridge.statusText, /No microphone audio/);
 });
 
+test('the glasses say the microphone is starting until its audio arrives, whatever the recognizer says', async () => {
+  const h = harness(), states = []; h.bridge.onStatus(({ status, listening }) => states.push([status, listening]));
+  const start = h.bridge.startGlassesCapture(h.session, h.onboard, () => {});
+  h.event({ kind: 'status', message: 'Listening on glasses…' });
+  assert.deepEqual(states.at(-1), ['Starting microphone...', false]);
+  h.release(); await start;
+  assert.deepEqual(states.at(-1), ['Starting microphone...', false]);
+  h.session.packet(new Uint8Array([1]));
+  assert.deepEqual(states.at(-1), ['Listening on glasses…', true]);
+  h.event({ kind: 'status', message: 'Still listening' });
+  assert.deepEqual(states.at(-1), ['Still listening', true]);
+  // The next capture starts over.
+  h.bridge.stop(); void h.bridge.startGlassesCapture(h.session, h.onboard, () => {});
+  assert.deepEqual(states.at(-1), ['Starting microphone...', false]);
+  h.session.packet(new Uint8Array([2]));
+  assert.deepEqual(states.at(-1), ['Listening...', true]);
+});
+
 test('hands-free endpointing releases the microphone and waits for the final transcript before completing', async () => {
   const h = harness(); let ends = 0, completed = false;
   h.bridge.onSpeechEnd(() => ends++);
