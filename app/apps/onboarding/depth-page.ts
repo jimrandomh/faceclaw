@@ -6,10 +6,14 @@ import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import type { Edges } from "../../ui/viewport";
 import { layoutHasDepth } from "./layout-page";
 import { onboardingFont } from "./onboarding-fonts";
-import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage, type PagePlace } from "./onboarding-page";
 
 const CONTENT_GAP = 10;
 const COLUMN_WIDTH = 220;
+const EXPLANATIONS: Record<PagePlace, string> = {
+  onboarding: "Swipe to move the display nearer or farther away, then tap to continue. Change later in Settings > Customization.",
+  settings: "Swipe to move the display nearer or farther away.",
+};
 
 /**
  * The whole display's stereo depth, after a layout that has one (Bottom or
@@ -27,6 +31,8 @@ export class DepthPage implements OnboardingPage {
     draw: (args) => this.drawRow(args),
   });
 
+  constructor(private readonly place: PagePlace = "onboarding") {}
+
   applies(): boolean {
     return layoutHasDepth(appSwitcherPositionSetting.get());
   }
@@ -43,7 +49,7 @@ export class DepthPage implements OnboardingPage {
       image,
       padding,
       "Depth",
-      "Swipe to move the display nearer or farther away, then tap to continue. Change later in Settings > Customization.",
+      EXPLANATIONS[this.place],
     ) + CONTENT_GAP;
     // The list scrolls, so it runs to the window's bottom edge, with that
     // edge's padding after its last row.

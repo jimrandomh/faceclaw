@@ -7,7 +7,7 @@ import { screenWidth } from "../../ui/shell/geometry";
 import type { Edges } from "../../ui/viewport";
 import { AREA_OUTLINE, Diagram, diagramBandHeight, drawLayout, layoutAreaHeight } from "./layout-diagram";
 import { onboardingFont } from "./onboarding-fonts";
-import { centredX, drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import { centredX, drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage, type PagePlace } from "./onboarding-page";
 
 const CONTENT_GAP = 10;
 /** Diagram width as a fraction of the display's: the most a grid's diagram is drawn at. */
@@ -25,6 +25,10 @@ const CELL_PADDING = 8;
 const CAPTION_GAP = 4;
 const COLUMN_GAP = 16;
 const ROW_GAP = 6;
+const EXPLANATIONS: Record<PagePlace, string> = {
+  onboarding: "Swipe to choose where the app switcher goes, then tap to continue.",
+  settings: "Swipe to choose where the app switcher goes, then tap to save.",
+};
 const DEPTH_SUBTITLE = "Customizable Depth";
 /** Grid order, in rows of two: the layouts with depth on top. */
 const LAYOUT_ORDER: readonly AppSwitcherPosition[] = ["bottom", "popup", "left", "right"];
@@ -68,6 +72,12 @@ export class LayoutPage implements OnboardingPage {
     draw: (args) => this.drawRow(args),
   });
 
+  constructor(private readonly place: PagePlace = "onboarding") {}
+
+  selectCurrent(): void {
+    this.menu.select(LAYOUT_ORDER.indexOf(appSwitcherPositionSetting.get()));
+  }
+
   private get selected(): number {
     return this.menu.selectedIndex ?? 0;
   }
@@ -77,7 +87,7 @@ export class LayoutPage implements OnboardingPage {
       image,
       padding,
       "Layout",
-      "Swipe to choose where the app switcher goes, then tap to continue.",
+      EXPLANATIONS[this.place],
     ) + CONTENT_GAP;
     const title = onboardingFont("body");
     const subtitle = onboardingFont("detail");

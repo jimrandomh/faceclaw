@@ -4,6 +4,9 @@ import type { InputEvent } from "../../ui/gestures";
 import type { Edges } from "../../ui/viewport";
 import { onboardingFont } from "./onboarding-fonts";
 
+/** Where a page is shown: a step of the onboarding, or opened from its row in Settings (ui/dashboard/setting-page-layer.ts). */
+export type PagePlace = "onboarding" | "settings";
+
 /** Page-to-flow navigation, handed to a page's input handler. */
 export type OnboardingNav = {
   /** Go to the next page, or finish onboarding from the last one. */
@@ -26,6 +29,8 @@ export interface OnboardingPage {
   applies?(): boolean;
   /** The page became current, going forward or back. */
   enter?(): void;
+  /** Select what is set now, for a page that otherwise starts on its recommendation. */
+  selectCurrent?(): void;
   /**
    * Paint the page over the whole image, the window's viewport. `padding`
    * is the padding suggested for each of its edges (viewport.ts): none on an

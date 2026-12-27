@@ -6,10 +6,15 @@ import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import type { Edges } from "../../ui/viewport";
 import { onboardingFont } from "./onboarding-fonts";
-import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage, type PagePlace } from "./onboarding-page";
 
 const CONTENT_GAP = 10;
 const COLUMN_GAP = 16;
+
+const EXPLANATIONS: Record<PagePlace, string> = {
+  onboarding: "Swipe to choose how much of the display windows use; it changes as you go. Tap to continue.",
+  settings: "Swipe to choose how much of the display windows use.",
+};
 
 const DESCRIPTIONS = {
   band: "The stock 288px band, at this height in your view, leaving the rest of it clear.",
@@ -35,6 +40,8 @@ export class DisplayModePage implements OnboardingPage {
     draw: (args) => this.drawRow(args),
   });
 
+  constructor(private readonly place: PagePlace = "onboarding") {}
+
   applies(): boolean {
     return availableLayouts().length > 1;
   }
@@ -53,7 +60,7 @@ export class DisplayModePage implements OnboardingPage {
       image,
       padding,
       "Display mode",
-      "Swipe to choose how much of the display windows use; it changes as you go. Tap to continue.",
+      EXPLANATIONS[this.place],
     ) + CONTENT_GAP;
     const body = onboardingFont("body");
     // TTF widths are fractional; the menu's row images need whole pixels.

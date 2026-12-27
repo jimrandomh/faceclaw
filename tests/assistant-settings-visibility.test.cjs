@@ -74,6 +74,9 @@ function settingsEnv(initialUrl = '', initialModel = 'openai-compatible', glasse
       deleteAsrModel() {}, startAsrModelDownload() {}, onAsrModelStateChanged: () => () => {},
     },
     '../../apps/files/text-viewer': { TextViewerLayer: class {} },
+    '../../apps/onboarding/depth-page': {}, '../../apps/onboarding/display-mode-page': {},
+    '../../apps/onboarding/layout-page': {}, '../../apps/onboarding/text-size-page': {},
+    './setting-page-layer': { settingPageMenuItem: ({ label, description }) => ({ label, description, onSelect() {} }) },
     '../menu': {
       drawRightValueMenuItem() {}, openModalMenu() {},
       submenuItem: label => ({ label, onSelect() {} }),

@@ -16,7 +16,7 @@ import { Menu, type MenuBox, type MenuDrawArgs } from "../../ui/menu-core";
 import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import type { Edges } from "../../ui/viewport";
 import { onboardingFont } from "./onboarding-fonts";
-import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage, type PagePlace } from "./onboarding-page";
 
 const CONTENT_GAP = 10;
 const COLUMN_GAP = 12;
@@ -25,12 +25,20 @@ const ROW_GAP = 2;
 /** Between a size and its "Recommended" note. */
 const NOTE_GAP = 8;
 /**
- * The sizes offered here; Settings has the full range. The smallest is the
- * RayNeo iO's recommended size (ui-fonts.ts defaultUiFontSize).
+ * The sizes offered here, along with the one in use; the font picker has the
+ * full range. The smallest is the RayNeo iO's recommended size (ui-fonts.ts
+ * defaultUiFontSize).
  */
 const MIN_OFFERED_SIZE = 12;
 const MAX_OFFERED_SIZE = 18;
-const SIZE_CHOICES = FONT_SIZE_CHOICES.filter((size) => size >= MIN_OFFERED_SIZE && size <= MAX_OFFERED_SIZE);
+const EXPLANATIONS: Record<PagePlace, string> = {
+  onboarding: "Swipe to choose a size, then tap to continue. The typeface and weight can be changed in Settings.",
+  settings: "Swipe to choose a size, then tap to save.",
+};
+const FIXED_FACE_ADVICE: Record<PagePlace, string> = {
+  onboarding: "To choose a size, pick a different font in Settings > Customization. Tap to continue.",
+  settings: "To choose a size, pick a different font.",
+};
 const RECOMMENDED_NOTE = "Recommended";
 /** Drawn while they fit, so smaller sizes visibly show more words. */
 const PREVIEW_PARAGRAPHS = [
@@ -63,12 +71,15 @@ export class TextSizePage implements OnboardingPage {
     draw: (args) => this.drawSizeRow(args),
   });
 
+  constructor(private readonly place: PagePlace = "onboarding") {}
+
   enter(): void {
     // Re-read on every visit: the face may have changed in Settings meanwhile.
     const selection = getUiFontSelection();
     if (selection.kind === "ttf") {
       const path = installedFontPath(selection.file);
-      const sizes = SIZE_CHOICES.filter((size) => uiFontSizeAllowed(path, size));
+      const sizes = FONT_SIZE_CHOICES.filter((size) =>
+        ((size >= MIN_OFFERED_SIZE && size <= MAX_OFFERED_SIZE) || size === selection.size) && uiFontSizeAllowed(path, size));
       if (sizes.length) {
         this.face = { kind: "sized", file: selection.file, path, sizes };
         // The recommended size the first time; on a return, what was left selected.
@@ -80,6 +91,11 @@ export class TextSizePage implements OnboardingPage {
     this.face = { kind: "fixed", label: selection.kind === "bitmap" ? fontSelectionLabel(selection) : "Terminus" };
   }
 
+  selectCurrent(): void {
+    const selection = getUiFontSelection();
+    if (this.face.kind === "sized" && selection.kind === "ttf") this.sizeMenu.select(nearestIndex(this.face.sizes, selection.size));
+  }
+
   paint(image: GrayImage, focused: boolean, padding: Edges<number>): void {
     // The preview's frame keeps inside the padding of the window's edges.
     const right = image.width - padding.right;
@@ -89,8 +105,7 @@ export class TextSizePage implements OnboardingPage {
         image,
         padding,
         "Text size",
-        `Your UI font, ${this.face.label}, comes in one size. To choose a size, pick a different font in ` +
-          "Settings > Customization. Tap to continue.",
+        `Your UI font, ${this.face.label}, comes in one size. ${FIXED_FACE_ADVICE[this.place]}`,
         3,
       ) + CONTENT_GAP;
       drawPreview(image, getDefaultSmallFont(), { x: padding.left, y: top, width: right - padding.left, height: bottom - top });
@@ -100,7 +115,7 @@ export class TextSizePage implements OnboardingPage {
       image,
       padding,
       "Text size",
-      "Swipe to choose a size, then tap to continue. The typeface and weight can be changed in Settings.",
+      EXPLANATIONS[this.place],
     ) + CONTENT_GAP;
     const body = onboardingFont("body");
     // TTF widths are fractional; the menu's row images need whole pixels.
@@ -148,6 +163,12 @@ export class TextSizePage implements OnboardingPage {
     const noteY = y + Math.round((height - detail.lineHeight) / 2);
     image.drawText(detail, x + PAGE_TEXT_INSET + body.measureText(label) + NOTE_GAP, noteY, RECOMMENDED_NOTE, selected ? 210 : 150);
   }
+}
+
+/** The UI font's size as this page shows it, or a bitmap font's name. */
+export function textSizeLabel(): string {
+  const selection = getUiFontSelection();
+  return selection.kind === "ttf" ? sizeLabel(selection.size) : fontSelectionLabel(selection);
 }
 
 function sizeLabel(size: number): string {
