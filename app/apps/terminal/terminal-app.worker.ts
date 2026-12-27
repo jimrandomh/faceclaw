@@ -65,6 +65,7 @@ import type { KeyEvent } from "../../g2/keyboard/keys";
 import { encodeTerminalKey, terminalScrollbackKey } from "./terminal-keys";
 import { G2MirrorClient, type G2MirrorSession, type G2MirrorState } from "../../native/g2mirror-client";
 import type { TerminalClient } from "./terminal-client";
+import { highlightedChoice } from "./choice-prompt";
 import { TmuxClient, type OpenLineChannel } from "./tmux-client";
 import {
   copyToPhoneClipboard,
@@ -83,6 +84,7 @@ import { onSettingsStoreChanged } from "../../native/settings-store";
 import { clamp } from "../../util/numeric-util";
 import {
   enumSettingMenuItem,
+  terminalAnswerPromptsSetting,
   terminalAutoReconnectSetting,
   terminalDisplayLayoutSetting,
   terminalLaunchPresetsSetting,
@@ -246,6 +248,11 @@ type ViewWindow = BaseWindow & {
   /** Created at the first snapshot, replaced on every resync. */
   scrollback: TerminalScrollback | null;
   attachRequested: boolean;
+  /**
+   * What gestures last sent to a question: the choice the arrows lead to, or
+   * null for Enter, which holds until another frame is submitted.
+   */
+  sentChoice: { target: number | null; atMs: number } | null;
   status: string;
   unsubscribers: Array<() => void>;
   /**
@@ -1146,6 +1153,7 @@ function createViewWindow(
     emulator: new TerminalEmulator(gridCols, gridRows),
     scrollback: null,
     attachRequested: false,
+    sentChoice: null,
     status: "Connecting...",
     unsubscribers: [],
     needsReconnect: false,
@@ -1154,6 +1162,7 @@ function createViewWindow(
   };
   window.unsubscribers.push(
     client.onSnapshot((historyNext, historyOldest, source) => {
+      window.sentChoice = null;
       window.scrollback = new TerminalScrollback(window.emulator, window.gridRows, (before, limit) => {
         client.requestHistory(before, limit);
       });
@@ -1356,27 +1365,87 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
         },
       });
     }
-    items.push(
-      {
-        label: "Send <Enter>",
+    // With the arrows, a program's own menus can be worked from here.
+    for (const [key, label] of SENDABLE_KEYS) {
+      items.push({
+        label,
         onSelect: (ctx) => {
           ctx.stack.pop();
           window.scrollback?.follow();
-          window.client.sendInput("\r");
+          sendKey(window, key);
         },
-      },
-      {
-        label: "Send <Esc>",
-        onSelect: (ctx) => {
-          ctx.stack.pop();
-          window.scrollback?.follow();
-          window.client.sendInput("\u001b");
-        },
-      },
-    );
+      });
+    }
   }
   return items;
 }
+
+type SendableKey = "Enter" | "Escape" | "ArrowUp" | "ArrowDown";
+
+const SENDABLE_KEYS: ReadonlyArray<[SendableKey, string]> = [
+  ["Enter", "Send <Enter>"],
+  ["Escape", "Send <Esc>"],
+  ["ArrowUp", "Send <Up>"],
+  ["ArrowDown", "Send <Down>"],
+];
+
+/** Send a key as the session's terminal would; the arrows depend on the program's cursor-key mode. */
+function sendKey(window: ViewWindow, key: SendableKey): void {
+  const arrowPrefix = window.emulator.applicationCursorKeys() ? "\u001bO" : "\u001b[";
+  const bytes: Record<SendableKey, string> = {
+    Enter: "\r",
+    Escape: "\u001b",
+    ArrowUp: `${arrowPrefix}A`,
+    ArrowDown: `${arrowPrefix}B`,
+  };
+  window.client.sendInput(bytes[key]);
+}
+
+/** The highlighted choice, if what the view shows is the live screen and waits for one that gestures may make. */
+function offeredChoice(window: ViewWindow): number | null {
+  if (!window.scrollback?.following()) return null;
+  const state = window.client.state();
+  if (state.phase !== "attached" || state.readonly) return null;
+  const view = window.scrollback.viewport();
+  const shown = Array.from({ length: window.gridRows }, (_, row) => view.line(row).slice(0, window.gridCols));
+  return highlightedChoice(shown, window.emulator.cursorVisible());
+}
+
+/**
+ * Whether the view would draw exactly the frame it last submitted, so that a
+ * click answers what the wearer was shown. It can't cover the way to the
+ * glasses: they may show a submitted frame some tens of milliseconds later, and
+ * only the main thread hears when one was delivered.
+ */
+function isShowingLatest(window: ViewWindow): boolean {
+  return planesFingerprint(paint(window)) === window.lastSubmittedFingerprint;
+}
+
+/** How long a click waits for the highlight to follow the arrows. After that they did nothing, as at the end of a list. */
+const ARROW_REPLY_MS = 1000;
+
+/** Answer the question on the screen with a gesture's key. False if there is none, and the gesture means what it always does. */
+function answerChoice(window: ViewWindow, key: SendableKey): boolean {
+  const choice = offeredChoice(window);
+  if (choice === null) return false;
+  const sent = window.sentChoice;
+  if (sent?.target === null) return true; // answered, and not redrawn yet
+  const target = sent && Date.now() - sent.atMs < ARROW_REPLY_MS ? sent.target : choice;
+  if (key === "Enter") {
+    if (target !== choice || !isShowingLatest(window)) return true;
+    window.sentChoice = { target: null, atMs: Date.now() };
+  } else {
+    window.sentChoice = { target: target + (key === "ArrowUp" ? -1 : 1), atMs: Date.now() };
+  }
+  sendKey(window, key);
+  return true;
+}
+
+const CHOOSING_KEYS: Partial<Record<InputEvent["type"], SendableKey>> = {
+  "scroll-up": "ArrowUp",
+  "scroll-down": "ArrowDown",
+  click: "Enter",
+};
 
 /**
  * The app's settings (the window menu's Settings submenu). Connections are
@@ -1388,6 +1457,7 @@ function settingsMenuItems(): MenuItem[] {
     terminalFontPickerMenuItem(),
     // Opens the phone text editor; the settings listener repaints its page.
     textSettingMenuItem(terminalLaunchPresetsSetting),
+    toggleSettingMenuItem(terminalAnswerPromptsSetting),
     toggleSettingMenuItem(terminalAutoReconnectSetting),
     toggleSettingMenuItem(terminalWakeOnBellSetting),
   ];
@@ -1440,6 +1510,25 @@ function handleInput(window: TerminalWindow, event: InputEvent, frameId: number)
     handleHubInput(window, event, frameId);
     return;
   }
+  const choosingKey = CHOOSING_KEYS[event.type];
+  if (choosingKey && terminalAnswerPromptsSetting.get()) {
+    // Judge the screen as the program last drew it, not a question already gone.
+    const { emulator } = window;
+    emulator.afterWrites(() => {
+      if (emulator !== window.emulator || windows.get(window.windowId) !== window) {
+        frameTimings.finishFrame(frameId, "discarded: terminal view replaced");
+      } else if (answerChoice(window, choosingKey)) {
+        frameTimings.finishFrame(frameId, "terminal gesture went to a prompt");
+      } else {
+        handleViewGesture(window, event, frameId);
+      }
+    });
+    return;
+  }
+  handleViewGesture(window, event, frameId);
+}
+
+function handleViewGesture(window: ViewWindow, event: InputEvent, frameId: number): void {
   if (event.type === "scroll-up" || event.type === "scroll-down") {
     handleViewScroll(window, event.type === "scroll-up" ? -1 : 1, frameId, "gesture");
     return;
@@ -2530,6 +2619,7 @@ function renderAndSubmit(window: TerminalWindow, inputFrameId: number): void {
       frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws)),
     );
     window.lastSubmittedFingerprint = fingerprint;
+    if (window.kind === "view" && window.sentChoice?.target === null) window.sentChoice = null;
   } catch (error) {
     frameTimings.finishFrame(frameId, "discarded: terminal render failed");
     console.error(`terminal worker render failed: ${error}`);
