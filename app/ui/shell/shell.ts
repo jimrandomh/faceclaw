@@ -1153,8 +1153,13 @@ class Shell {
         this.shellPressReleasedEarly = true;
         return { shell: true, window: false };
       }
-      if (this.activeVoiceLayer || !this.stack.isAtBase() || this.focus !== "window") {
+      if (this.activeVoiceLayer) {
         return { shell: true, window: false };
+      }
+      if (!this.stack.isAtBase() || this.focus !== "window") {
+        // The glasses also report the finger lifting after a swipe. Nothing changed, and a repaint
+        // would send the menu's resting picture, which its slide on the glasses ends on anyway.
+        return { shell: false, window: false };
       }
       const window = this.foregroundWindow();
       if (!window) {

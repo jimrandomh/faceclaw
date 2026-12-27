@@ -143,6 +143,9 @@ export class IosPreviewController {
   private clockMinute = -1
   private shellRenderInProgress = false
   private shellRenderQueued = false
+  /** Whether the queued render is for input, and what lets it start before the last frame is confirmed. */
+  private shellInputQueued = false
+  private endShellRenderWait: (() => void) | null = null
   /** The shell woke; the next shell render unblanks the compositor after submitting. */
   private unblankAfterShellRender = false
   private nextFrameId = 1
@@ -581,14 +584,22 @@ export class IosPreviewController {
   private removeWindowSurface(id: string): void {
     void this.display?.removeSurface(id).then(() => this.schedulePreviewUpdate()).catch(error => this.fail(error))
   }
-  /** Re-render and resubmit the shell surface; one render in flight, at most one queued. */
-  private requestShellRender(): void {
-    if (this.shellRenderInProgress) { this.shellRenderQueued = true; return }
+  /**
+   * Re-render and resubmit the shell surface; one render in flight, at most one queued. A render
+   * `forInput` doesn't wait for the glasses to confirm the frame before it.
+   */
+  private requestShellRender(forInput = false): void {
+    if (this.shellRenderInProgress) {
+      this.shellRenderQueued = true
+      if (forInput) { this.shellInputQueued = true; this.endShellRenderWait?.() }
+      return
+    }
     this.shellRenderInProgress = true
     void (async () => {
       try {
         do {
           this.shellRenderQueued = false
+          this.shellInputQueued = false
           await this.renderShell()
         } while (this.shellRenderQueued)
       } catch (error) { this.fail(error) }
@@ -614,7 +625,15 @@ export class IosPreviewController {
     }
     // Backpressure: the next shell render waits for this one to reach the
     // glasses (the preview target resolves immediately; nothing transmits).
-    await display.waitForFrameFinished(frameId, FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS)
+    // Except for input: the session has its own limit on unconfirmed frames
+    // and keeps only the newest one it hasn't sent.
+    if (!this.shellInputQueued) {
+      await Promise.race([
+        display.waitForFrameFinished(frameId, FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS),
+        new Promise<void>(resolve => { this.endShellRenderWait = resolve }),
+      ])
+      this.endShellRenderWait = null
+    }
     this.schedulePreviewUpdate()
   }
   private allocateFrameId(): number {
@@ -718,8 +737,11 @@ export class IosPreviewController {
         return
       }
     }
-    await shell.receiveInput(event)
-    this.requestShellRender()
+    const outcome = await shell.receiveInput(event)
+    // A release that did nothing needs no repaint (see Shell.receiveInput). Other input can change
+    // chrome without the outcome saying so.
+    if (event.type === 'long-press-release' && !outcome.shell && !outcome.window) return
+    this.requestShellRender(true)
   }
   private async mirrorTap(mirrorNx: number, mirrorNy: number): Promise<void> {
     const { nx, ny } = mirrorToPanelFraction(this.previewCrop, mirrorNx, mirrorNy)
