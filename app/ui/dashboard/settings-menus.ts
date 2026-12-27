@@ -257,9 +257,8 @@ function settingsSections(): SettingsSection[] {
           ...(global.isIOS ? [
             toggleSettingMenuItem(watchVibrateOnInputSetting),
             toggleSettingMenuItem(watchSoundEffectsSetting),
-          ] : [
-            toggleSettingMenuItem(watchCrownClockwiseNextSetting),
-          ]),
+          ] : []),
+          toggleSettingMenuItem(watchCrownClockwiseNextSetting),
           toggleSettingMenuItem(watchCanUnlockSetting),
           toggleSettingMenuItem(watchMirrorAssistantSetting),
         ];

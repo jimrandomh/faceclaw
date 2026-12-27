@@ -13,11 +13,15 @@ enum CrownSensitivity: String, CaseIterable {
         return all[(all.firstIndex(of: self)! + 1) % all.count]
     }
 
-    var digitalCrown: DigitalCrownRotationalSensitivity {
+    /**
+     How far the crown turns for one step, in its value's own units: a full turn is 13 of
+     them at medium sensitivity (measured on a Series 8 with rotateDigitalCrown).
+     */
+    var detent: Double {
         switch self {
-        case .low: return .low
-        case .normal: return .medium
-        case .high: return .high
+        case .low: return 3
+        case .normal: return 2
+        case .high: return 1.25
         }
     }
 }

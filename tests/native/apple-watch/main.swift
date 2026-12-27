@@ -1,5 +1,5 @@
 // Exercises the watch app's platform-independent logic on the Mac: the gesture
-// state machine, the wire format and the pad's status line.
+// state machine, the crown's steps, the wire format and the pad's status line.
 import Foundation
 
 var failures = 0
@@ -126,6 +126,42 @@ do {
     check(h.events == [.press, .longPressStart, .longPressEnd, .press], "a lost touch-up is recovered: \(h.events)")
 }
 
+// MARK: - Crown
+
+/** Turns the dial at `rate` detents a second for `seconds`, reported at the display's rate; the steps it made. */
+func turn(_ dial: inout CrownDial, rate: Double, seconds: TimeInterval, from start: TimeInterval) -> [Int] {
+    let frame = 1.0 / 60
+    return (0..<Int((seconds / frame).rounded())).map { dial.turned(by: rate * frame, at: start + Double($0) * frame) }.filter { $0 != 0 }
+}
+
+do {
+    var dial = CrownDial()
+    check(turn(&dial, rate: 5, seconds: 2, from: 0) == Array(repeating: 1, count: 10), "one step per detent")
+    check(turn(&dial, rate: -5, seconds: 1, from: 2) == Array(repeating: -1, count: 5), "and as many back")
+}
+
+do {
+    // Too fast to follow: steps come at their limit, and none are left over once the crown stops.
+    var dial = CrownDial()
+    let steps = turn(&dial, rate: 60, seconds: 1, from: 0).count
+    check((8...Int(1 / CrownDial.minStepGap)).contains(steps), "a fast twirl is limited: \(steps)")
+    check(dial.turned(by: 0.001, at: 1.5) == 0, "nothing queued")
+}
+
+do {
+    var dial = CrownDial()
+    check(dial.turned(by: 0.9, at: 0) == 0 && dial.turned(by: 0.2, at: 1) == 0, "a half-turned detent is forgotten at rest")
+    check(dial.turned(by: -0.9, at: 1.1) == 0, "and when turning back")
+}
+
+do {
+    // The value wraps at the ends of its range, which isn't a turn all the way back.
+    let detent = 2.0, end = CrownDial.detentsEachWay * detent
+    check(abs(CrownDial.detents(from: end - 1, to: -end + 1, detent: detent) - 1) < 1e-9, "forward over the end")
+    check(abs(CrownDial.detents(from: -end + 1, to: end - 1, detent: detent) + 1) < 1e-9, "back over the start")
+    check(CrownDial.detents(from: 4, to: 10, detent: detent) == 3, "within the range")
+}
+
 // MARK: - Wire format
 
 do {
@@ -134,7 +170,7 @@ do {
      "screenOn":true,"locked":false,"worn":null,"listening":false,"battery":78,"charging":false,"silentMode":false,
      "caseBattery":64,"caseCharging":null,"foreground":{"appId":"music","title":"Music"},
      "windows":[{"windowId":"w1","title":"Music","appId":"music","focused":true,"closeable":false,"acceptsText":true}],
-     "apps":[{"appId":"timer","title":"Timer"}],"remoteEnabled":true,"vibrateOnInput":false,"soundEffects":true,"canUnlock":false,
+     "apps":[{"appId":"timer","title":"Timer"}],"remoteEnabled":true,"vibrateOnInput":false,"soundEffects":true,"canUnlock":false,"crownClockwiseNext":true,
      "mirrorAssistant":true,"assistantAvailable":true}
     """
     let state = PhoneState.parse(json, updatedAt: 42)
@@ -145,7 +181,7 @@ do {
     check(state?.foreground == AppEntry(appId: "music", title: "Music"), "foreground")
     check(state?.windows.first?.acceptsText == true && state?.windows.first?.closeable == false, "window flags")
     check(state?.apps.map(\.appId) == ["timer"], "apps")
-    check(state?.vibrateOnInput == false && state?.soundEffects == true && state?.canUnlock == false, "settings")
+    check(state?.vibrateOnInput == false && state?.soundEffects == true && state?.canUnlock == false && state?.crownClockwiseNext == true, "settings")
     check(state?.updatedAt == 42, "updatedAt")
 }
 
@@ -154,6 +190,7 @@ do {
     let state = PhoneState.parse("{\"battery\":140,\"unknownField\":[1,2]}", updatedAt: 0)
     check(state?.battery == nil, "out-of-range percentage is unknown")
     check(state?.remoteEnabled == true && state?.canUnlock == true, "permissive defaults")
+    check(state?.crownClockwiseNext == false, "clockwise is previous by default")
     check(state?.vibrateOnInput == true && state?.soundEffects == false, "feedback defaults")
     check(state?.phase == "disconnected" && state?.takesInput == false, "disconnected default")
     check(PhoneState.parse("not json", updatedAt: 0) == nil, "garbage is rejected")

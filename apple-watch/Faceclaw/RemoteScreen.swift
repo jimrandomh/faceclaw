@@ -3,7 +3,7 @@ import SwiftUI
 /**
  The touchpad. The whole screen is the pad: tap = select, double-tap = back, hold
  = long press (released when the finger lifts), tap then hold = the app's menu,
- swipes in four directions = spatial navigation, crown = plain scrolling. An upward
+ swipes in four directions = spatial navigation, crown = one item at a time. An upward
  swipe that begins at the bottom edge reveals the otherwise-hidden action buttons.
  */
 struct RemoteScreen: View {
@@ -27,6 +27,7 @@ struct RemoteScreen: View {
     }
 
     var body: some View {
+        let detent = prefs.crownSensitivity.detent
         GeometryReader { geometry in
             ZStack {
                 padSurface
@@ -45,17 +46,16 @@ struct RemoteScreen: View {
         .focusEffectDisabled()
         .digitalCrownRotation(
             $crownValue,
-            from: -Self.crownRange,
-            through: Self.crownRange,
-            by: 1,
-            sensitivity: prefs.crownSensitivity.digitalCrown,
+            from: -CrownDial.detentsEachWay * detent,
+            through: CrownDial.detentsEachWay * detent,
+            by: detent,
+            sensitivity: .medium,
             isContinuous: true,
             isHapticFeedbackEnabled: prefs.haptics
         )
         .digitalCrownAccessory(.hidden)
         .onChange(of: crownValue) { old, new in
-            // The short way round, for when the value wrapped.
-            pad.crownTurned(by: (new - old).remainder(dividingBy: 2 * Self.crownRange))
+            pad.crownTurned(by: CrownDial.detents(from: old, to: new, detent: detent))
         }
         // A touch-up also clears this, which arrives late enough to fall inside the next
         // touch of a quick double-tap; the pad checks which touch it's being told about.
@@ -178,13 +178,6 @@ struct RemoteScreen: View {
         Haptics(prefs: prefs).click()
         link.sendText(trimmed)
     }
-
-    /**
-     The value wraps, so this only has to exceed any single turn. Keep it small: watchOS
-     uses memory for every detent in the range, and with a million each way the first turn
-     took 315 MB and got the app killed.
-     */
-    private static let crownRange = 100.0
 }
 
 private struct TrayButton: View {

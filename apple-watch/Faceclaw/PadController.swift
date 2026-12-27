@@ -20,7 +20,7 @@ final class PadController {
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var longPressSent = false
     @ObservationIgnored private var touchStartedAt: Date?
-    @ObservationIgnored private var crownRemainder = 0.0
+    @ObservationIgnored private var crown = CrownDial()
     /** Pad height in points, for the edge-reveal zone. */
     @ObservationIgnored var padHeight: CGFloat = 200
 
@@ -168,20 +168,16 @@ final class PadController {
     // MARK: - Crown
 
     /** A crown turn, in detents; positive is clockwise seen from the crown's end. */
-    func crownTurned(by delta: Double) {
-        crownRemainder += delta
-        let steps = Int(crownRemainder.rounded(.towardZero))
-        guard steps != 0 else { return }
-        crownRemainder -= Double(steps)
-        // Clockwise moves to the previous item.
-        let gesture: RingGesture = steps > 0 ? .scrollUp : .scrollDown
+    func crownTurned(by detents: Double) {
+        let step = crown.turned(by: detents, at: now())
+        guard step != 0 else { return }
+        let isNext = (step > 0) == (link.state?.crownClockwiseNext ?? false)
+        let gesture: RingGesture = isNext ? .scrollDown : .scrollUp
         guard gestureAllowed(gesture) else { return }
-        // Capped low: a fast twirl otherwise outruns the display. The crown's
-        // own detent haptics are the feedback, so there's no buzz here.
-        link.sendGesture(gesture, steps: min(abs(steps), Self.maxCrownSteps))
+        // The crown's own detent haptics are the feedback, so there's no buzz here.
+        link.sendGesture(gesture)
     }
 
     static let edgeRevealZone: CGFloat = 28
     static let buttonTrayHeight: CGFloat = 56
-    private static let maxCrownSteps = 2
 }
