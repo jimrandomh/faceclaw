@@ -134,11 +134,11 @@ test('iOS phone battery distinguishes unknown, charging, full and unplugged read
   device.batteryLevel = 0; device.batteryState = 1;
   assert.deepEqual({ ...api.readPhoneBatteryState() }, { battery: 0, charging: false });
 });
-test('settings changes propagate between iOS worker isolates once, including after a getter read', () => {
+test('settings changes propagate between iOS worker isolates once, including after a getter read', async () => {
   const store = new Map(), ticks = new Set(), tasks = [];
   const ApplicationSettings = { getString: (k, d) => store.get(k) ?? d, getBoolean: (k, d) => store.get(k) ?? d,
     setString: (k, v) => store.set(k, v), setBoolean: (k, v) => store.set(k, v), hasKey: k => store.has(k) };
-  const context = { require: () => ({ ApplicationSettings }), setTimeout: fn => tasks.push(fn),
+  const context = { require: () => ({ ApplicationSettings }), NSThread: { isMainThread: true }, setTimeout: fn => tasks.push(fn),
     setInterval: fn => { ticks.add(fn); return fn; }, clearInterval: fn => ticks.delete(fn) };
   const main = load('app/native/settings-store.ios.ts', context), worker = load('app/native/settings-store.ios.ts', context);
   const seenMain = [], seenWorker = [];
@@ -146,6 +146,7 @@ test('settings changes propagate between iOS worker isolates once, including aft
   const offWorker = worker.onSettingsStoreChanged(k => seenWorker.push(k));
   main.getStringSetting('terminal.connections', '[]'); worker.getStringSetting('terminal.connections', '[]');
   main.setStringSetting('terminal.connections', '["test"]');
+  await null; // the worker isolate's next turn
   assert.equal(worker.getStringSetting('terminal.connections', '[]'), '["test"]');
   const flush = () => { for (const tick of ticks) tick(); while (tasks.length) tasks.shift()(); };
   flush(); flush();
