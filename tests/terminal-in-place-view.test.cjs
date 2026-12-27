@@ -429,6 +429,15 @@ test('a repeated tap before the shell answers starts one view', () => {
   assert.equal(t.clients.length, 2);
 });
 
+test('text for a session that lost its connection is not dropped in silence', async () => {
+  const t = hubShowingSession(), client = t.clients[1];
+  client.stopped = true;
+  t.send({ type: 'text-input', windowId: HUB, text: 'ls' });
+  assert.deepEqual(client.sent, []);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(t.lastFrame().texts.some((text) => text?.includes('Not sent')), t.lastFrame().texts.join('|'));
+});
+
 test('text input reaches the session shown in place', () => {
   const t = hubShowingSession();
   t.send({ type: 'text-input', windowId: HUB, text: 'ls' });

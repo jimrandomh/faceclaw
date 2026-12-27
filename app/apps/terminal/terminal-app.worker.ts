@@ -139,6 +139,7 @@ const DEVICE_NAME = "Faceclaw G2";
 const RENDER_COALESCE_MS = 33;
 // Bound allocations for grids announced by another viewer or a tmux pane.
 const MAX_STREAM_DIMENSION = 1024;
+const NOT_SENT_STATUS = "Not sent: the session is not connected.";
 // Auto-reconnect backoff: doubles per failed attempt, resets on success.
 const RECONNECT_MIN_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
@@ -476,6 +477,11 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
       // Enter ("\r") after a wrapper-side pause so paste-detecting apps
       // (e.g. Claude Code) submit instead of inserting a newline.
       if (window && window.kind === "view") {
+        if (window.client.state().phase !== "attached") {
+          window.status = NOT_SENT_STATUS;
+          scheduleRender(window);
+          break;
+        }
         if (window.scrollback && !window.scrollback.following()) {
           window.scrollback.follow();
           scheduleRender(window);
