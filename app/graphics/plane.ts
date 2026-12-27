@@ -70,7 +70,13 @@ export function flattenPlanes(
     // Baking first (rather than bitBlt's glyph carry-over) is what enforces
     // the plane ordering: the next plane's raster must be able to cover this
     // plane's glyphs.
-    target.bitBlt(plane.image.withDrawsBaked(), plane.x, plane.y, { transparentZero: true });
+    const baked = plane.image.withDrawsBaked();
+    // An overlay is mostly transparent: blend only the part with ink.
+    const ink = baked.rasterBounds();
+    if (ink) {
+      target.bitBlt(baked, (plane.x | 0) + ink.x, (plane.y | 0) + ink.y,
+        { sx: ink.x, sy: ink.y, width: ink.width, height: ink.height, transparentZero: true });
+    }
   }
   return target;
 }
@@ -104,15 +110,12 @@ export function flattenPlanesWithDraws(
     if (plane.depth) {
       // Keep the whole menu off the screen buffer, including its black background.
       const raster = rasters[index]!;
-      let left = raster.width, top = raster.height, right = -1, bottom = -1;
-      for (let y = 0; y < raster.height; y++) for (let x = 0; x < raster.width; x++) if (raster.pixels[y*raster.width+x]) {
-        left = Math.min(left,x); top = Math.min(top,y); right = Math.max(right,x); bottom = Math.max(bottom,y);
-      }
-      if (right >= left) {
-        const crop = new GrayImage(right-left+1,bottom-top+1);
-        for(let y=0;y<crop.height;y++) crop.pixels.set(raster.pixels.subarray((y+top)*raster.width+left,(y+top)*raster.width+right+1),y*crop.width);
+      const ink = raster.rasterBounds();
+      if (ink) {
+        const crop = new GrayImage(ink.width, ink.height);
+        crop.bitBlt(raster, -ink.x, -ink.y);
         const dimUnderneath = (plane.dimUnderneath ?? 1) < 1 ? plane.dimUnderneath : undefined;
-        retained.push({ kind: "image", source: crop, x: left, y: top,
+        retained.push({ kind: "image", source: crop, x: ink.x, y: ink.y,
           presentation: { mode: "masked-image", depth: plane.depth, ...(dimUnderneath === undefined ? {} : { dimUnderneath }) } });
       }
     }
