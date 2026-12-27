@@ -40,8 +40,10 @@ const load = appLoader({
 const { visualLine, keepDirection, paragraphDirection } = load('graphics/rtl-text');
 const { bidiLevels, containsRtl, visualOrder } = load('graphics/bidi');
 const { TtfFont } = load('graphics/ttf-font');
+const { getFont } = load('graphics/bdffont');
 const { GrayImage } = load('graphics/image');
 const { lineLeft, truncateText, wrapText } = load('graphics/textwrap');
+const { drawRtlGridRow, layoutRtlRow, rtlScreenColumn } = load('apps/terminal/rtl-row');
 const { wrapTranscribeText } = load('apps/transcribe/transcript-model');
 
 const isRtlLine = (line) => paragraphDirection(line) === 'rtl';
@@ -204,6 +206,44 @@ test('a transcript keeps its direction as words come in', () => {
     assert.ok(lines.every((line) => isRtlLine(line) && font.measureText(line) <= 150));
   }
   assert.deepEqual(wrapTranscribeText((line) => font.measureText(line), 'سلام\nhello', 150), ['سلام', 'hello']);
+});
+
+const cells = (row) => {
+  const line = [];
+  for (const { column, characters } of layoutRtlRow(row).pieces) characters.forEach(({ codePoint }, i) => { line[column + i] = plain(String.fromCodePoint(codePoint)); });
+  return line;
+};
+
+test('a terminal row keeps its frame, its columns and its prompt', () => {
+  const row = '│ > سیب است  42K │';
+  const line = cells(row);
+  assert.equal(line[0], '│');
+  assert.equal(line[2], '>');
+  assert.equal(line.slice(13, 16).join(''), '42K');
+  assert.equal(line[17], '│');
+  const [last, first] = layoutRtlRow(row).pieces.filter(({ arabic }) => arabic);
+  assert.deepEqual([last.column, last.columns, first.column, first.columns], [4, 3, 8, 3]);
+});
+
+test('the terminal cursor shows on the letter it is on', () => {
+  assert.equal(rtlScreenColumn('ls -la', 3), 3);
+  assert.equal(rtlScreenColumn('> سیب', 2), 4);
+  assert.equal(rtlScreenColumn('> سیب', 4), 2);
+  assert.equal(rtlScreenColumn('> سیب', 5), 5, 'past the text');
+  // Lam-alef is drawn as one but has two cells.
+  assert.equal(rtlScreenColumn('سلام', 1), 2);
+  assert.equal(rtlScreenColumn('سلام', 2), 1);
+});
+
+test('terminal letters stay on the grid and Farsi stays in its cells', () => {
+  const terminus = getFont('terminus12'), image = new GrayImage(300, 12), CELL = 6;
+  drawRtlGridRow(image, terminus, CELL, 0, 'ls "سیب است" ok', 200);
+  for (const { glyph, x } of glyphs(image)) {
+    if (glyph.coverage) assert.ok(x >= 4 * CELL - CELL / 2 && x + glyph.advance <= 11 * CELL + CELL, 'word in its room');
+    else assert.equal(x % CELL, 0);
+  }
+  const letters = glyphs(image).filter(({ glyph }) => !glyph.coverage).map(({ glyph, x }) => [String.fromCodePoint(glyph.encoding), x / CELL]);
+  assert.deepEqual(letters, [['l', 0], ['s', 1], ['"', 3], ['"', 11], ['o', 13], ['k', 14]]);
 });
 
 test('a link in a Farsi document stands where the line puts it', () => {

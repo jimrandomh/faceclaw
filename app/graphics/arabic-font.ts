@@ -72,7 +72,11 @@ export class ArabicFace {
   private readonly advances = new Map<number, number>();
   private readonly words = new Map<string, Glyph>();
 
-  private constructor(private readonly path: string, private readonly largeSize: number, private readonly largeAscent: number) {}
+  private constructor(private readonly path: string, readonly sizePx: number, private readonly largeAscent: number) {}
+
+  private get largeSize(): number {
+    return this.sizePx * OVERSAMPLE;
+  }
 
   /** The face for the words in an installed font's text: the font's own letters when it has them. Null when it can't be loaded. */
   static forFont(fontPath: string, sizePx: number): ArabicFace | null {
@@ -91,15 +95,23 @@ export class ArabicFace {
     if (face === undefined) {
       face = null;
       try {
-        const largeSize = sizePx * OVERSAMPLE;
-        const ascent = parseInt(String(fontRenderer.getFontMetrics(path, largeSize)), 10);
-        if (Number.isFinite(ascent)) face = new ArabicFace(path, largeSize, ascent);
+        const ascent = parseInt(String(fontRenderer.getFontMetrics(path, sizePx * OVERSAMPLE)), 10);
+        if (Number.isFinite(ascent)) face = new ArabicFace(path, sizePx, ascent);
       } catch (error) {
         console.warn(`Arabic font failed to load: ${error}`);
       }
       ArabicFace.faces.set(key, face);
     }
     return face;
+  }
+
+  /** The next size down. */
+  smaller(): ArabicFace | null {
+    return ArabicFace.load(this.path, this.sizePx - 1);
+  }
+
+  widthOf(characters: readonly LineCharacter[]): number {
+    return characters.reduce((width, { codePoint }) => width + this.advanceOf(codePoint), 0);
   }
 
   advanceOf(codePoint: number): number {

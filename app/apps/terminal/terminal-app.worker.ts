@@ -58,6 +58,8 @@ import {
   TERMINAL_SESSIONS_STATE_KEY,
   type TerminalSessionsSnapshot,
 } from "./session-list";
+import { drawRtlGridRow, rtlScreenColumn } from "./rtl-row";
+import { containsRtl } from "../../graphics/bidi";
 import * as frameTimings from "../../native/frame-timings";
 import { getActiveDisplay } from "../../native/active-display";
 import { GESTURE_DOUBLE_CLICK, type InputEvent } from "../../ui/gestures";
@@ -2417,6 +2419,7 @@ function drawGridRow(
   text: string,
   value: number,
 ): void {
+  if (containsRtl(text)) return drawRtlGridRow(image, font, cellWidth, rowY, text, value);
   let col = 0;
   for (const char of text) {
     const codePoint = char.codePointAt(0) ?? 32;
@@ -2442,7 +2445,8 @@ function paintView(window: ViewWindow): GrayImage {
   const view = window.scrollback.viewport();
   const cursorScreenRow = view.cursor;
   if (cursorScreenRow >= 0 && cursorScreenRow < rows) {
-    image.fillRect(window.emulator.cursorCol() * window.cellWidth, cursorScreenRow * window.cellHeight, window.cellWidth, window.cellHeight, 70);
+    const cursorColumn = rtlScreenColumn(view.line(cursorScreenRow), window.emulator.cursorCol());
+    image.fillRect(cursorColumn * window.cellWidth, cursorScreenRow * window.cellHeight, window.cellWidth, window.cellHeight, 70);
   }
 
   // Stale content stays visible across a disconnect, so flag it: a status
