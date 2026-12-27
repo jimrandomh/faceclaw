@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { CLIENT_ID, fakeFetch, fakeSettings, fakeTimers, load, loadSpotify, plain, playbackBody, signedIn, tokens, track } = require('./helpers/spotify.cjs');
 
 test('the Web API client parses playback, retries a 401 with a fresh token and names player errors', async () => {
@@ -425,6 +427,11 @@ test('the assistant offers Spotify search-and-play once signed in and refreshes 
   assert.deepEqual(plain(searches), [['discovery', 'album'], ['x', 'track']]);
   assert.equal((await tool.handler({ query: 'fail' })).error, 'No device');
   assert.equal((await tool.handler({ query: '  ' })).ok, false);
+});
+
+test('the README gives the redirect URI the app listens on', () => {
+  const { auth } = loadSpotify();
+  assert.ok(fs.readFileSync(path.join(__dirname, '../README.md'), 'utf8').includes(`\`${auth.SPOTIFY_REDIRECT_URI}\``));
 });
 
 test('a song from an artist page plays by itself, since Spotify starts only albums and playlists at a song', () => {

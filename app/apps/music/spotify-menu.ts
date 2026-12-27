@@ -27,9 +27,9 @@ const SETUP_HELP = [
   "Others can sign in with your client ID once you add their Spotify email under User Management in the dashboard (up to five people).",
 ].join("\n");
 
-/** The Music app menu's Spotify row: sign in, sign out, client ID, setup help. */
-export function spotifyMenuItem(service: SpotifyService): MenuItem {
-  return submenuItem("Spotify", (ctx) => ctx.stack.push(new SpotifyMenuLayer(service)), {
+/** The Spotify row of the Music and Spotify apps' menus: sign in, sign out, client ID, setup help. */
+export function spotifyMenuItem(service: SpotifyService, label = "Spotify"): MenuItem {
+  return submenuItem(label, (ctx) => ctx.stack.push(new SpotifyMenuLayer(service)), {
     description: global.isIOS
       ? "Sign in to Spotify to show and control it from the glasses."
       : "Optional: sign in to Spotify to browse its library and play from it by voice.",
@@ -41,7 +41,7 @@ export function spotifyMenuItem(service: SpotifyService): MenuItem {
  * which change asynchronously. A WindowMenuLayer, so the shell's system menu
  * closes it like the window menu it opens from.
  */
-class SpotifyMenuLayer extends WindowMenuLayer {
+export class SpotifyMenuLayer extends WindowMenuLayer {
   private unsubscribe: (() => void) | null = null;
 
   constructor(private readonly service: SpotifyService) {
