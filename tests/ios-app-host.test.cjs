@@ -268,7 +268,7 @@ test('iOS configures an in-process surface before submitting constructor-trigger
   controller.communicator = null;
   controller.previewTarget = {
     async configureSurface(id) { surfaces.add(id); }, async setSurfaceVisible() {},
-    async removeSurface(id) { surfaces.delete(id); },
+    async removeSurface(id) { surfaces.delete(id); }, isSurfaceCurrent: () => false,
     async submitSurfaceFrame(id, pixels) { assert.ok(surfaces.has(id), `unconfigured ${id}`); submitted.push([...pixels]); },
   };
   let plumbing, early;

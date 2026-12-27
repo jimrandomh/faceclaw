@@ -5,6 +5,7 @@ import { File, knownFolders, path, type ImageSource } from "@nativescript/core";
 import { REQUIRED_FACECLAW_FIRMWARE_VERSION, type FirmwareInfo } from "../g2/firmware-compat";
 import { type CompassEvent } from "./compass-types";
 import { type ImuReading } from "./imu-types";
+import { JavaCallQueue } from "./java-call-queue";
 import { fromData, toData } from "./kotlin-data";
 import { previewPixels } from "./ios-graphics";
 import { iosBluetooth } from "./ios-bluetooth";
@@ -221,8 +222,8 @@ export class FaceclawCommunicatorBridge {
   private readonly communicator: any;
   private readonly listenerProxy: SessionListener;
   private ancsProxy: AncsListener | null = null;
-  private nativeCallQueue: Promise<void> = Promise.resolve();
-  private queuedNativeCalls = 0;
+  // No call here merges its composite into the next one, so there is never one to flush.
+  private readonly nativeCalls = new JavaCallQueue(() => {});
   // Surfaces Kotlin holds, as of the queued call now running (see hasNativeSurface).
   private readonly nativeSurfaces = new Set<string>();
   private readonly frameMetricWaiters = new Set<(metrics: FrameMetrics) => void>();
@@ -362,30 +363,9 @@ export class FaceclawCommunicatorBridge {
     }, 0);
   }
 
-  /** Same FIFO as the Android bridge: native calls stay ordered; the fast path skips a task hop when idle. */
-  private enqueueNativeCall<T>(operation: () => T, inlineWhenIdle = false): Promise<T> {
-    if (inlineWhenIdle && this.queuedNativeCalls === 0) {
-      try {
-        return Promise.resolve(operation());
-      } catch (error) {
-        return Promise.reject(error);
-      }
-    }
-    this.queuedNativeCalls++;
-    const run = () =>
-      new Promise<T>((resolve, reject) => {
-        setTimeout(() => {
-          this.queuedNativeCalls--;
-          try {
-            resolve(operation());
-          } catch (error) {
-            reject(error);
-          }
-        }, 0);
-      });
-    const result = this.nativeCallQueue.then(run, run);
-    this.nativeCallQueue = result.then(() => undefined, () => undefined);
-    return result;
+  /** Same FIFO as the Android bridge (see JavaCallQueue.enqueue): native calls stay ordered. */
+  private enqueueNativeCall<T>(operation: () => T, inlineWhenIdle = false, preservesSurfaces = false): Promise<T> {
+    return this.nativeCalls.enqueue(operation, inlineWhenIdle, preservesSurfaces);
   }
 
   // ----- listeners -------------------------------------------------------------------
@@ -651,7 +631,7 @@ export class FaceclawCommunicatorBridge {
   async setSurfaceVisible(id: string, visible: boolean): Promise<void> {
     await this.enqueueNativeCall(() => {
       if (this.hasNativeSurface(id, "setSurfaceVisible")) this.communicator.setSurfaceVisibleIdVisible(id, Boolean(visible));
-    });
+    }, false, true);
   }
 
   async setSurfaceDepth(id: string, depth: number): Promise<void> {
@@ -664,12 +644,10 @@ export class FaceclawCommunicatorBridge {
     await this.enqueueNativeCall(() => { this.communicator.setScreenBlankedBlanked(Boolean(blanked)); });
   }
 
-  /**
-   * See the Android bridge. Not wired to the shared compositor's check on iOS
-   * yet, so every repaint is submitted as before.
-   */
-  isSurfaceCurrent(_surfaceId: string, _fingerprint: string): boolean {
-    return false;
+  /** See the Android bridge. */
+  isSurfaceCurrent(surfaceId: string, fingerprint: string): boolean {
+    if (this.nativeCalls.surfaceChangesQueued) return false;
+    return Boolean(this.communicator.isSurfaceCurrentSurfaceIdFingerprint(surfaceId, fingerprint));
   }
 
   async submitSurfaceFrame(

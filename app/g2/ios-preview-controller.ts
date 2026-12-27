@@ -562,6 +562,7 @@ export class IosPreviewController {
     // The window can close (removing its surface) while this frame waits.
     if (!display || !live()) return
     const fingerprint = planesFingerprint(planes)
+    if (display.isSurfaceCurrent(id, fingerprint)) return
     const { image, draws } = flattenPlanesWithDraws(planes)
     await display.submitSurfaceFrame(id, image.pixels, { x: 0, y: 0, width: image.width, height: image.height },
       fingerprint, -1, 0, prepareFrameDraws(draws))

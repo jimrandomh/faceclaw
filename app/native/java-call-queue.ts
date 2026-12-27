@@ -7,7 +7,7 @@
 export const MAX_MERGED_COMPOSITES = 8;
 
 /**
- * Orders the Android bridge's calls into Java (FaceclawCommunicatorBridge),
+ * Orders the bridge's calls into Java, or into Kotlin on iOS (FaceclawCommunicatorBridge),
  * each in a task of its own so that a slow one yields to the main looper
  * first.
  */
