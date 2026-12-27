@@ -5,12 +5,14 @@ import SwiftUI
  = long press (released when the finger lifts), tap then hold = the app's menu,
  swipes in four directions = spatial navigation, crown = plain scrolling. An upward
  swipe that begins at the bottom edge reveals the otherwise-hidden action buttons.
+ The hand button lets the forearm move and the fingers select (see HandControl).
  */
 struct RemoteScreen: View {
     let link: PhoneLink
     let prefs: WatchPrefs
     let open: (Destination) -> Void
 
+    @Environment(HandControl.self) private var hand
     @Environment(\.isLuminanceReduced) private var isDimmed
     @Environment(\.scenePhase) private var scenePhase
     @State private var pad: PadController
@@ -33,6 +35,7 @@ struct RemoteScreen: View {
                 primaryActionShortcut
                 clockAndStatus.allowsHitTesting(false)
                 if pad.controlsVisible && !isDimmed { tray }
+                if AirGestures.isAvailable { handSwitch }
             }
             .onChange(of: geometry.size.height, initial: true) { _, height in pad.padHeight = height }
         }
@@ -43,6 +46,7 @@ struct RemoteScreen: View {
         .focusable(true)
         .focused($crownFocused)
         .focusEffectDisabled()
+        .onChange(of: crownValue) { _, _ in hand.watchTouched() }
         .digitalCrownRotation(
             $crownValue,
             from: -Self.crownRange,
@@ -77,8 +81,14 @@ struct RemoteScreen: View {
                     .updating($touchStart) { value, state, _ in
                         if state == nil { state = value.time }
                     }
-                    .onChanged { pad.touchChanged(start: $0.startLocation, location: $0.location, time: $0.time) }
-                    .onEnded { pad.touchEnded(location: $0.location) }
+                    .onChanged {
+                        pad.touchChanged(start: $0.startLocation, location: $0.location, time: $0.time)
+                        hand.watchTouched()
+                    }
+                    .onEnded {
+                        pad.touchEnded(location: $0.location)
+                        hand.watchTouched()
+                    }
             )
             .accessibilityIdentifier("pad")
     }
@@ -93,7 +103,8 @@ struct RemoteScreen: View {
         if #available(watchOS 11.0, *) {
             Button("Select") { pad.click() }
                 .buttonStyle(.plain)
-                .handGestureShortcut(.primaryAction)
+                // Hand control reads the same pinches.
+                .handGestureShortcut(.primaryAction, isEnabled: !hand.isOn)
                 .frame(width: 1, height: 1)
                 .opacity(0.01)
                 .allowsHitTesting(false)
@@ -120,7 +131,12 @@ struct RemoteScreen: View {
                         .font(.headline)
                         .foregroundStyle(statusColor(status.tone))
                         .accessibilityIdentifier("padStatus")
-                    if let detail = status.detail {
+                    if let read = hand.justRead?.label {
+                        Label(read.text, systemImage: read.symbol)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .accessibilityIdentifier("handRead")
+                    } else if let detail = status.detail ?? handHint {
                         Text(detail)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -133,6 +149,29 @@ struct RemoteScreen: View {
                 .transition(.opacity)
             }
         }
+    }
+
+    /** On the pad itself, so that whether the hand counts is never a question. */
+    private var handSwitch: some View {
+        Button { hand.toggle() } label: {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(hand.isOn ? .black : .gray)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(hand.isOn ? Color.white : Color(white: 0.15)))
+        }
+        .buttonStyle(.plain)
+        .opacity(isDimmed && !hand.isOn ? 0 : 1)
+        .accessibilityLabel("Hand control")
+        .accessibilityValue(hand.isOn ? "On" : "Off")
+        .accessibilityIdentifier("handControl")
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var handHint: String? {
+        guard hand.isListening, let state = link.state else { return nil }
+        return state.screenOn ? "Flick or tilt, pinch to select" : "Pinch twice to wake"
     }
 
     private func statusColor(_ tone: StatusTone) -> Color {

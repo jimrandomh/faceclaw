@@ -44,6 +44,7 @@ final class PhoneLink: NSObject {
         var path: String
         var json: String
         var seq: Int64
+        /** Failing to deliver it is nobody's concern. */
         var quiet: Bool
     }
 
@@ -100,8 +101,18 @@ final class PhoneLink: NSObject {
 
     // MARK: - Outbound
 
-    func sendGesture(_ gesture: RingGesture, steps: Int = 1) {
-        send(WirePath.input, ["gesture": gesture.rawValue, "steps": steps])
+    /**
+     `byHand`: made in the air (see HandControl). The phone drops those that arrive late or while
+     something else is being used, and one that gets lost is no reason to buzz.
+     */
+    func sendGesture(_ gesture: RingGesture, steps: Int = 1, byHand: Bool = false) {
+        var body: [String: Any] = ["gesture": gesture.rawValue, "steps": steps]
+        if byHand {
+            // Keep in sync with BY_HAND in app/g2/wear-remote.ts.
+            body["by"] = "hand"
+            body["at"] = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+        send(WirePath.input, body, quiet: byHand && gesture != .longPressRelease)
     }
 
     /**
@@ -147,8 +158,8 @@ final class PhoneLink: NSObject {
         let message = Outgoing(path: path, json: json, seq: seq, quiet: quiet)
         if session.activationState == .activated && session.isReachable {
             transmit(message)
-        } else if quiet {
-            // Only state requests are quiet, and reachability returning sends a fresh one.
+        } else if path == WirePath.stateRequest {
+            // Reachability returning sends a fresh one.
         } else {
             hold(message)
         }
@@ -176,8 +187,9 @@ final class PhoneLink: NSObject {
 
     private func expireHeld() {
         heldExpiry = nil
-        guard !held.isEmpty else { return }
+        let isMissed = held.contains { !$0.quiet }
         held = []
+        guard isMissed else { return }
         showNotice(link.phoneAppInstalled ? "The phone is out of range." : "Faceclaw isn't installed on the phone.", isError: true)
     }
 

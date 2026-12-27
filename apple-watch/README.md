@@ -19,6 +19,25 @@ standalone app: without Faceclaw on the iPhone it only tells you to install it.
 | swipe ↑ ↓ ← → | **spatial navigation**: the launcher moves one app by a row or a column, the settings panel moves between its columns and down its lists, the sidebar moves up and down, Music skips tracks. Right goes *into* things and left comes back *out*. Anywhere without a spatial meaning, up/down scroll, right selects and left goes back. One step per swipe. |
 | turn the crown | previous / next; clockwise is previous. Don't count on it: on a real watch the crown has triggered watchOS's own actions instead of reaching the app. Sensitivity is in the watch's own settings. |
 | the Double Tap hand gesture (Series 9, Ultra 2, SE 3 and later, watchOS 11) | select |
+| the hand button, top left | hand control on or off, see below |
+
+**Hand control** moves the glasses with the hand wearing the watch, wrist down included. It
+is experimental, and off until you press the hand button:
+
+| The hand | On the glasses |
+| --- | --- |
+| tip the forearm up or down | move up or down |
+| roll the forearm, or sweep the hand, to the left | back out, as a swipe to the left |
+| roll or sweep to the right | go in, as a swipe to the right; nothing where that would be a click |
+| pinch, firmly | select |
+| pinch twice | back, or wake a dark display |
+| pinch, then lift the hand | a long press, until the hand comes down |
+
+A quick flick and a slow small tilt both count, once each, and coming back doesn't. The arm
+can rest anywhere. The pad names what it read; the watch doesn't buzz. Touching the
+glasses, the ring, the phone or the pad pauses it for 1.5 seconds. It switches itself off
+after ten minutes in front of a dark display or away from the pad, and leaving the app stops it.
+While it is on, the Double Tap gesture does nothing on the pad, since both read the same pinches.
 
 Swipe up from the bottom edge to reveal the buttons, and down from them to hide them:
 
@@ -62,6 +81,14 @@ These come from what watchOS allows apps to do:
 - **The glasses' Watch battery indicator can lag.** A closed app can't be asked for
   its level, so it reports when open and when the system grants background time. The
   phone hides a level more than 4 hours old.
+- **Hand control has limits.** The watch sits on the forearm, so bending only the hand or the
+  fingers can't give a direction. Up is the hardest to read, an arm that walks makes a few
+  stray moves a minute, and light pinches are missed. The tuning comes from one person's wrist
+  (`Tuning` in AirGestureRecognizer.swift and FlickRecognizer.swift).
+- **Hand control needs the pad in front.** It holds an extended runtime session, an hour at a
+  time (HandSession.swift), since watchOS stops the sensors when the display dims. Only a
+  workout could keep them on behind another app, and that turns on the Fitness Focus and
+  measures the pulse.
 
 There's no tip-tap detector like Wear OS's experimental one; Double Tap is the
 system's reliable version of the same idea.
@@ -178,6 +205,7 @@ to Public Beta.
 
 ```bash
 node tests/apple-watch-native.cjs             # gestures, wire format, status line, on the Mac
+node tests/apple-watch-hands-native.cjs       # hand gestures, with made-up motion
 node --test tests/ios-watch-remote.test.cjs   # the phone side
 ```
 
