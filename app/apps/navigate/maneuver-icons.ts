@@ -1,184 +1,119 @@
-/**
- * Maneuver arrow glyphs for turn-by-turn guidance, drawn with GrayImage
- * primitives from the Directions maneuver type + modifier (no image assets).
- */
-import { GrayImage } from "../../graphics/image";
+/** The arrows of turn-by-turn guidance, drawn at any size. */
+import type { GrayImage } from "../../graphics/image";
+import type { Turn } from "./route-types";
+import { fillCircle, fillConvex, strokePath, type Dot } from "./stroke";
 
-/**
- * Draw the glyph for a maneuver into a size x size box at (x, y).
- * Roundabout exit numbers are the caller's job (drawn as text next to it).
- */
-export function drawManeuverGlyph(
-  image: GrayImage,
-  x: number,
-  y: number,
-  size: number,
-  maneuverType: string,
-  modifier: string,
-  value = 245,
-): void {
-  const type = maneuverType.toLowerCase();
-  if (type === "arrive") {
-    drawArriveFlag(image, x, y, size, value);
-    return;
-  }
-  if (type === "roundabout" || type === "rotary" || type === "roundabout turn" || type === "exit roundabout" || type === "exit rotary") {
-    drawRoundabout(image, x, y, size, value);
-    return;
-  }
-  drawArrow(image, x, y, size, modifier.toLowerCase(), value);
+/** All lengths are fractions of the arrow's box. */
+const LINE_WIDTH = 0.13;
+const HEAD_LENGTH = 0.3;
+const HEAD_HALF_WIDTH = 0.21;
+/** The road before the turn, and after it up to the arrow's tip. */
+const STEM_LENGTH = 0.5;
+const EXIT_LENGTH = 0.46;
+const STRAIGHT_LENGTH = 0.9;
+/** How much of the corner is rounded off, and in how many pieces. */
+const CORNER = 0.15;
+const CURVE_STEPS = 10;
+const RADIANS = Math.PI / 180;
+
+/** Degrees the road bends at the turn; right is positive. */
+const BENDS: Partial<Record<Turn, number>> = {
+  "slight-left": -45, left: -90, "sharp-left": -135, "slight-right": 45, right: 90, "sharp-right": 135,
+};
+
+/** Draw the arrow for a turn centered in a size x size box at (x, y). */
+export function drawTurn(image: GrayImage, x: number, y: number, size: number, turn: Turn, value: number): void {
+  if (turn === "arrive") drawPin(image, x, y, size, value);
+  else if (turn === "roundabout") drawRoundabout(image, x, y, size, value);
+  else if (turn === "stairs") drawStairs(image, x, y, size, value);
+  else drawArrow(image, x, y, size, turn === "uturn" ? uturnPath() : bendPath(BENDS[turn] ?? 0), value);
 }
 
-/** Normalized path points (0..1 box coords, y down) for each arrow shape. */
-function arrowPath(modifier: string): Array<[number, number]> {
-  switch (modifier) {
-    case "uturn":
-      return [
-        [0.68, 0.92],
-        [0.68, 0.42],
-        [0.62, 0.28],
-        [0.5, 0.22],
-        [0.38, 0.28],
-        [0.32, 0.42],
-        [0.32, 0.88],
-      ];
-    case "sharp left":
-      return [
-        [0.6, 0.92],
-        [0.6, 0.42],
-        [0.2, 0.72],
-      ];
-    case "left":
-      return [
-        [0.62, 0.92],
-        [0.62, 0.42],
-        [0.14, 0.42],
-      ];
-    case "slight left":
-      return [
-        [0.56, 0.92],
-        [0.56, 0.5],
-        [0.32, 0.16],
-      ];
-    case "sharp right":
-      return [
-        [0.4, 0.92],
-        [0.4, 0.42],
-        [0.8, 0.72],
-      ];
-    case "right":
-      return [
-        [0.38, 0.92],
-        [0.38, 0.42],
-        [0.86, 0.42],
-      ];
-    case "slight right":
-      return [
-        [0.44, 0.92],
-        [0.44, 0.5],
-        [0.68, 0.16],
-      ];
-    case "straight":
-    default:
-      return [
-        [0.5, 0.92],
-        [0.5, 0.12],
-      ];
+/** Up the road, around the bend, and on: in box fractions from the bend. */
+function bendPath(bendDeg: number): Dot[] {
+  if (bendDeg === 0) return [[0, STRAIGHT_LENGTH], [0, 0]];
+  const out: Dot = [Math.sin(bendDeg * RADIANS), -Math.cos(bendDeg * RADIANS)];
+  const path: Dot[] = [[0, STEM_LENGTH]];
+  for (let i = 0; i <= CURVE_STEPS; i++) {
+    // A quadratic curve with the bend itself as its control point.
+    const t = i / CURVE_STEPS;
+    const before = (1 - t) ** 2 * CORNER;
+    const after = t ** 2 * CORNER;
+    path.push([out[0] * after, before + out[1] * after]);
   }
+  path.push([out[0] * EXIT_LENGTH, out[1] * EXIT_LENGTH]);
+  return path;
 }
 
-function drawArrow(image: GrayImage, x: number, y: number, size: number, modifier: string, value: number): void {
-  const path = arrowPath(modifier).map(([px, py]): [number, number] => [x + px * size, y + py * size]);
-  const thickness = Math.max(2, Math.round(size / 14));
-  for (let i = 1; i < path.length; i++) {
-    drawThickLine(image, path[i - 1]!, path[i]!, thickness, value);
+const UTURN_RADIUS = 0.19;
+const UTURN_LEG = 0.55;
+const UTURN_EXIT = 0.4;
+
+function uturnPath(): Dot[] {
+  const path: Dot[] = [[UTURN_RADIUS, UTURN_LEG]];
+  for (let i = 0; i <= CURVE_STEPS; i++) {
+    const angle = (i / CURVE_STEPS) * Math.PI;
+    path.push([UTURN_RADIUS * Math.cos(angle), -UTURN_RADIUS * Math.sin(angle)]);
   }
+  path.push([-UTURN_RADIUS, UTURN_EXIT]);
+  return path;
+}
+
+function drawArrow(image: GrayImage, x: number, y: number, size: number, path: readonly Dot[], value: number): void {
+  // Centered by what is drawn, so every arrow sits in the middle of its box.
   const tip = path[path.length - 1]!;
-  const prev = path[path.length - 2]!;
-  drawArrowHead(image, prev, tip, Math.max(5, size * 0.22), thickness, value);
+  const [hx, hy] = path[path.length - 2]!;
+  const angle = Math.atan2(tip[1] - hy, tip[0] - hx);
+  const along: Dot = [Math.cos(angle), Math.sin(angle)];
+  const neck: Dot = [tip[0] - along[0] * HEAD_LENGTH, tip[1] - along[1] * HEAD_LENGTH];
+  const wing = (side: number): Dot => [neck[0] - side * along[1] * HEAD_HALF_WIDTH, neck[1] + side * along[0] * HEAD_HALF_WIDTH];
+  const head: Dot[] = [tip, wing(1), wing(-1)];
+  const all = [...path, ...head];
+  const middle = (axis: 0 | 1): number => (Math.min(...all.map((dot) => dot[axis])) + Math.max(...all.map((dot) => dot[axis]))) / 2;
+  const [mx, my] = [middle(0), middle(1)];
+  const place = ([px, py]: Dot): Dot => [x + size * (0.5 + px - mx), y + size * (0.5 + py - my)];
+  // The line stops inside the head, whose tip stays sharp.
+  const overlap = HEAD_LENGTH * 0.8;
+  const line = [...path.slice(0, -1), [tip[0] - along[0] * overlap, tip[1] - along[1] * overlap] as Dot];
+  strokePath(image, line.map(place), size * LINE_WIDTH, value);
+  fillConvex(image, head.map(place), value);
 }
+
+/** Center and radius of the roundabout's ring in its box, for the exit's number. */
+export const ROUNDABOUT_CENTER: Dot = [0.5, 0.7];
+/** Small enough to leave a stretch of road between the ring and the arrow's head. */
+const ROUNDABOUT_RADIUS = 0.23;
+const RING_STEPS = 32;
 
 function drawRoundabout(image: GrayImage, x: number, y: number, size: number, value: number): void {
-  const cx = x + size * 0.5;
-  const cy = y + size * 0.58;
-  const radius = size * 0.24;
-  const thickness = Math.max(2, Math.round(size / 14));
-  // Circle from line segments.
-  const segments = 20;
-  let last: [number, number] | null = null;
-  for (let i = 0; i <= segments; i++) {
-    const angle = (i / segments) * Math.PI * 2;
-    const point: [number, number] = [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
-    if (last) drawThickLine(image, last, point, thickness, value);
-    last = point;
-  }
-  // Exit arrow upward out of the circle.
-  const from: [number, number] = [cx, cy - radius];
-  const to: [number, number] = [cx, y + size * 0.08];
-  drawThickLine(image, from, to, thickness, value);
-  drawArrowHead(image, from, to, Math.max(5, size * 0.2), thickness, value);
+  const [cx, cy] = [x + size * ROUNDABOUT_CENTER[0], y + size * ROUNDABOUT_CENTER[1]];
+  const ring = Array.from({ length: RING_STEPS + 1 }, (_, i): Dot => {
+    const angle = (i / RING_STEPS) * 2 * Math.PI;
+    return [cx + size * ROUNDABOUT_RADIUS * Math.cos(angle), cy + size * ROUNDABOUT_RADIUS * Math.sin(angle)];
+  });
+  strokePath(image, ring, size * LINE_WIDTH * 0.8, value);
+  const top = cy - size * ROUNDABOUT_RADIUS;
+  fillConvex(image, [[cx, y + size * 0.02], [cx + size * HEAD_HALF_WIDTH, y + size * HEAD_LENGTH], [cx - size * HEAD_HALF_WIDTH, y + size * HEAD_LENGTH]], value);
+  strokePath(image, [[cx, top], [cx, y + size * HEAD_LENGTH * 0.8]], size * LINE_WIDTH, value);
 }
 
-function drawArriveFlag(image: GrayImage, x: number, y: number, size: number, value: number): void {
-  const poleX = Math.round(x + size * 0.36);
-  const top = Math.round(y + size * 0.12);
-  const bottom = Math.round(y + size * 0.92);
-  const thickness = Math.max(2, Math.round(size / 16));
-  drawThickLine(image, [poleX, top], [poleX, bottom], thickness, value);
-  // Flag: two stacked rows of alternating blocks reads as checkered at 4bpp.
-  const flagWidth = Math.round(size * 0.42);
-  const rowHeight = Math.max(3, Math.round(size * 0.11));
-  const blocks = 3;
-  const blockWidth = Math.max(3, Math.round(flagWidth / blocks));
-  for (let row = 0; row < 2; row++) {
-    for (let block = 0; block < blocks; block++) {
-      const bright = (row + block) % 2 === 0;
-      image.fillRect(
-        poleX + thickness + block * blockWidth,
-        top + row * rowHeight,
-        blockWidth,
-        rowHeight,
-        bright ? value : Math.round(value * 0.35),
-      );
-    }
+const STAIR_STEPS = 4;
+
+function drawStairs(image: GrayImage, x: number, y: number, size: number, value: number): void {
+  const step = 0.8 / STAIR_STEPS;
+  const path: Dot[] = [[x + size * 0.1, y + size * 0.9]];
+  for (let i = 1; i <= STAIR_STEPS; i++) {
+    const rise = y + size * (0.9 - i * step);
+    path.push([x + size * (0.1 + (i - 1) * step), rise], [x + size * (0.1 + i * step), rise]);
   }
+  strokePath(image, path, size * LINE_WIDTH * 0.8, value);
 }
 
-function drawArrowHead(
-  image: GrayImage,
-  from: [number, number],
-  tip: [number, number],
-  headLength: number,
-  thickness: number,
-  value: number,
-): void {
-  const angle = Math.atan2(tip[1] - from[1], tip[0] - from[0]);
-  const spread = Math.PI / 5.5;
-  for (const side of [-1, 1]) {
-    const barbAngle = angle + Math.PI + side * spread;
-    const barb: [number, number] = [
-      tip[0] + headLength * Math.cos(barbAngle),
-      tip[1] + headLength * Math.sin(barbAngle),
-    ];
-    drawThickLine(image, tip, barb, thickness, value);
-  }
-}
-
-function drawThickLine(
-  image: GrayImage,
-  from: [number, number],
-  to: [number, number],
-  thickness: number,
-  value: number,
-): void {
-  // Stamp a small square along the line; plenty at glyph scale.
-  const dx = to[0] - from[0];
-  const dy = to[1] - from[1];
-  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
-  const half = Math.floor(thickness / 2);
-  for (let i = 0; i <= steps; i++) {
-    const px = Math.round(from[0] + (dx * i) / steps);
-    const py = Math.round(from[1] + (dy * i) / steps);
-    image.fillRect(px - half, py - half, thickness, thickness, value);
-  }
+function drawPin(image: GrayImage, x: number, y: number, size: number, value: number): void {
+  const center: Dot = [x + size * 0.5, y + size * 0.36];
+  const radius = size * 0.3;
+  fillConvex(image, [[center[0] - radius * 0.93, center[1] + radius * 0.38], [center[0] + radius * 0.93, center[1] + radius * 0.38],
+    [center[0], y + size * 0.96]], value);
+  fillCircle(image, center, radius, value);
+  fillCircle(image, center, radius * 0.42, 0);
 }

@@ -1,237 +1,210 @@
 /**
- * Client-side route following: snap GPS fixes to the route polyline, track
- * progress toward the next maneuver, and detect off-route/arrival. Pure
- * geometry over the Directions response — no network, no Android.
+ * Follows a route by GPS: where along it the wearer is, what comes next, and
+ * whether they left it. Pure geometry; asking for a new route is the app's job.
  */
-import type { Route } from "../../native/mapbox";
+import type { TrackedLocation } from "../../native/location-types";
+import { cumulativeMeters, haversineMeters, pointAlong, snapToLine, turnDegrees, type Snap } from "./geo";
+import type { Maneuver, Point, TravelMode, Route } from "./route-types";
 
-const EARTH_RADIUS_M = 6_371_000;
-/** Perpendicular distance that counts as off the route. */
-const OFF_ROUTE_THRESHOLD_M = 50;
-/** Consecutive off-route fixes before declaring a reroute is needed. */
-const OFF_ROUTE_FIX_COUNT = 3;
-/** Within this many meters of the destination counts as arrived. */
-const ARRIVAL_THRESHOLD_M = 35;
-/** How far behind the last known progress the snap search may look. */
-const SNAP_BACKTRACK_SEGMENTS = 8;
-/** How far ahead of the last known progress the snap search may look. */
-const SNAP_LOOKAHEAD_SEGMENTS = 120;
+type FollowProfile = {
+  /** This far from the line, for this long, is off the route. */
+  offRouteMeters: number;
+  offRouteMs: number;
+  /** This close to the end is there. */
+  arriveMeters: number;
+  /** Going back this far along the line is the wrong way, not GPS noise. */
+  reverseMeters: number;
+  /** Slower than this, GPS can't tell which way the wearer is heading. */
+  headingMinMps: number;
+  /** A speed to go by until GPS reports one. */
+  usualMps: number;
+};
+const PROFILES: Record<TravelMode, FollowProfile> = {
+  walk: { offRouteMeters: 30, offRouteMs: 8_000, arriveMeters: 18, reverseMeters: 35, headingMinMps: 0.8, usualMps: 1.3 },
+  bike: { offRouteMeters: 35, offRouteMs: 6_000, arriveMeters: 25, reverseMeters: 50, headingMinMps: 2, usualMps: 4.5 },
+  drive: { offRouteMeters: 45, offRouteMs: 4_000, arriveMeters: 40, reverseMeters: 70, headingMinMps: 3, usualMps: 13 },
+};
+
+/** A fix vaguer than this says too little to move the guidance or to call anyone lost. */
+const USABLE_ACCURACY_M = 80;
+/** GPS reports the radius it is right about two times in three; twice that is nearly always. */
+const ACCURACY_MARGIN = 1.5;
+/** It takes at least this many fixes to be off the route, however long they are apart. */
+const OFF_ROUTE_FIXES = 3;
+/** Heading this far from the road's direction, a little away from it, is a wrong turn being taken. */
+const WRONG_TURN_DEG = 60;
+const WRONG_TURN_MIN_METERS = 15;
+/** What moving against a road's direction costs in meters when choosing between two that lie side by side. */
+const OPPOSITE_PENALTY_M = 40;
+const HALF_TURN_DEG = 180;
+/** The stretch around the last position where the next is looked for: this far back, and as far on as could be covered. */
+const LOOK_BACK_M = 80;
+const LOOK_AHEAD_M = 150;
+const LOOK_AHEAD_SPEED_FACTOR = 2;
+/** A turn counts as taken this far past it, and stays taken until this far before it (and GPS's own error more). */
+const PASSED_METERS = 4;
+const UNPASSED_METERS = 25;
+/** Stopped this close to the end by car, the wearer has parked. */
+const PARKED_METERS = 90;
+const PARKED_MPS = 0.6;
+const PARKED_MS = 8_000;
+/** Without GPS (a tunnel) guidance goes on at the last speed for this long, if that was a real speed. */
+const COAST_MAX_MS = 120_000;
+const COAST_MIN_MPS = 3;
 
 export type RouteProgress = {
-  /** Snapped position [lon, lat]. */
-  snapped: [number, number];
-  /** Meters traveled along the route. */
+  /** On the route when on it, else where GPS says. */
+  position: Point;
   alongMeters: number;
-  /** Perpendicular meters from the fix to the route. */
-  crossTrackMeters: number;
-  /** Index of the upcoming maneuver in route.steps (its instruction is what to show). */
-  nextStepIndex: number;
-  /** Meters until the upcoming maneuver. */
-  metersToNextManeuver: number;
+  /** Index into route.maneuvers of the next one. */
+  nextIndex: number;
+  metersToNext: number;
   remainingMeters: number;
   remainingSec: number;
+  speedMps: number;
   offRoute: boolean;
   arrived: boolean;
 };
 
 export class RouteFollower {
-  readonly route: Route;
-  /** Cumulative meters from the origin to each geometry vertex. */
-  private readonly vertexMeters: number[];
-  /** Meters along the route at which each step's maneuver occurs. */
-  private readonly stepStartMeters: number[];
-  private readonly totalMeters: number;
-  private lastSegmentIndex = 0;
-  private offRouteStreak = 0;
+  private readonly cumulative: number[];
+  private readonly total: number;
+  private readonly profile: FollowProfile;
+  private along = 0;
+  private furthest = 0;
+  private nextIndex = 0;
+  private strayingSince: { atMs: number; fixes: number } | null = null;
+  private stoppedSince: number | null = null;
+  private speed: number;
+  private lastFixMs = 0;
+  /** Real over planned time, from a fresh estimate on the way (traffic). */
+  private pace = 1;
+  private last: RouteProgress | null = null;
 
-  constructor(route: Route) {
-    this.route = route;
-    this.vertexMeters = Array.from({ length: route.coordinates.length }, () => 0);
-    let along = 0;
-    this.vertexMeters[0] = 0;
-    for (let i = 1; i < route.coordinates.length; i++) {
-      along += haversineMeters(route.coordinates[i - 1]!, route.coordinates[i]!);
-      this.vertexMeters[i] = along;
-    }
-    this.totalMeters = along;
-
-    // Each step's maneuver happens where the previous step's travel ends, so
-    // the maneuver point of step k sits at the sum of steps 0..k-1 distances.
-    // (Slight drift vs the geometry is fine at guidance granularity.)
-    this.stepStartMeters = Array.from({ length: route.steps.length }, () => 0);
-    let stepAlong = 0;
-    for (let i = 0; i < route.steps.length; i++) {
-      this.stepStartMeters[i] = Math.min(stepAlong, this.totalMeters);
-      stepAlong += route.steps[i]!.distanceMeters;
-    }
+  constructor(readonly route: Route, readonly mode: TravelMode) {
+    this.profile = PROFILES[mode];
+    this.cumulative = cumulativeMeters(route.coordinates);
+    this.total = this.cumulative[this.cumulative.length - 1]!;
+    this.speed = this.profile.usualMps;
   }
 
-  /** Ingest a GPS fix and return current guidance state. */
-  update(longitude: number, latitude: number): RouteProgress {
-    const fix: [number, number] = [longitude, latitude];
-    const snap = this.snapToRoute(fix);
-    this.lastSegmentIndex = snap.segmentIndex;
+  get lastFixAtMs(): number {
+    return this.lastFixMs;
+  }
 
-    if (snap.crossTrackMeters > OFF_ROUTE_THRESHOLD_M) {
-      this.offRouteStreak++;
-    } else {
-      this.offRouteStreak = 0;
+  /** The maneuver after the next one, or null. */
+  maneuver(index: number): Maneuver | null {
+    return this.route.maneuvers[index] ?? null;
+  }
+
+  /** Where each turn is, for a map. */
+  get turnPoints(): Point[] {
+    return this.route.maneuvers.map((maneuver) => pointAlong(this.route.coordinates, this.cumulative, maneuver.atMeters));
+  }
+
+  /** The remaining trip takes this long by a fresh estimate. */
+  setRemainingSeconds(seconds: number): void {
+    const planned = this.plannedSeconds(this.along);
+    if (seconds > 0 && planned > 0) this.pace = seconds / planned;
+  }
+
+  /** Take in a fix; null while GPS is too vague to say anything. */
+  update(fix: TrackedLocation): RouteProgress | null {
+    const accuracy = fix.accuracyMeters ?? 0;
+    if (accuracy > USABLE_ACCURACY_M) return this.last;
+    const position: Point = [fix.longitude, fix.latitude];
+    const gapSec = this.lastFixMs ? Math.max(0, (fix.timestampMs - this.lastFixMs) / 1000) : 0;
+    this.lastFixMs = fix.timestampMs;
+    if (fix.speedMps !== null) this.speed = fix.speedMps;
+    const heading = fix.bearingDeg !== null && this.speed >= this.profile.headingMinMps ? fix.bearingDeg : null;
+
+    const snap = this.locate(position, heading, gapSec);
+    const allowed = Math.max(this.profile.offRouteMeters, accuracy * ACCURACY_MARGIN);
+    const wrongTurn = heading !== null && snap.crossTrackMeters > Math.max(WRONG_TURN_MIN_METERS, accuracy)
+      && Math.abs(turnDegrees(snap.bearingDeg, heading)) > WRONG_TURN_DEG;
+    const isOn = snap.crossTrackMeters <= allowed;
+    if (isOn && !wrongTurn) {
+      this.along = snap.alongMeters;
+      this.furthest = Math.max(this.furthest, this.along);
     }
+    const isBackwards = this.furthest - this.along > this.profile.reverseMeters + accuracy;
+    if (isOn && !wrongTurn && !isBackwards) this.strayingSince = null;
+    else if (!this.strayingSince) this.strayingSince = { atMs: fix.timestampMs, fixes: 1 };
+    else this.strayingSince.fixes++;
+    const straying = this.strayingSince;
+    const offRoute = straying !== null && straying.fixes >= OFF_ROUTE_FIXES
+      && fix.timestampMs - straying.atMs >= this.profile.offRouteMs;
 
-    const remainingMeters = Math.max(0, this.totalMeters - snap.alongMeters);
-    const arrived =
-      remainingMeters < ARRIVAL_THRESHOLD_M &&
-      haversineMeters(fix, this.route.coordinates[this.route.coordinates.length - 1]!) <
-        ARRIVAL_THRESHOLD_M * 2;
+    return this.report(isOn ? snap.point : position, accuracy, offRoute, this.hasArrived(position, accuracy, fix.timestampMs));
+  }
 
-    // The next maneuver is the first one still ahead of us. Step 0 is
-    // "depart", which is behind us as soon as we move; arrival is last.
-    let nextStepIndex = this.route.steps.length - 1;
-    for (let i = 1; i < this.route.steps.length; i++) {
-      if (this.stepStartMeters[i]! > snap.alongMeters + 5) {
-        nextStepIndex = i;
-        break;
-      }
+  /**
+   * GPS has been silent: by car, go on at the speed there was, so a turn right
+   * after a tunnel isn't missed. Null when there is nothing to go by.
+   */
+  coast(nowMs: number): RouteProgress | null {
+    const silentMs = nowMs - this.lastFixMs;
+    if (!this.last || this.last.offRoute || this.mode !== "drive" || this.speed < COAST_MIN_MPS || silentMs > COAST_MAX_MS) return null;
+    // Never past the next turn: whether it was taken only GPS can tell.
+    const next = this.maneuver(this.last.nextIndex)?.atMeters ?? this.total;
+    const along = Math.min(next, this.along + (this.speed * silentMs) / 1000);
+    return this.describe(along, this.last.nextIndex, pointAlong(this.route.coordinates, this.cumulative, along), false, false);
+  }
+
+  private locate(position: Point, heading: number | null, gapSec: number): Snap {
+    const penalty = (bearing: number): number =>
+      heading === null ? 0 : (Math.abs(turnDegrees(bearing, heading)) / HALF_TURN_DEG) * OPPOSITE_PENALTY_M;
+    const line = this.route.coordinates;
+    const ahead = LOOK_AHEAD_M + this.speed * gapSec * LOOK_AHEAD_SPEED_FACTOR;
+    const near = snapToLine(line, this.cumulative, position, this.along - LOOK_BACK_M, this.along + ahead, penalty);
+    if (near && near.crossTrackMeters <= this.profile.offRouteMeters) return near;
+    // Not where expected: perhaps a shortcut onto a later stretch, if clearly on it and going its way.
+    const anywhere = snapToLine(line, this.cumulative, position, 0, Infinity, penalty);
+    const isRejoining = anywhere !== null && anywhere.crossTrackMeters <= this.profile.offRouteMeters / 2
+      && (heading === null || Math.abs(turnDegrees(anywhere.bearingDeg, heading)) < WRONG_TURN_DEG);
+    return (isRejoining ? anywhere : near ?? anywhere)
+      ?? { point: line[0]!, alongMeters: 0, crossTrackMeters: haversineMeters(position, line[0]!), bearingDeg: 0 };
+  }
+
+  private hasArrived(position: Point, accuracy: number, atMs: number): boolean {
+    const remaining = this.total - this.along;
+    const direct = haversineMeters(position, this.route.coordinates[this.route.coordinates.length - 1]!);
+    const { arriveMeters } = this.profile;
+    if (remaining <= arriveMeters && direct <= 2 * arriveMeters + accuracy) return true;
+    if (this.mode !== "drive" || remaining > PARKED_METERS || this.speed > PARKED_MPS) {
+      this.stoppedSince = null;
+      return false;
     }
+    this.stoppedSince ??= atMs;
+    return atMs - this.stoppedSince >= PARKED_MS;
+  }
 
+  private report(position: Point, accuracy: number, offRoute: boolean, arrived: boolean): RouteProgress {
+    const { maneuvers } = this.route;
+    let next = maneuvers.findIndex((maneuver) => maneuver.atMeters > this.along - PASSED_METERS);
+    if (next < 0) next = maneuvers.length - 1;
+    // GPS wobbles around a turn: one that was taken comes back only once the wearer is well before it.
+    const isStillTaken = next < this.nextIndex && maneuvers[next]!.atMeters - this.along < UNPASSED_METERS + accuracy;
+    this.nextIndex = isStillTaken ? this.nextIndex : next;
+    this.last = this.describe(this.along, this.nextIndex, position, offRoute, arrived);
+    return this.last;
+  }
+
+  private describe(along: number, nextIndex: number, position: Point, offRoute: boolean, arrived: boolean): RouteProgress {
     return {
-      snapped: snap.snapped,
-      alongMeters: snap.alongMeters,
-      crossTrackMeters: snap.crossTrackMeters,
-      nextStepIndex,
-      metersToNextManeuver: Math.max(0, this.stepStartMeters[nextStepIndex]! - snap.alongMeters),
-      remainingMeters,
-      remainingSec: this.remainingSeconds(snap.alongMeters, nextStepIndex),
-      offRoute: this.offRouteStreak >= OFF_ROUTE_FIX_COUNT,
+      position,
+      alongMeters: along,
+      nextIndex,
+      metersToNext: Math.max(0, this.route.maneuvers[nextIndex]!.atMeters - along),
+      remainingMeters: Math.max(0, this.total - along),
+      remainingSec: this.plannedSeconds(along) * this.pace,
+      speedMps: this.speed,
+      offRoute,
       arrived,
     };
   }
 
-  totalRouteMeters(): number {
-    return this.totalMeters;
+  private plannedSeconds(along: number): number {
+    return this.total > 0 ? this.route.durationSec * Math.max(0, 1 - along / this.total) : 0;
   }
-
-  /**
-   * The route geometry from just behind the current position to aheadMeters
-   * past it — the slice worth drawing on a follow-mode map.
-   */
-  routeSliceAround(alongMeters: number, behindMeters: number, aheadMeters: number): Array<[number, number]> {
-    const from = Math.max(0, alongMeters - behindMeters);
-    const to = Math.min(this.totalMeters, alongMeters + aheadMeters);
-    const slice: Array<[number, number]> = [];
-    for (let i = 0; i < this.route.coordinates.length; i++) {
-      const at = this.vertexMeters[i]!;
-      if (at < from) continue;
-      if (at > to) break;
-      slice.push(this.route.coordinates[i]!);
-    }
-    return slice.length >= 2 ? slice : this.route.coordinates.slice(0, 2);
-  }
-
-  /**
-   * Nearest point on the polyline, biased to search near the last known
-   * segment first so parallel roads and overlaps resolve forward along the
-   * route. Falls back to a whole-route search when the local window misses.
-   */
-  private snapToRoute(fix: [number, number]): {
-    snapped: [number, number];
-    alongMeters: number;
-    crossTrackMeters: number;
-    segmentIndex: number;
-  } {
-    const windowStart = Math.max(0, this.lastSegmentIndex - SNAP_BACKTRACK_SEGMENTS);
-    const windowEnd = Math.min(
-      this.route.coordinates.length - 2,
-      this.lastSegmentIndex + SNAP_LOOKAHEAD_SEGMENTS,
-    );
-    const local = this.nearestOnSegments(fix, windowStart, windowEnd);
-    if (local && local.crossTrackMeters <= OFF_ROUTE_THRESHOLD_M * 2) {
-      return local;
-    }
-    const global = this.nearestOnSegments(fix, 0, this.route.coordinates.length - 2);
-    return global ?? local ?? {
-      snapped: this.route.coordinates[0]!,
-      alongMeters: 0,
-      crossTrackMeters: Number.POSITIVE_INFINITY,
-      segmentIndex: 0,
-    };
-  }
-
-  private nearestOnSegments(
-    fix: [number, number],
-    firstSegment: number,
-    lastSegment: number,
-  ): { snapped: [number, number]; alongMeters: number; crossTrackMeters: number; segmentIndex: number } | null {
-    let best: { snapped: [number, number]; alongMeters: number; crossTrackMeters: number; segmentIndex: number } | null =
-      null;
-    // Planar approximation in a locally scaled lon/lat frame; fine for
-    // segment-scale distances.
-    const cosLat = Math.cos((fix[1] * Math.PI) / 180);
-    for (let i = firstSegment; i <= lastSegment; i++) {
-      const a = this.route.coordinates[i]!;
-      const b = this.route.coordinates[i + 1]!;
-      const ax = (a[0] - fix[0]) * cosLat;
-      const ay = a[1] - fix[1];
-      const bx = (b[0] - fix[0]) * cosLat;
-      const by = b[1] - fix[1];
-      const dx = bx - ax;
-      const dy = by - ay;
-      const lengthSq = dx * dx + dy * dy;
-      const t = lengthSq > 0 ? clamp01(-(ax * dx + ay * dy) / lengthSq) : 0;
-      const px = ax + t * dx;
-      const py = ay + t * dy;
-      const distanceMeters = Math.sqrt(px * px + py * py) * ((Math.PI / 180) * EARTH_RADIUS_M);
-      if (best === null || distanceMeters < best.crossTrackMeters) {
-        const segmentLength = this.vertexMeters[i + 1]! - this.vertexMeters[i]!;
-        best = {
-          snapped: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
-          alongMeters: this.vertexMeters[i]! + t * segmentLength,
-          crossTrackMeters: distanceMeters,
-          segmentIndex: i,
-        };
-      }
-    }
-    return best;
-  }
-
-  private remainingSeconds(alongMeters: number, nextStepIndex: number): number {
-    // Whole steps still ahead, plus a proportional share of the step we're in.
-    let seconds = 0;
-    for (let i = nextStepIndex; i < this.route.steps.length; i++) {
-      seconds += this.route.steps[i]!.durationSec;
-    }
-    const currentStep = this.route.steps[nextStepIndex - 1];
-    if (currentStep && currentStep.distanceMeters > 0) {
-      const stepStart = this.stepStartMeters[nextStepIndex - 1]!;
-      const fractionRemaining = clamp01(1 - (alongMeters - stepStart) / currentStep.distanceMeters);
-      seconds += currentStep.durationSec * fractionRemaining;
-    }
-    return seconds;
-  }
-}
-
-export function haversineMeters(a: [number, number], b: [number, number]): number {
-  const dLat = ((b[1] - a[1]) * Math.PI) / 180;
-  const dLon = ((b[0] - a[0]) * Math.PI) / 180;
-  const lat1 = (a[1] * Math.PI) / 180;
-  const lat2 = (b[1] * Math.PI) / 180;
-  const h =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-/** Initial bearing (degrees clockwise from north) from a to b. */
-export function bearingDegrees(a: [number, number], b: [number, number]): number {
-  const lat1 = (a[1] * Math.PI) / 180;
-  const lat2 = (b[1] * Math.PI) / 180;
-  const dLon = ((b[0] - a[0]) * Math.PI) / 180;
-  const y = Math.sin(dLon) * Math.cos(lat2);
-  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-  const degrees = (Math.atan2(y, x) * 180) / Math.PI;
-  return (degrees + 360) % 360;
-}
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
 }

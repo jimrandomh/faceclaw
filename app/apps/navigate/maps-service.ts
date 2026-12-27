@@ -1,0 +1,63 @@
+/** Places and routes from Mapbox, with the token from Settings (Android; iOS uses Apple Maps, see maps-service.ios.ts). */
+import { fetchRoute, geocodeForward, isMapboxConfigured, type Route as MapboxRoute, type RouteProfile } from "../../native/mapbox";
+import { feedText } from "./feed-text";
+import { cumulativeMeters, haversineMeters, snapToLine } from "./geo";
+import { NavigateError } from "./navigate-error";
+import type { Maneuver, Place, Point, TravelMode, Route, Turn } from "./route-types";
+
+const PROFILES: Record<TravelMode, RouteProfile> = { walk: "walking", bike: "cycling", drive: "driving" };
+const SEARCH_LIMIT = 8;
+
+export function mapsProblem(): NavigateError | null {
+  return isMapboxConfigured() ? null : new NavigateError("needs-token");
+}
+
+const at = ([longitude, latitude]: Point) => ({ longitude, latitude });
+
+export async function searchPlaces(query: string, near: Point): Promise<Place[]> {
+  const found = await geocodeForward(query, at(near), SEARCH_LIMIT);
+  return found.map((place) => ({
+    name: feedText(place.name),
+    address: feedText(place.placeFormatted),
+    longitude: place.longitude,
+    latitude: place.latitude,
+    distanceMeters: place.distanceMeters ?? haversineMeters(near, [place.longitude, place.latitude]),
+  }));
+}
+
+export async function findRoutes(from: Point, to: Point, mode: TravelMode): Promise<Route[]> {
+  return [fromMapbox(await fetchRoute(at(from), at(to), PROFILES[mode]))];
+}
+
+export async function roadSeconds(from: Point, to: Point, mode: TravelMode): Promise<number> {
+  return (await fetchRoute(at(from), at(to), PROFILES[mode])).durationSec;
+}
+
+const MODIFIERS: Record<string, Turn> = {
+  uturn: "uturn", "sharp left": "sharp-left", left: "left", "slight left": "slight-left",
+  straight: "straight", "slight right": "slight-right", right: "right", "sharp right": "sharp-right",
+};
+
+/** Mapbox maneuvers start their step, and some only name a road that goes on straight. */
+export function fromMapbox(route: MapboxRoute): Route {
+  const cumulative = cumulativeMeters(route.coordinates);
+  const total = cumulative[cumulative.length - 1]!;
+  const maneuvers: Maneuver[] = [];
+  let reached = 0;
+  for (const step of route.steps) {
+    const type = step.maneuverType;
+    if (type === "depart" || type === "arrive") continue;
+    const snap = snapToLine(route.coordinates, cumulative, step.location, reached);
+    if (!snap) continue;
+    reached = snap.alongMeters;
+    const roundabout = type === "roundabout" || type === "rotary";
+    const turn = roundabout ? "roundabout" : MODIFIERS[step.maneuverModifier] ?? "straight";
+    if (turn === "straight" || type.startsWith("exit r")) continue;
+    maneuvers.push({ atMeters: snap.alongMeters, turn, street: feedText(step.name), exit: roundabout ? step.exit : null });
+  }
+  maneuvers.push({ atMeters: total, turn: "arrive", street: "", exit: null });
+  return {
+    name: "", distanceMeters: route.distanceMeters, durationSec: route.durationSec,
+    coordinates: route.coordinates, maneuvers, tolls: false,
+  };
+}
