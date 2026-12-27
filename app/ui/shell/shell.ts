@@ -84,6 +84,7 @@ import {
 import { ShellModalLayer } from "./modal-layer";
 import { NotificationModalQueue } from "./notification-modal-queue";
 import { NotificationPopupTimeout } from "./notification-popup-timeout";
+import { IncomingNotices } from "./incoming-notices";
 import { ALL_NOTIFICATIONS, readActiveNotifications } from "../../native/notification-icons";
 import { ToolDebugMenuLayer } from "./tool-debug-layer";
 import type { InProcessWindow } from "./in-process-window";
@@ -537,6 +538,22 @@ class Shell {
     },
     sleep: () => this.sleep(),
   });
+  /** Calls and banners, for the phone notifications that don't get the popup. */
+  private readonly notices = new IncomingNotices({
+    push: (layer) => this.stack.push(layer),
+    remove: (layer) => { this.stack.remove(layer); },
+    windowArea: () => {
+      const window = this.foregroundWindow();
+      return appViewportRect(window?.heightMode ?? "min", window?.appId);
+    },
+    band: () => appViewportRect("min"),
+    isListOpen: () => this.inputTargetWindow()?.appId === "notifications",
+    hasOverlay: () => !this.stack.isAtBase(),
+    open: (notificationKey, wokeScreen) => this.openNotificationModal(notificationKey, wokeScreen),
+    isScreenOn: () => this.screenOn,
+    sleep: () => this.sleep(),
+    requestRender: () => this.config.requestShellRender(),
+  });
   private conversations: AssistantConversations | null = null;
   private get assistantSession(): AssistantSession | null {
     return this.conversations?.current().session ?? null;
@@ -892,6 +909,7 @@ class Shell {
     this.cancelContextMenuFallback();
     this.shellPressHeld = false;
     this.screenOn = false;
+    this.notices.clear();
     this.stack.clearToBase();
     for (const window of this.windows) {
       window.setScreenOn?.(false);
@@ -929,7 +947,7 @@ class Shell {
     // A foreground window that is playing video holds it off the same way.
     const foreground = this.foregroundWindow();
     if (this.activeVoiceLayer || this.activeKeyboardLayer || this.assistantSession?.isTurnActive() ||
-        foreground?.isVoiceCapturing?.() || foreground?.keepsScreenOn?.()) {
+        foreground?.isVoiceCapturing?.() || foreground?.keepsScreenOn?.() || this.notices.keepsScreenOn()) {
       this.lastInputAtMs = nowMs;
       return false;
     }
@@ -948,6 +966,12 @@ class Shell {
     if (!this.screenOn) return;
     this.notificationModals.post(notificationKey, wokeScreen);
     this.config.requestShellRender();
+  }
+
+  /** Show a phone notification that just arrived: as a call or a banner if it is one for that (IncomingNotices), or else the popup. */
+  showPhoneNotification(notificationKey: string, wokeScreen: boolean): void {
+    if (this.screenOn && this.notices.post(notificationKey, wokeScreen)) this.config.requestShellRender();
+    else this.openNotificationModal(notificationKey, wokeScreen);
   }
 
   /**
@@ -1042,14 +1066,14 @@ class Shell {
   paintScene(): Uint8Array {
     if (!this.screenOn) return encodeShellScene([]);
     const planes = this.stack.paintUndimmed();
-    return spanCurrent("encode-scene", () => encodeShellScene(planes, uiDepth(this.foregroundWindow()?.appId)));
+    return spanCurrent("encode-scene", () => encodeShellScene(this.notices.over(planes), uiDepth(this.foregroundWindow()?.appId)));
   }
 
   paintSurface(): Plane[] {
     if (!this.screenOn) {
       return singlePlane(new GrayImage(screenWidth(), screenHeight(), 0));
     }
-    return this.stack.paint();
+    return this.notices.over(this.stack.paint());
   }
 
   /**
@@ -1131,6 +1155,8 @@ class Shell {
       const gesture = wakeGestureForInput(event.type);
       return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
     }
+
+    if (this.notices.takeInput(event)) return { shell: true, window: false };
 
     // A new press: whatever happened to the one the shell last took for
     // itself, the release that follows this one is not it.

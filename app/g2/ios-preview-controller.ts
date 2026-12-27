@@ -263,7 +263,7 @@ export class IosPreviewController {
       const notification = readActiveNotifications(128).find(n => n.key === key)
       if (this.glassesLocked || !notification || !shouldPopUpNewNotification(notification.packageName)) return
       const woke = !shell.isScreenOn() && shell.wake('sidebar')
-      shell.openNotificationModal(key, woke)
+      shell.showPhoneNotification(key, woke)
       this.requestShellRender()
     })
     startRemoteInput({
