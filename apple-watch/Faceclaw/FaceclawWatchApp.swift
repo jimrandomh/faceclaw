@@ -46,6 +46,8 @@ private struct RootView: View {
                     }
                 }
         }
+        // The watch face button (LaunchWidget) always lands on the pad.
+        .onOpenURL { _ in path = [] }
         .overlay(alignment: .bottom) { NoticeOverlay(notice: link.notice) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { link.becameActive() } else { link.resignedActive() }
