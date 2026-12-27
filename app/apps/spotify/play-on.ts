@@ -1,8 +1,10 @@
-import { errorMessage } from "../../native/spotify-player";
+import { errorMessage, type SpotifyPick, type SpotifyStarting } from "../../native/spotify-player";
 import type { SpotifyService } from "../../native/spotify-service";
-import type { SpotifyDevice, SpotifyPlayRequest } from "../../native/spotify-web-api";
+import { SpotifyStarter } from "../../native/spotify-starter";
+import type { SpotifyDevice } from "../../native/spotify-web-api";
 import type { LayerContext } from "../../ui/layers";
-import { SpotifyListLayer } from "./list-layer";
+import { SpotifyListLayer, type SpotifyRow } from "./list-layer";
+import { type StartableDevice, startableDevices } from "./startable-devices";
 
 const DEVICE_TYPE_LABELS: Record<string, string> = {
   smartphone: "Phone",
@@ -11,12 +13,6 @@ const DEVICE_TYPE_LABELS: Record<string, string> = {
   avr: "Speaker",
 };
 
-/** What to show as playing between picking something and Spotify reporting it. */
-export type SpotifyStarting = { title: string; subtitle: string };
-
-/** Something to play, and what to call it meanwhile. */
-export type SpotifyPick = SpotifyStarting & { request: SpotifyPlayRequest; shuffle?: boolean };
-
 export type PlayOnHost = {
   /** Playback of a pick is starting; `done` settles with whether it worked. */
   onStarting(starting: SpotifyStarting, done: Promise<boolean>): void;
@@ -24,26 +20,33 @@ export type PlayOnHost = {
 };
 
 /**
- * Starts music, on the device in use or one of choice. A pick with nowhere to
- * play asks where, and is kept until it has.
+ * Starts music, on the device in use or one of choice: those with Spotify
+ * open, and those Faceclaw can open it on. A pick with nowhere to play asks
+ * where, and is kept until it has.
  */
 export class PlayOn {
+  readonly starter: SpotifyStarter;
   /** Only the latest pick may still ask where to play. */
   private serial = 0;
 
   constructor(
     private readonly service: SpotifyService,
     private readonly host: PlayOnHost,
-  ) {}
+  ) {
+    this.starter = new SpotifyStarter(service.client, service.player, () => host.requestRender());
+  }
 
   /** Forget what was about to start. */
   cancel(): void {
     this.serial++;
+    this.starter.cancel();
   }
 
-  /** The play button: pause, or go on with what is paused or played last. */
+  /** The play button: pause, or go on with what is paused or played last; while a device is starting, choose another. */
   playPause(ctx: LayerContext): void {
-    if (this.service.player.snapshot().playbackState === "playing") void this.service.player.playPause();
+    const starting = this.starter.status();
+    if (starting) this.openDevices(ctx, starting.pick);
+    else if (this.service.player.snapshot().playbackState === "playing") void this.service.player.playPause();
     else this.play(ctx, null);
   }
 
@@ -68,13 +71,12 @@ export class PlayOn {
 
   /** Choose where to play a pick, or with none what is on. */
   openDevices(ctx: LayerContext, pick: SpotifyPick | null): void {
-    const { client, player } = this.service;
-    let devices: SpotifyDevice[] | null = null;
+    const { client, opener, player } = this.service;
+    const startable = startableDevices(opener);
+    let listed: SpotifyDevice[] | null = null;
     let error = "";
-    ctx.stack.push(new SpotifyListLayer({
-      title: pick ? `Play "${pick.title}" on` : "Play on",
-      empty: "No device has Spotify open. Open Spotify on your phone, computer or speaker.",
-      rows: () => devices && devices.map((device) => ({
+    const rows = (devices: SpotifyDevice[]): SpotifyRow[] => [
+      ...devices.map((device): SpotifyRow => ({
         key: device.id,
         title: device.name,
         subtitle: DEVICE_TYPE_LABELS[device.type.toLowerCase()] ?? device.type,
@@ -82,13 +84,31 @@ export class PlayOn {
         active: device.active,
         onSelect: (rowCtx) => this.play(rowCtx, pick, device),
       })),
+      ...startable.filter((each) => !devices.some((device) => each.isDevice(device))).map((each): SpotifyRow => ({
+        key: each.key,
+        title: each.title,
+        subtitle: each.hint,
+        icon: each.icon,
+        onSelect: (rowCtx) => this.startOn(rowCtx, each, pick),
+      })),
+    ];
+    ctx.stack.push(new SpotifyListLayer({
+      title: pick ? `Play "${pick.title}" on` : "Play on",
+      empty: "No devices.",
+      rows: () => listed && rows(listed),
       error: () => error,
       load: (changed) => {
         error = "";
-        void client.devices().then((listed) => {
-          devices = listed.filter((device) => device.id && !device.restricted);
+        void client.devices().then((devices) => {
+          listed = devices.filter((device) => device.id && !device.restricted);
         }, (reason) => { error = errorMessage(reason); }).then(changed);
       },
     }, () => player.snapshot().notice ?? ""));
+  }
+
+  private startOn(ctx: LayerContext, target: StartableDevice, pick: SpotifyPick | null): void {
+    ctx.stack.clearToBase();
+    this.cancel();
+    void this.starter.start(target, pick);
   }
 }

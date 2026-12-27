@@ -86,7 +86,8 @@ function loadSpotify({ settings = fakeSettings(), timers = null, clock = false }
   const service = load('app/native/spotify-service.ts', {
     './settings-store': settings, './spotify-auth': auth, './spotify-library': library, './spotify-player': player, './spotify-web-api': api,
   }, globals);
-  return { types, api, auth, player, library, service, settings };
+  const starter = load('app/native/spotify-starter.ts', { './spotify-player': player, './spotify-web-api': api }, globals);
+  return { types, api, auth, player, library, service, starter, settings };
 }
 
 function signedIn(extra = {}) {

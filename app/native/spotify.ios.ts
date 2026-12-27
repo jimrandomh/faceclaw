@@ -3,6 +3,7 @@ import { downloadBinary } from "./binary-http.ios";
 import { grayImageFromPacket, PHOTO_TONE } from "./image-files";
 import { fromData, toData } from "./kotlin-data";
 import type { WebSignIn } from "./spotify-auth";
+import { SpotifyOpener } from "./spotify-opener";
 import { SPOTIFY_IOS_BUNDLE_ID } from "./spotify-player";
 import { SpotifyService } from "./spotify-service";
 
@@ -11,6 +12,12 @@ declare const FaceclawCrypto: any;
 declare const FaceclawGraphics: any;
 declare const FaceclawKitIosProtocol: any;
 declare const FaceclawWebSignIn: any;
+declare const NSDictionary: any;
+declare const NSURL: any;
+declare const UIApplication: any;
+declare const UIApplicationState: any;
+
+const SPOTIFY_URL = "spotify:";
 
 const ART_DOWNLOAD_TIMEOUT_MS = 10_000;
 
@@ -31,6 +38,15 @@ const webSignIn: WebSignIn = {
     }),
   cancel: () => FaceclawWebSignIn.shared().cancel(),
 };
+
+const opener = new SpotifyOpener(
+  () => UIApplication.sharedApplication.applicationState === UIApplicationState.Active,
+  // Not Utils.openUrl: its canOpenURL refuses schemes Info.plist doesn't list.
+  () => new Promise((resolve) => {
+    UIApplication.sharedApplication.openURLOptionsCompletionHandler(NSURL.URLWithString(SPOTIFY_URL), NSDictionary.dictionary(),
+      (opened: boolean) => resolve(Boolean(opened)));
+  }),
+);
 
 let protocol: any = null;
 let service: SpotifyService | null = null;
@@ -60,6 +76,7 @@ export function spotifyService(): SpotifyService | null {
       },
       set: (percent) => FaceclawAppleMusic.shared().setVolumePercent(Math.max(0, Math.min(100, Math.round(percent)))),
     },
+    opener,
   });
   return service;
 }

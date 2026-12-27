@@ -442,3 +442,65 @@ test('a song from an artist page plays by itself, since Spotify starts only albu
   assert.deepEqual(plain(browse.playRequest('track:spotify:track:a|liked')), { contextUri: 'spotify:user:jim:collection', offsetUri: 'spotify:track:a' });
   assert.deepEqual(plain(browse.playRequest('track:spotify:track:a|spotify:album:b')), { contextUri: 'spotify:album:b', offsetUri: 'spotify:track:a' });
 });
+
+test('Spotify is opened on the phone at once from the front, else when Faceclaw next is, unless cancelled', async () => {
+  const listeners = new Set();
+  const core = { Application: { resumeEvent: 'resume', on: (_event, listener) => listeners.add(listener), off: (_event, listener) => listeners.delete(listener) } };
+  const { SpotifyOpener } = load('app/native/spotify-opener.ts', { '@nativescript/core': core });
+  let inFront = true, launches = 0, waits = 0;
+  const opener = new SpotifyOpener(() => inFront, async () => { launches++; return true; });
+  const open = () => opener.open(() => { waits++; });
+  assert.equal(await open(), true);
+  assert.deepEqual([waits, launches], [0, 1]);
+  inFront = false;
+  const later = open();
+  assert.deepEqual([waits, launches, listeners.size], [1, 1, 1]);
+  for (const listener of [...listeners]) listener();
+  assert.equal(await later, true);
+  assert.deepEqual([launches, listeners.size], [2, 0]);
+  const dropped = open();
+  opener.cancel();
+  assert.equal(await dropped, false);
+  assert.deepEqual([launches, listeners.size], [2, 0]);
+});
+
+/** The opener a platform file gives the service, with what it opens. */
+function platformOpener(file, mocks, globals) {
+  let platform;
+  load(file, {
+    '../util/http': {}, './image-files': {}, './spotify-player': { SPOTIFY_ANDROID_PACKAGE: 'com.spotify.music' },
+    './spotify-opener': { SpotifyOpener: class { constructor(isInFront, launch) { Object.assign(this, { isInFront, launch }); } } },
+    './spotify-service': { SpotifyService: class { constructor(given) { platform = given; } } }, ...mocks,
+  }, globals).spotifyService();
+  return platform.opener;
+}
+
+test('iOS opens Spotify by its URL scheme, and only when active', async () => {
+  let installed = true;
+  const app = { applicationState: 0, openURLOptionsCompletionHandler: (url, _options, done) => done(installed && url === 'spotify:') };
+  const opener = platformOpener('app/native/spotify.ios.ts', { './binary-http.ios': {}, './kotlin-data': {} }, {
+    NSURL: { URLWithString: (url) => url }, NSDictionary: { dictionary: () => ({}) }, UIApplication: { sharedApplication: app }, UIApplicationState: { Active: 0 } });
+  assert.equal(opener.isInFront(), true);
+  assert.equal(await opener.launch(), true);
+  installed = false; app.applicationState = 2;
+  assert.equal(opener.isInFront(), false);
+  assert.equal(await opener.launch(), false);
+});
+
+test('Android opens Spotify by its package, and says so when it is not installed', async () => {
+  let installed = true;
+  const started = [];
+  const Application = { suspended: false, android: { foregroundActivity: {} } };
+  const context = { startActivity: (intent) => { if (!installed) throw new Error('ActivityNotFoundException'); started.push(intent); } };
+  class Intent { constructor(action, uri) { Object.assign(this, { action, uri }); } setPackage(name) { this.name = name; } addFlags(flags) { this.flags = flags; } }
+  Object.assign(Intent, { ACTION_VIEW: 'view', FLAG_ACTIVITY_NEW_TASK: 1 });
+  const opener = platformOpener('app/native/spotify.ts', { './binary-http': {}, './java-direct-buffer': {},
+    '@nativescript/core': { Application, Utils: { android: { getApplicationContext: () => context } } } },
+  { android: { content: { Intent }, net: { Uri: { parse: (url) => url } } } });
+  assert.equal(opener.isInFront(), true);
+  assert.equal(await opener.launch(), true);
+  assert.deepEqual(plain(started), [{ action: 'view', uri: 'spotify:', name: 'com.spotify.music', flags: 1 }]);
+  installed = false; Application.suspended = true;
+  assert.equal(opener.isInFront(), false);
+  assert.equal(await opener.launch(), false);
+});

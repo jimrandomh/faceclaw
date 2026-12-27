@@ -205,7 +205,9 @@ resulting sign-in tokens on the phone. While Spotify is shown or used,
 Faceclaw requests the user's playback state, queue, library and search results
 from Spotify and sends it playback commands, directly from the phone. When the
 user asks for it, Faceclaw also adds a song to their Liked Songs or to one of
-their playlists. Signing out deletes the tokens from the phone; access can also
+their playlists. Starting Spotify on a computer runs a fixed command on it over
+the SSH connection saved in the Terminal app, and stores the name Spotify has
+for that computer on the phone. Signing out deletes the tokens from the phone; access can also
 be withdrawn at https://www.spotify.com/account/apps/. This is subject to
 Spotify's privacy policy.
 

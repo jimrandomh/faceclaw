@@ -2,8 +2,9 @@ import { type IconName } from "../../graphics/icons";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { truncateText, wrapText } from "../../graphics/textwrap";
 import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { SPOTIFY_APP_NAME } from "../../native/spotify-player";
+import { SPOTIFY_APP_NAME, type SpotifyStarting } from "../../native/spotify-player";
 import type { SpotifyService } from "../../native/spotify-service";
+import type { SpotifyStartStatus } from "../../native/spotify-starter";
 import type { MediaControllerState } from "../../native/media-types";
 import { spotifyClientIdSetting } from "../../ui/dashboard-settings";
 import { isValidSpotifyClientId } from "../../native/spotify-auth";
@@ -14,7 +15,6 @@ import { lineStep } from "../../ui/metrics";
 import { clamp } from "../../util/numeric-util";
 import { formatMediaTime } from "../music/media-time";
 import { drawSpotifyMark, SPOTIFY_MARK_CLEARANCE, SPOTIFY_MARK_SIZE } from "./attribution";
-import type { SpotifyStarting } from "./play-on";
 import { drawIcon } from "./tinted-icon";
 
 /** The cover takes the height the controls leave, up to this. */
@@ -30,6 +30,8 @@ const TITLE_VALUE = 255;
 const ARTIST_VALUE = 190;
 const DETAIL_VALUE = 120;
 const NOTICE_VALUE = 210;
+/** Lines kept for why a device didn't start. */
+const DEVICE_START_DETAIL_LINES = 3;
 const PROGRESS_HEIGHT = 5;
 const PROGRESS_TRACK_VALUE = 45;
 const PROGRESS_FILL_VALUE = 200;
@@ -59,6 +61,8 @@ export type NowPlayingHost = {
   openMore(ctx: LayerContext): void;
   /** Open the sign-in menu, to enter a client ID. */
   openSetup(ctx: LayerContext): void;
+  /** How starting a device goes, or null. */
+  deviceStart(): SpotifyStartStatus | null;
   /** Back, from the app's front page. */
   leave(): void;
 };
@@ -217,7 +221,7 @@ export class NowPlayingLayer implements Layer {
       const cover = this.service.player.getAlbumArt(size);
       this.art = { version: media.artVersion, size, image: cover && withRoundedCorners(cover, ART_RADIUS) };
     }
-    const art = this.starting ? null : this.art.image;
+    const art = this.starting || this.host.deviceStart() ? null : this.art.image;
     if (art) {
       image.bitBlt(art, x + Math.max(0, (size - art.width) >> 1), y + Math.max(0, (size - art.height) >> 1));
       return;
@@ -236,6 +240,11 @@ export class NowPlayingLayer implements Layer {
     const timeY = barY - PROGRESS_TIME_GAP - small.ascent;
     drawSpotifyMark(image, right - SPOTIFY_MARK_SIZE, top);
     const titleWidth = width - SPOTIFY_MARK_SIZE - SPOTIFY_MARK_CLEARANCE;
+    const deviceStart = this.host.deviceStart();
+    if (deviceStart) {
+      this.paintDeviceStart(image, deviceStart, { x, top, width: titleWidth, bottom });
+      return;
+    }
     const starting = this.starting;
     const title = starting?.title || media.title || (media.available ? SPOTIFY_APP_NAME : "Nothing playing");
     const artist = starting?.subtitle ?? (media.available ? media.artist : "Play goes on with your last music.");
@@ -265,6 +274,23 @@ export class NowPlayingLayer implements Layer {
     image.drawText(small, x, timeY, formatMediaTime(media.positionMs), TIME_VALUE);
     image.drawText(small, right - small.measureText(duration), timeY, duration, TIME_VALUE);
     drawProgressBar(image, x, barY, width, media.positionMs / media.durationMs);
+  }
+
+  private paintDeviceStart(image: GrayImage, start: SpotifyStartStatus, box: { x: number; top: number; width: number; bottom: number }): void {
+    const { x, top, width, bottom } = box;
+    const small = getDefaultSmallFont();
+    const medium = getDefaultMediumFont();
+    const detailTop = bottom - DEVICE_START_DETAIL_LINES * lineStep(small);
+    let y = top;
+    for (const line of fitLines(medium, start.title, width, Math.max(1, Math.floor((detailTop - top) / lineStep(medium))))) {
+      image.drawText(medium, x, y, line, TITLE_VALUE);
+      y += lineStep(medium);
+    }
+    y += LINE_GAP;
+    for (const line of fitLines(small, start.detail, width, DEVICE_START_DETAIL_LINES)) {
+      image.drawText(small, x, y, line, start.failed ? NOTICE_VALUE : ARTIST_VALUE);
+      y += lineStep(small);
+    }
   }
 
   private paintSetup(image: GrayImage, top: number, bottom: number, width: number): void {

@@ -188,8 +188,16 @@ Faceclaw comes with none, and your client ID stays on your phone:
 Spotify asks for Premium twice: the owner of the developer app must have it, and
 so must anyone who controls playback. Someone without it whom you add under
 **User Management** (up to five people) can sign in, browse and see what is
-playing, but play, pause and skip answer that they need Premium. Spotify also has
-to be open on some device; it does not have to be the phone.
+playing, but play, pause and skip answer that they need Premium.
+
+Spotify can only play where it is open, and Faceclaw can open it for you. **Play
+on** also lists:
+
+- The computers you connect to over SSH in **Terminal** (macOS, and Linux with a
+  desktop signed in). Choosing one runs a fixed command there that opens Spotify
+  in the background. Spotify has to be installed and signed in on it.
+- This phone. If Faceclaw is in the background you have to bring it to the front
+  first; the music then starts by itself.
 
 Its search is typed on the phone. Spotify's
 [developer policy](https://developer.spotify.com/policy) does not allow

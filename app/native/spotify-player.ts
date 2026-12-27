@@ -77,6 +77,12 @@ export type SpotifyPlayerDeps = {
   now?: () => number;
 };
 
+/** What to show as playing between picking something and Spotify reporting it. */
+export type SpotifyStarting = { title: string; subtitle: string };
+
+/** Something to play, and what to call it meanwhile. */
+export type SpotifyPick = SpotifyStarting & { request: SpotifyPlayRequest; shuffle?: boolean };
+
 /**
  * Spotify Connect playback (on this phone or any of the user's devices)
  * through the Web API: state from polling GET /me/player while something

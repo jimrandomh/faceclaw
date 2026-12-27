@@ -95,6 +95,7 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
       song: (moreCtx) => moreCtx.stack.push(new WindowMenuLayer("This song", songItems())),
     }),
     leave: () => shell.yieldFocusToSidebar(),
+    deviceStart: () => playOn.starter.status(),
     openSetup: (ctx) => ctx.stack.push(new SpotifyMenuLayer(service)),
   });
 
@@ -110,6 +111,8 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
     if (service.account()) pages.warm();
     unsubscribePlayer = player.onStateChange((state) => {
       nowPlaying.playerChanged();
+      // Music that came on another way makes up for a device that wouldn't start.
+      if (state.playbackState === "playing" && playOn.starter.status()?.failed) playOn.cancel();
       if (state.playbackState === "playing") progressTimer ??= setInterval(() => app.requestRender(), PROGRESS_INTERVAL_MS);
       else stopProgressTimer();
       app.requestRender();

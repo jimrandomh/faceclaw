@@ -33,7 +33,19 @@ function detailed(id) {
   return { ...base, album: { ...base.album, id: 'al1' }, artists: [{ id: 'ar1', name: 'Band' }, { id: 'ar2', name: 'Guest' }] };
 }
 
-function spotifyApp({ settings = signedIn(), routes = {}, art = null, ...shellOptions } = {}) {
+/** Three SSH connections of the Terminal app's list, as it stores them. */
+const COMPUTERS = ['Linux PC', 'MacBook', 'Mac mini'].map((serverName, index) => (
+  { id: `c${index}`, url: `ssh://alex@${serverName.toLowerCase().replace(' ', '-')}.example`, serverName, hostKeys: ['key'] }));
+
+/** Opens nothing, and says Spotify isn't installed. */
+const NO_SPOTIFY = { open: async () => false, cancel() {} };
+
+/**
+ * `computers` are the saved connections, `ssh(call)` answers a command run on
+ * one with the channel events to deliver; `opener` opens Spotify on the phone.
+ */
+function spotifyApp({ settings = signedIn(), routes = {}, art = null, computers = [], ssh = () => [], opener = NO_SPOTIFY, ...shellOptions } = {}) {
+  settings.setStringSetting('terminal.connections', JSON.stringify(computers));
   const timers = fakeTimers();
   const spotify = loadSpotify({ settings, timers, clock: true });
   const f = fakeFetch({ ...accountRoutes(), ...routes });
@@ -48,11 +60,20 @@ function spotifyApp({ settings = signedIn(), routes = {}, art = null, ...shellOp
     download: async () => new Uint8Array([1]),
     decodeArt: (_bytes, size) => art?.(size) ?? null,
     systemVolume: { get: () => 40, set: () => {} },
+    opener,
   });
+  const sshCalls = [];
+  const openSshChannel = (endpoint, channel, listener) => {
+    const call = { endpoint, channel, closed: false, emit: (event, value) => { if (!call.closed) listener[event](value); } };
+    sshCalls.push(call);
+    setImmediate(() => { for (const [event, value] of ssh(call)) call.emit(event, value); });
+    return { send: () => true, close: () => { call.closed = true; } };
+  };
   const typing = [];
   const env = shellEnv({ ...shellOptions, native: {
     'native/settings-store': settings, 'native/media-types': spotify.types, 'native/spotify-web-api': spotify.api, 'native/spotify-auth': spotify.auth,
     'native/spotify-player': spotify.player, 'native/spotify-library': spotify.library, 'native/spotify-service': spotify.service,
+    'native/spotify-starter': spotify.starter, 'native/ssh': { openSshChannel, getSshSecret: () => '' },
     ...shellOptions.native,
   } });
   const { createSpotifyAppWindow } = env.load('apps/spotify/spotify-app');
@@ -67,11 +88,11 @@ function spotifyApp({ settings = signedIn(), routes = {}, art = null, ...shellOp
   env.shell.focusWindow('spotify');
   const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve)); };
   const requests = (method, path) => f.calls.filter((call) => call.method === method && call.path === path);
-  return { ...env, app, service, f, timers, typing, signIns, settle, requests, settings,
+  return { ...env, app, service, f, timers, typing, signIns, settle, requests, settings, sshCalls,
     top: () => app.stack.top,
     /** The window's first state: the player read once. */
     async ready() { timers.advance(0); await settle(); },
     close: () => env.shell.closeWindow('spotify') };
 }
 
-module.exports = { detailed, playlist, spotifyApp };
+module.exports = { COMPUTERS, detailed, playlist, spotifyApp };
