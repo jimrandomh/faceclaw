@@ -750,7 +750,7 @@ export class IosPreviewController {
       // An installed EvenHub app's dashboard card, in a window of its own.
       if (host && !installed) {
         try { await launchEvenHubCard(this.buildAppContext({ ...host, appId: id }), id) }
-        catch (error) { this.fail(error) }
+        catch (error) { this.launchFailed('the card', error) }
         return
       }
       if (installed && host) {
@@ -765,7 +765,7 @@ export class IosPreviewController {
           }
           await openEvenHubStoreForPackage(this.buildAppContext(host), installed)
         }
-        catch (error) { this.fail(error) }
+        catch (error) { this.launchFailed(installed.name, error) }
       }
       return
     }
@@ -779,7 +779,12 @@ export class IosPreviewController {
         }))
       } else await app.launch(this.buildAppContext(app), params)
       console.log(`[ios-preview] Launched ${id}`)
-    } catch (error) { this.fail(error) }
+    } catch (error) { this.launchFailed(app.title, error) }
+  }
+  /** The phone may be in a pocket: say on the glasses why nothing opened. */
+  private launchFailed(title: string, error: unknown): void {
+    this.fail(error)
+    if (!this.glassesLocked) shell.showProblem(`Could not open ${title}`, error instanceof Error ? error.message : String(error))
   }
   private async uninstallApp(id: string): Promise<void> {
     const packageId = installedEvenHubPackageId(id)

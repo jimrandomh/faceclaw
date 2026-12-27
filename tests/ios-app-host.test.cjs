@@ -76,7 +76,7 @@ test('iOS installed apps launch, recover missing packages, and close before unin
 });
 
 test('iOS launch failures on a zeroed package fall back to the store page; other failures still report', async () => {
-  const calls = [], failures = [], app = { packageId: 'test.app', name: 'Test' };
+  const calls = [], failures = [], alerts = [], app = { packageId: 'test.app', name: 'Test' };
   let zeroed = true;
   const modules = {
     "../ui/input-monitor": load("app/ui/input-monitor.ts", {}),
@@ -86,17 +86,24 @@ test('iOS launch failures on a zeroed package fall back to the store page; other
     '../apps/evenhub/updates': { isInstalledPackagePresent: () => true },
     '../apps/evenhub': { openEvenHubStoreForPackage: (_ctx, value) => calls.push(['reinstall', value.packageId]) },
     '../apps/evenhub/manager': { launchInstalledPackage: async () => { calls.push(['launch']); throw new Error('Could not read the EHPK manifest.'); } },
+    '../ui/shell/shell': { shell: { showProblem: (title, text) => alerts.push([title, text]) } },
   };
-  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => modules[id] ?? {} });
+  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { Error, require: id => modules[id] ?? {} });
   const host = Object.create(IosPreviewController.prototype);
   host.buildAppContext = app => app; host.fail = error => failures.push(error.message); host.requestShellRender = () => {};
   await host.launchApp('installed');
   assert.deepEqual(calls, [['launch'], ['discard', 'test.app'], ['reinstall', 'test.app']]);
   assert.deepEqual(failures, []);
+  assert.deepEqual(alerts, []);
   calls.length = 0; zeroed = false;
   await host.launchApp('installed');
   assert.deepEqual(calls, [['launch'], ['discard', 'test.app']]);
   assert.deepEqual(failures, ['Could not read the EHPK manifest.']);
+  assert.deepEqual(alerts, [['Could not open Test', 'Could not read the EHPK manifest.']], 'the glasses say so too');
+  host.glassesLocked = true;
+  await host.launchApp('installed');
+  assert.equal(failures.length, 2);
+  assert.equal(alerts.length, 1, 'nothing shows over the lock notice');
 });
 
 test('iOS settings prompts honor password input and report cancellation', async () => {
