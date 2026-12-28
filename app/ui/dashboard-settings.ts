@@ -865,7 +865,6 @@ export const watchCanUnlockSetting = new ConfigSettingBoolean({
     "Let the watch unlock the glasses' lock screen (which otherwise waits for the phone to be unlocked). Your watch is on your wrist; turn this off if you would rather it stay a phone-only unlock.",
 });
 
-// Wear OS only: the Apple Watch's crown doesn't reach the app, so iOS doesn't offer this.
 export const watchCrownClockwiseNextSetting = new ConfigSettingBoolean({
   id: "watch-crown-clockwise-next",
   label: "Clockwise crown = next",
@@ -873,6 +872,15 @@ export const watchCrownClockwiseNextSetting = new ConfigSettingBoolean({
   defaultValue: false,
   description:
     "Choose which crown direction moves to the next item. Off: clockwise moves to the previous item. On: clockwise moves to the next item.",
+});
+
+export const watchCrownStepsIconsSetting = new ConfigSettingBoolean({
+  id: "watch-crown-steps-icons",
+  label: "Crown steps through icons",
+  storageKey: "watch.crownStepsIcons",
+  defaultValue: false,
+  description:
+    "What the crown does in a grid of icons, such as the launcher. Off: moves up and down a column. On: moves along each row, then on to the next.",
 });
 
 // Apple Watch only: Wear OS has no sounds, and keeps its vibration setting on the watch.

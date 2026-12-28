@@ -121,6 +121,8 @@ struct PhoneState: Equatable {
     var vibrateOnInput = true
     var soundEffects = false
     var canUnlock = true
+    /** Which way the crown goes: clockwise is previous unless this is on. */
+    var crownClockwiseNext = false
     var mirrorAssistant = true
     var assistantAvailable = false
     var updatedAt: Int64 = 0
@@ -162,6 +164,7 @@ struct PhoneState: Equatable {
         state.vibrateOnInput = o["vibrateOnInput"] as? Bool ?? true
         state.soundEffects = o["soundEffects"] as? Bool ?? false
         state.canUnlock = o["canUnlock"] as? Bool ?? true
+        state.crownClockwiseNext = o["crownClockwiseNext"] as? Bool ?? false
         state.mirrorAssistant = o["mirrorAssistant"] as? Bool ?? true
         state.assistantAvailable = o["assistantAvailable"] as? Bool ?? false
         state.updatedAt = updatedAt

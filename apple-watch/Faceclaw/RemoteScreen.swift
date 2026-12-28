@@ -3,7 +3,7 @@ import SwiftUI
 /**
  The touchpad. The whole screen is the pad: tap = select, double-tap = back, hold
  = long press (released when the finger lifts), tap then hold = the app's menu,
- swipes in four directions = spatial navigation, crown = plain scrolling. An upward
+ swipes in four directions = spatial navigation, crown = one item at a time. An upward
  swipe that begins at the bottom edge reveals the otherwise-hidden action buttons.
  */
 struct RemoteScreen: View {
@@ -27,6 +27,7 @@ struct RemoteScreen: View {
     }
 
     var body: some View {
+        let detent = prefs.crownSensitivity.detent
         GeometryReader { geometry in
             ZStack {
                 padSurface
@@ -45,18 +46,16 @@ struct RemoteScreen: View {
         .focusEffectDisabled()
         .digitalCrownRotation(
             $crownValue,
-            from: -Self.crownRange,
-            through: Self.crownRange,
-            by: 1,
-            sensitivity: prefs.crownSensitivity.digitalCrown,
+            from: -CrownDial.detentsEachWay * detent,
+            through: CrownDial.detentsEachWay * detent,
+            by: detent,
+            sensitivity: .medium,
             isContinuous: true,
             isHapticFeedbackEnabled: prefs.haptics
         )
         .digitalCrownAccessory(.hidden)
         .onChange(of: crownValue) { old, new in
-            // A jump across the whole range is the value wrapping, not a turn.
-            let delta = new - old
-            if abs(delta) < Self.crownRange { pad.crownTurned(by: delta) }
+            pad.crownTurned(by: CrownDial.detents(from: old, to: new, detent: detent))
         }
         // A touch-up also clears this, which arrives late enough to fall inside the next
         // touch of a quick double-tap; the pad checks which touch it's being told about.
@@ -179,9 +178,6 @@ struct RemoteScreen: View {
         Haptics(prefs: prefs).click()
         link.sendText(trimmed)
     }
-
-    /** Far more detents than a session will ever turn; only the changes matter. */
-    private static let crownRange = 1_000_000.0
 }
 
 private struct TrayButton: View {
