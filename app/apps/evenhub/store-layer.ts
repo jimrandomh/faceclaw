@@ -249,6 +249,9 @@ export class EvenHubStoreLayer implements Layer {
       for (const [index, line] of wrapText(font, message, textWidth).slice(0, 3).entries()) {
         image.drawText(font, textX, headerBottom + 22 + index * lineStep(font), line, 190);
       }
+      if (tab.status && !tab.loading) {
+        image.drawText(font, textX, height - padding.bottom - font.lineHeight, `${GESTURE_CLICK} retry`, 105);
+      }
       return image;
     }
     if (height <= headerBottom) return image;
@@ -407,6 +410,8 @@ export class EvenHubStoreLayer implements Layer {
         this.focus = "list";
         if (this.activeTab === "search" && !evenHubSearchQuerySetting.get()) {
           this.openSearchEditor(ctx);
+        } else if (!this.tabs[this.activeTab].rows.length) {
+          await this.activateRow(ctx, undefined);
         }
         return;
       case "double-click":
@@ -425,7 +430,11 @@ export class EvenHubStoreLayer implements Layer {
   }
 
   private async activateRow(ctx: LayerContext, row: StoreRow | undefined): Promise<void> {
-    if (!row) return;
+    if (!row) {
+      // Nothing listed: the load failed, or there was nothing yet. A tap tries again.
+      void this.reload(ctx, this.activeTab);
+      return;
+    }
     switch (row.kind) {
       case "search-query":
         this.openSearchEditor(ctx);

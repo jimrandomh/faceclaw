@@ -53,6 +53,8 @@ export class EvenHubStoreDetailLayer implements Layer {
   /** The primary action's label for the paint in progress. */
   private primaryLabel = "";
   private working = false;
+  /** What the primary action is doing, in place of its label; "" while it is idle. */
+  private workingLabel = "";
   private detailPromise: Promise<void> | null = null;
   private status = "";
 
@@ -75,7 +77,7 @@ export class EvenHubStoreDetailLayer implements Layer {
     const fullTextWidth = Math.max(0, width - padding.left - padding.right - 2 * ACTION_BOX_OVERHANG);
 
     const installed = getInstalledEvenHubApp(this.app.packageId);
-    this.primaryLabel = this.working ? "Installing..." : this.primaryActionLabel(installed);
+    this.primaryLabel = this.workingLabel || this.primaryActionLabel(installed);
 
     // Detail lines as (text, shade, extra gap below); built per candidate
     // width so the layout choice below can measure before drawing.
@@ -171,6 +173,8 @@ export class EvenHubStoreDetailLayer implements Layer {
 
       const installed = getInstalledEvenHubApp(this.app.packageId);
       if (installed && this.primaryActionLabel(installed) === "Launch") {
+        this.workingLabel = "Launching...";
+        ctx.actions.requestRender();
         await this.options.launchApp(installedEvenHubAppId(installed.packageId));
         return;
       }
@@ -180,7 +184,7 @@ export class EvenHubStoreDetailLayer implements Layer {
       if (this.options.onAuthError?.(ctx, error)) return;
       this.status = cleanError(error);
       this.options.appendLog(`evenhub store: ${this.status}`);
-    } finally { this.working = false; ctx.actions.requestRender(); }
+    } finally { this.working = false; this.workingLabel = ""; ctx.actions.requestRender(); }
   }
 
   /** Install for a new app; Update / Reinstall when the installed copy is stale or gone. */
@@ -193,6 +197,7 @@ export class EvenHubStoreDetailLayer implements Layer {
 
   private async install(ctx: LayerContext): Promise<void> {
     this.working = true;
+    this.workingLabel = "Installing...";
     ctx.actions.requestRender();
     try {
       const result = await installStoreApp(ctx, this.app, {
@@ -216,6 +221,7 @@ export class EvenHubStoreDetailLayer implements Layer {
       this.options.appendLog(`evenhub store: ${this.status}`);
     } finally {
       this.working = false;
+      this.workingLabel = "";
       ctx.actions.requestRender();
     }
   }
