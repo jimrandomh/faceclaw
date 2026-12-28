@@ -42,7 +42,7 @@ import { deviceAddressError } from './ios-peripheral-identity'
 import { createLauncherWindow, LAUNCHER_SURFACE_ID } from '../apps/launcher/launcher-app'
 import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from '../apps/notifications/notifications-app'
 import { ALL_APPS } from '../apps/all-apps'
-import type { AppContext, AppDefinition, AppLaunchParams } from '../apps/app-definition'
+import type { AppContext, AppDefinition, AppLaunchParams, TextEditorHost } from '../apps/app-definition'
 import { WorkerAppHost } from '../ui/shell/worker-window'
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from '../ui/shell/in-process-window'
 import { readPhoneBatteryState } from '../native/phone-battery'
@@ -183,6 +183,9 @@ export class IosPreviewController {
   private readonly continuousRetryBackoff = new CaptureRestartBackoff()
   /** The Apple Watch remote; constructed last so it sees a fully wired shell. */
   private wearRemote: WearRemote | null = null
+  /** A text setting picked on the glasses while the phone app is away, until it opens. */
+  private waitingEdit: ((proceed: boolean) => void) | null = null
+  private textEditorHost: TextEditorHost | null = null
   private readonly actions: LayerActions = {
     ...noopLayerActions,
     playBuzzerSequence: payload => this.communicator?.playBuzzerSequence(payload),
@@ -192,9 +195,10 @@ export class IosPreviewController {
     stopVoiceCapture: () => iosVoiceInput.stopPushToTalk(),
     startContinuousVoiceCapture: (client, options) => this.startContinuousVoiceCapture(client, options),
     stopContinuousVoiceCapture: client => this.stopContinuousVoiceCapture(client),
-    startTextSettingEdit: async setting => { await this.editSetting(setting) },
+    startTextSettingEdit: setting => this.editSettingFromGlasses(setting),
+    endTextSettingEdit: () => this.settleWaitingEdit(false),
     startTextSettingsEdit: async (settings, title, finished, toggle, cancelled) => {
-      for (const setting of settings) if (!await this.editSetting(setting)) { cancelled?.(); return }
+      for (const setting of settings) if (!await this.editSettingOnceOpen(setting)) { cancelled?.(); return }
       if (toggle) {
         const choice = await Dialogs.action({ title, cancelButtonText: 'Cancel', actions: [toggle.label, 'This session only'] })
         if (choice === 'Cancel') { cancelled?.(); return }
@@ -384,6 +388,7 @@ export class IosPreviewController {
     this.requestShellRender()
     this.syncEvenHubPhoneUi()
     this.syncContinuousCapture()
+    this.settleWaitingEdit(true)
   }
   pause(): void {
     if (!this.active) return
@@ -801,7 +806,7 @@ export class IosPreviewController {
       submitWindowFrame: (id, planes) => this.submit(id, planes),
       setWindowSurfaceVisible: (id, visible) => this.setWindowSurfaceVisible(id, visible),
       requestShellRender: () => this.requestShellRender(), appendLog: message => console.log(`[ios-app] ${message}`),
-      setTextEditorHost: () => {},
+      setTextEditorHost: host => { this.textEditorHost = host },
     }
   }
   private async launchInProcessApp(windowId: string, surfaceId: string,
@@ -881,8 +886,8 @@ export class IosPreviewController {
       },
       requestShellRender: () => this.requestShellRender(),
       openSettings: section => { void this.launchApp('settings', { section }) },
-      startTextSettingEdit: id => { const setting = getStringSettingById(id); if (setting) void this.editSetting(setting) },
-      endTextSettingEdit: () => {},
+      startTextSettingEdit: id => { const setting = getStringSettingById(id); if (setting) void this.editSettingFromGlasses(setting) },
+      endTextSettingEdit: () => this.settleWaitingEdit(false),
       startTextInput: () => shell.startVoiceInput(),
     })
     this.appHosts.set(appId, host)
@@ -1397,6 +1402,25 @@ export class IosPreviewController {
     this.logTimer = null
     try { File.fromPath(path.join(knownFolders.documents().path, 'bluetooth.log')).writeTextSync(this.logLines.join('\n')) }
     catch (error) { console.warn(`Bluetooth log: ${error}`) }
+  }
+  /** Edit a setting picked on the glasses, taking their editor page away once the phone is done with it. */
+  private async editSettingFromGlasses(setting: Parameters<IosPreviewController['editSetting']>[0]): Promise<void> {
+    await this.editSettingOnceOpen(setting)
+    if (this.textEditorHost?.closeTextEditor()) this.textEditorHost.requestRender()
+  }
+  /** The glasses say to look at the phone app: the prompt is there once it opens. */
+  private async editSettingOnceOpen(setting: Parameters<IosPreviewController['editSetting']>[0]): Promise<boolean> {
+    return (this.active || await this.waitForPhone()) && this.editSetting(setting)
+  }
+  /** True once the phone app is in front; false if the edit is dropped on the glasses, or another one starts, first. */
+  private waitForPhone(): Promise<boolean> {
+    this.settleWaitingEdit(false)
+    return new Promise(resolve => { this.waitingEdit = resolve })
+  }
+  private settleWaitingEdit(proceed: boolean): void {
+    const settle = this.waitingEdit
+    this.waitingEdit = null
+    settle?.(proceed)
   }
   typeIntoApp(): void {
     if (this.glassesLocked || !this.active) return

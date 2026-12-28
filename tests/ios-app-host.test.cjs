@@ -110,6 +110,29 @@ test('iOS settings prompts honor password input and report cancellation', async 
   assert.equal(accepted, false); assert.deepEqual(writes, []);
 });
 
+test('a text setting picked on the glasses with the phone away is asked for once the app opens, then leaves the glasses', async () => {
+  const prompts = [], writes = [], closed = [];
+  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => id === '@nativescript/core' ? {
+    Dialogs: { prompt: async options => { prompts.push(options.title); return { result: true, text: 'typed' }; } },
+  } : {} });
+  const host = Object.create(IosPreviewController.prototype);
+  host.active = false; host.waitingEdit = null; host.logBluetooth = () => {};
+  host.textEditorHost = { closeTextEditor: () => closed.push(prompts.length) > 0, requestRender() {} };
+  const setting = title => ({ editorTitle: title, get: () => '', set: value => writes.push([title, value]) });
+  const dropped = host.editSettingFromGlasses(setting('First')), edit = host.editSettingFromGlasses(setting('API key'));
+  await dropped;
+  assert.deepEqual(prompts, [], 'nothing can be shown yet');
+  host.active = true; host.settleWaitingEdit(true);
+  await edit;
+  assert.deepEqual(prompts, ['API key'], 'only the latest one asked for');
+  assert.deepEqual(writes, [['API key', 'typed']]);
+  assert.equal(closed.at(-1), 1, 'the glasses editor closes after the phone is done');
+  host.active = false;
+  const cancelled = host.editSettingFromGlasses(setting('Cancelled'));
+  host.settleWaitingEdit(false); await cancelled;
+  assert.equal(prompts.length, 1, 'backing out on the glasses drops it');
+});
+
 test('iOS host forwards hands-free capture mode to the voice bridge', async () => {
   const captures = [];
   const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => id === '../native/ios-voice-input'
