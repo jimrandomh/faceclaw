@@ -99,6 +99,7 @@ function fixture() {
       this.changed();
     }
     async submitShellScene() { this.changed(); }
+    isSurfaceCurrent() { return false; }
     getCompositePreview() {
       const output = new Uint8Array(640 * 480);
       if (this.blanked) return output;
