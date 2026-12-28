@@ -213,6 +213,7 @@ function fixture() {
       windowEdges: () => ({ top: 'offscreen', right: 'offscreen', bottom: 'offscreen', left: 'offscreen' }),
     },
   };
+  modules['../util/minute-timer'] = load('app/util/minute-timer.ts', {}, clock);
   const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', modules, {
     ...clock, console: { log() {}, warn() {}, error: text => errors.push(text) },
     UIDevice: { currentDevice: {} }, UIApplication: { sharedApplication: phoneState },
