@@ -70,6 +70,7 @@ function fixture() {
     receiveInput: async input => {
       received.push(input);
       if (input.type === 'display-wake' || !screenOn && input.type === 'double-click') shell.wake();
+      return { shell: true, window: false };
     },
   };
   // Both display targets share a minimal compositor (z-ordered opaque and
