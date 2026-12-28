@@ -79,7 +79,20 @@ export function onAnySettingChanged(listener: () => void): () => void {
   };
 }
 
-onSettingsStoreChanged(() => {
+/**
+ * What modules keep in the settings store between runs, by their keys there. These are written as
+ * things happen (a chat turn, a weather refresh, a timer), and whatever shows them listens to their
+ * module, so they don't count as setting changes, which repaint everything.
+ */
+const RECORD_KEYS: ReadonlySet<string> = new Set([
+  "assistant.conversations", // ui/shell/shell.ts
+  "timers.state", // apps/timer/timer-engine.ts
+  "weather.cache", // native/weather.ts
+  "integrations.nightscout.missedBolusLastAlertMs", // apps/nightscout/missed-bolus-monitor.ts
+]);
+
+onSettingsStoreChanged((changedKey) => {
+  if (RECORD_KEYS.has(changedKey)) return;
   // Font/cache invalidation listeners may register after this relay. Let the
   // entire store notification finish before observers synchronously repaint.
   // Otherwise Save updates the label but paints the previous typeface once.
