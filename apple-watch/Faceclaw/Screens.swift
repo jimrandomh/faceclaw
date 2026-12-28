@@ -340,13 +340,24 @@ struct StatusScreen: View {
 
 // MARK: - Settings
 
-/** Watch-local preferences: feel of the crown. */
+/** Watch-local preferences: feel of the crown, and what a double-tap does. */
 struct SettingsScreen: View {
     @Environment(WatchPrefs.self) private var prefs
 
     var body: some View {
         ScrollView {
             VStack(spacing: 4) {
+                Button {
+                    prefs.doubleTapBack.toggle()
+                } label: {
+                    RowLabel(title: "Double tap for back", detail: prefs.doubleTapBack ? "On" : "Off, faster taps")
+                }
+                if !prefs.doubleTapBack {
+                    Text("Swipe left to go back. Tap then hold is off too. Double tap still wakes the glasses.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
                 Button {
                     prefs.crownSensitivity = prefs.crownSensitivity.next
                 } label: {

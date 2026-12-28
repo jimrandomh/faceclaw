@@ -28,6 +28,11 @@ final class PadController {
         self.link = link
         self.haptics = Haptics(prefs: prefs)
         recognizer.onEvent = { [weak self] event in self?.handle(event) }
+        // A dark or locked display takes a double-tap whatever the preference.
+        recognizer.waitsForSecondTap = {
+            guard !prefs.doubleTapBack, let state = link.state else { return true }
+            return !state.screenOn || state.locked
+        }
     }
 
     // MARK: - Touch input
@@ -101,8 +106,11 @@ final class PadController {
         switch event {
         case .press:
             link.sendPress()
+        case .tapLifted:
+            // Felt at once, though the phone only hears of the tap when no second one follows.
+            if gestureAllowed(.click) { haptics.click() }
         case .tap:
-            click()
+            if gestureAllowed(.click) { link.sendGesture(.click) }
         case .doubleTap:
             haptics.doubleClick()
             link.sendGesture(.doubleClick)
@@ -128,7 +136,7 @@ final class PadController {
         }
     }
 
-    /** The system's double-tap hand gesture lands here too. */
+    /** The system's double-tap hand gesture: a select with no touch behind it. */
     func click() {
         guard gestureAllowed(.click) else { return }
         haptics.click()
