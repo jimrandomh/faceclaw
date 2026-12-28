@@ -292,3 +292,47 @@ test('connecting to a pane that never shows up gives up', { skip: !haveTmux && '
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** A host whose tmux answers like 3.2a, which can't size a single window for a client: it refuses, and drops the rest of the line. */
+function oldTmuxHost(typed) {
+  const row = ['%0', '$0', '0', '@0', '0', 'zsh', '1', '0', '42', '0', '1700000000', '0', 'zsh', '/home/me', 'host'].join('\t');
+  return (command, listener) => {
+    const isViewer = command.includes('attach-session');
+    let number = 0;
+    const reply = (kind, lines = []) => [`%begin 1 ${++number} 1`, ...lines, `%${kind} 1 ${number} 1`].forEach((line) => listener.onLine(line));
+    setImmediate(() => (isViewer
+      ? ['%begin 1 0 0', '%end 1 0 0']
+      : ['FACECLAW-TMUX tmux 3.2a', 'FACECLAW-BEGIN', row, 'FACECLAW-END']).forEach((line) => listener.onLine(line)));
+    return { close() {}, send(line) {
+      typed.push(line);
+      for (const part of line.split(' ; ')) {
+        if (/^refresh-client -C @/.test(part)) { reply('error', ['bad size argument']); break; }
+        if (part.startsWith('display')) reply('end', ['%0|0|0|1|0|0|1|0|0|0|19|80|20|0||||||']);
+        else reply('end', part === 'capture-pane -p -e -t %0' ? ['$ ready'] : []);
+      }
+      return true;
+    } };
+  };
+}
+
+test('a tmux that cannot size one window still shows its sessions', async () => {
+  const typed = [];
+  const view = new tmux.TmuxClient({ openChannel: oldTmuxHost(typed), label: 'test', cols: 80, rows: 20, stateKey: '' });
+  const screens = [];
+  view.onTerminalData((data, kind) => screens.push([kind, Buffer.from(data).toString()]));
+  view.onStateChange((state) => {
+    if (state.phase === 'connected' && !view.requested) { view.requested = true; view.connectSession('%0'); }
+  });
+  view.onSessionAttached(() => view.view());
+  view.start();
+  await waitFor(() => screens.length, 'a screen');
+  assert.equal(screens[0][0], 'snapshot');
+  assert.match(screens[0][1], /\$ ready/);
+  view.unview();
+  view.view();
+  assert.equal(screens.length, 2, 'and again after it was left');
+  assert.equal(typed.filter((line) => line.includes('-C @')).length, 1, 'asked once');
+  assert.ok(typed.some((line) => line.includes("'!ignore-size' -C 80x20")));
+  assert.ok(typed.some((line) => line.endsWith('refresh-client -f ignore-size')), 'the window is not kept at that size');
+  view.stop();
+});
