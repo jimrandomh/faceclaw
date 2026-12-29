@@ -115,7 +115,12 @@ export type GlanceData = {
  * each of its edges (`ui/viewport.ts`), which is how far in the page's
  * outermost content sits. A size with no padding is a window nothing borders.
  */
-export type GlanceSize = { width: number; height: number; padding?: Edges<number> };
+export type GlanceSize = {
+  width: number;
+  height: number;
+  padding?: Edges<number>;
+  sampleBorderValue?: number;
+};
 
 /** The rect a page lays out in: the window inside its edge padding. */
 type Frame = { left: number; top: number; right: number; bottom: number };
@@ -171,7 +176,7 @@ function drawSampleDataModal(image: GrayImage, size: GlanceSize, fonts: GlanceFo
   image.bakeDeferredDrawsInPlace();
   for (let i = 0; i < image.pixels.length; i++) image.pixels[i] = Math.round(image.pixels[i]! * 0.18);
   image.fillRoundedRect(x, y, width, height, INK.background, 8);
-  image.drawRoundedRect(x, y, width, height, INK.title, 8);
+  image.drawRoundedRect(x, y, width, height, size.sampleBorderValue ?? INK.title, 8);
   image.drawText(large, Math.round((size.width - large.measureText(title)) / 2), y + 14, title, INK.title);
   lines.forEach((line, index) => {
     image.drawText(small, Math.round((size.width - small.measureText(line)) / 2),

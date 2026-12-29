@@ -8,8 +8,23 @@ import {
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
 
+import { shell } from "../../ui/shell/shell";
+import * as defaultCardStyle from "./_card-style";
+
 export const NOTIFICATIONS_WINDOW_ID = "notifications";
 export const NOTIFICATIONS_SURFACE_ID = "window:notifications";
+
+let cardStyle = defaultCardStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_card-style", () => {
+    cardStyle = require("./_card-style") as typeof defaultCardStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === NOTIFICATIONS_WINDOW_ID) window.requestRender();
+  });
+}
 
 /**
  * The Notifications app: the Android-notification list (previously a
@@ -38,7 +53,7 @@ export function createNotificationsAppWindow(
       },
     }],
     actions: options.actions,
-    baseLayer: new YieldAtRootLayer(new NotificationsListLayer()),
+    baseLayer: new YieldAtRootLayer(new NotificationsListLayer(() => cardStyle)),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,

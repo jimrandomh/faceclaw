@@ -37,9 +37,22 @@ import {
 import { QUADRANT_LAYOUT, resolveGlanceRegions, slotDividers } from "./layout";
 import { type GlanceWidgetDefinition } from "./widget";
 import { findGlanceWidget, glanceWidgetSpans } from "./widgets";
+import * as defaultPreviewStyle from "./_preview-style";
 
 export const GLANCEBOARD_WINDOW_ID = "glanceboard";
 export const GLANCEBOARD_SURFACE_ID = "window:glanceboard";
+
+let previewStyle = defaultPreviewStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_preview-style", () => {
+    previewStyle = require("./_preview-style") as typeof defaultPreviewStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === GLANCEBOARD_WINDOW_ID) window.requestRender();
+  });
+}
 
 /** The entry page's title: its drop below the top padding. It lines up with the menu rows' text. */
 const TITLE_OFFSET_Y = 2;
@@ -426,7 +439,7 @@ class GlancePreviewLayer implements Layer {
 
   paint(ctx: LayerContext): GrayImage {
     const { width, height } = ctx.stack.getBaseSize();
-    const board = this.board.paint();
+    const board = this.board.paint(previewStyle.dividerValue);
     if (board.width === width && board.height === height) return board;
     // A viewport of another size (a per-app display override) shows the board
     // top-left, cropped or padded, rather than scaled.

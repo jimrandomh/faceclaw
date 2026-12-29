@@ -44,6 +44,20 @@ import {
   type RollupPoint,
   type SampleMetric,
 } from "../../health/health-types";
+import * as defaultStyle from "./_glance-style";
+
+let style = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_glance-style", () => {
+    style = require("./_glance-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "health") window.requestRender();
+  });
+}
 
 export const HEALTH_WINDOW_ID = "health";
 export const HEALTH_SURFACE_ID = "window:health";
@@ -128,7 +142,7 @@ class HealthLayer implements Layer {
     const image = new GrayImage(width, height, 0);
     drawGlancePage(
       image,
-      { width, height, padding },
+      { width, height, padding, sampleBorderValue: style.sampleBorderValue },
       { small: getDefaultSmallFont(), large: getDefaultLargeFont() },
       GLANCE_PAGES[this.pageIndex] ?? GLANCE_PAGES[0]!,
       {

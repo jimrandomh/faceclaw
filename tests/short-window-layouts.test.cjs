@@ -154,7 +154,7 @@ test('Music: a short window\'s now-playing header gives up a row of metadata and
 });
 
 // The Weather page over recording fonts, a stand-in forecast list, and a current reading with three forecast periods.
-function weatherPage(viewport, lineHeights) {
+function weatherPage(viewport, lineHeights, ruleValue = 40) {
   const text = [];
   const font = (role) => ({
     role, lineHeight: lineHeights[role], ascent: Math.round(lineHeights[role] * 0.8),
@@ -189,12 +189,13 @@ function weatherPage(viewport, lineHeights) {
     './temperature-format': { formatTemperature: (f) => `${f}°`, widestTemperatureSample: () => '100°' },
   });
   const { WeatherLayer } = loadPage('app/apps/weather/weather.ts');
-  const image = new WeatherLayer(() => weather, () => {}).paint({ stack: { getBaseSize: () => viewport, isFocused: () => true } });
+  const image = new WeatherLayer(() => weather, () => {}, () => ({ ruleValue }))
+    .paint({ stack: { getBaseSize: () => viewport, isFocused: () => true } });
   const baked = image.withDrawsBaked();
   let ruleY = -1;
   for (let y = 0; y < image.height && ruleY < 0; y++) {
     // The rule above the forecast: a dim line across the page's text.
-    if (baked.getPixel(viewport.padding.left + 7, y) === 40 && baked.getPixel(viewport.width - viewport.padding.right - 9, y) === 40) ruleY = y;
+    if (baked.getPixel(viewport.padding.left + 7, y) === ruleValue && baked.getPixel(viewport.width - viewport.padding.right - 9, y) === ruleValue) ruleY = y;
   }
   const icon = image.draws.find((draw) => draw.kind === 'image');
   return { text, listBox, ruleY, icon: { y: icon.y, bottom: icon.y + icon.source.height } };
@@ -229,7 +230,7 @@ test('Weather: a short window packs the current conditions close, and the foreca
   assert.ok(io.listBox.height - (192 - (8 + 116 - 2)) >= 16, `${io.listBox.height} rows of forecast`);
 
   // At the largest UI font the packed rows grow with it instead of overlapping.
-  const large = weatherPage(edged(476, 192, 'top', 'left'), { small: 21, medium: 24, large: 30 });
+  const large = weatherPage(edged(476, 192, 'top', 'left'), { small: 21, medium: 24, large: 30 }, 70);
   const largeSource = large.text.find((entry) => entry.text.startsWith('NWS observed'));
   assert.ok(large.ruleY >= largeSource.bottom && line(large, 'Upcoming').y > large.ruleY);
   assert.ok(large.listBox.y >= line(large, 'Upcoming').bottom - 2 && large.listBox.height > 0);

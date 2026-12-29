@@ -29,7 +29,6 @@ function historyLabel(text: string): string {
  */
 export class KeyboardInputViewModel extends Observable {
   private session: KeyboardInputSession | null = null
-  private text = ''
   private fieldFocused = false
 
   /** Android can keep the focused editor connected to the IME between dialogs. */
@@ -37,12 +36,12 @@ export class KeyboardInputViewModel extends Observable {
 
   setSession(session: KeyboardInputSession | null): void {
     if (session === this.session) return
+    const previousText = this.keyboardInputText
     this.session = session
-    // Clear on close. Writing an empty value on reopen would erase the edit
-    // that opened the dialog and interrupt any composing text in the IME.
-    if (this.text) {
-      this.text = ''
-      this.notifyPropertyChange('keyboardInputText', '')
+    // Restore an existing draft when the panel is recreated. Reopening on
+    // the first IME edit must not write an empty draft over composing text.
+    if (previousText !== this.keyboardInputText) {
+      this.notifyPropertyChange('keyboardInputText', this.keyboardInputText)
     }
     this.notifyPanelState()
     this.notifyPanel(['keyboardInputPrimaryTargetLabel', 'keyboardInputPrimaryTargetVisibility',
@@ -67,8 +66,8 @@ export class KeyboardInputViewModel extends Observable {
     this.fieldFocused = false
     if (!this.session) this.notifyPanelState()
   }
-  get keyboardInputText(): string { return this.text }
-  set keyboardInputText(text: string) { this.text = text; this.session?.setText(text) }
+  get keyboardInputText(): string { return this.session?.draftText ?? '' }
+  set keyboardInputText(text: string) { this.session?.setText(text) }
   private targetLabel(index: number): string {
     const label = this.session?.targets[index]?.label ?? ''
     return SHORT_TARGET_LABELS[label] ?? label
@@ -89,7 +88,6 @@ export class KeyboardInputViewModel extends Observable {
   private send(index: number): void {
     const target = this.session?.targets[index]
     if (!target) return
-    this.session.setText(this.text)
     this.session.sendTo(target.id)
   }
   onKeyboardInputDiscardTap(): void { this.session?.discard() }

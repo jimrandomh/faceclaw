@@ -15,9 +15,17 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const pbxproj = path.join(root, 'platforms/ios/faceclaw.xcodeproj/project.pbxproj');
 // The CLI drops `-sdk iphoneos` from xcodebuild, which would otherwise force
-// the watch target onto the iOS SDK, only if this directory exists. Its own watch
-// support (the legacy two-target layout) stays inert without a `watchextension`.
+// the watch target onto the iOS SDK, only if this directory exists. Create the
+// marker after prepare, so the CLI never tries to import it as a watch target.
 const cliWatchMarker = path.join(root, 'App_Resources/iOS/watchapp');
+
+function clearWatchMarker() {
+  try {
+    fs.rmdirSync(cliWatchMarker);
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error;
+  }
+}
 
 function embedEnabled() {
   return process.env.FACECLAW_EMBED_WATCH === '1';
@@ -51,16 +59,21 @@ function syncEmbed() {
   if (enabled) {
     fs.mkdirSync(cliWatchMarker, { recursive: true });
   } else {
-    fs.rmSync(cliWatchMarker, { recursive: true, force: true });
-    // Xcode leaves what it copied in earlier builds, which would still embed the old app.
-    const buildDir = path.join(root, 'platforms/ios/build');
-    for (const config of fs.existsSync(buildDir) ? fs.readdirSync(buildDir) : []) {
-      fs.rmSync(path.join(buildDir, config, 'faceclaw.app/Watch'), { recursive: true, force: true });
+    clearWatchMarker();
+  }
+  // NativeScript changes the simulator signing mode when embedding changes.
+  // Rebuild the bundle to avoid retaining the previous signature or Watch app.
+  const buildDir = path.join(root, 'platforms/ios/build');
+  for (const config of fs.existsSync(buildDir) ? fs.readdirSync(buildDir) : []) {
+    const appDir = path.join(buildDir, config, 'faceclaw.app');
+    if ((enabled !== embedded && config.endsWith('-iphonesimulator')) ||
+        (!enabled && fs.existsSync(path.join(appDir, 'Watch')))) {
+      fs.rmSync(appDir, { recursive: true, force: true });
     }
   }
 }
 
-module.exports = { embedEnabled, syncEmbed, writeLocalConfig };
+module.exports = { clearWatchMarker, embedEnabled, syncEmbed, writeLocalConfig };
 
 if (require.main === module) {
   const command = process.argv[2];

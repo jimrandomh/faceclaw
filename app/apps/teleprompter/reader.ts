@@ -8,6 +8,20 @@ import { type MenuItem } from "../../ui/menu";
 import { lineStep } from "../../ui/metrics";
 import { clamp } from "../../util/numeric-util";
 import { ScriptTracker, tokenizeScript, type TokenizedScript } from "./script-tracker";
+import * as defaultStyle from "./_reader-style";
+
+let style = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_reader-style", () => {
+    style = require("./_reader-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "teleprompter") window.requestRender();
+  });
+}
 
 /** Gap between the last body line and the footer. */
 const FOOTER_GAP = 4;
@@ -187,10 +201,10 @@ export class TeleprompterReaderLayer implements Layer {
     const percent = total === 0 ? 0 : Math.round((100 * this.tracker.position) / total);
     const right = `${this.tracking ? this.status || "Listening" : "Paused"}   ${percent}%`;
     const rightWidth = font.measureText(right);
-    image.drawText(font, x + width - rightWidth, y, right, 110);
+    image.drawText(font, x + width - rightWidth, y, right, style.footerValue);
     const titleMax = width - rightWidth - 12;
     if (titleMax > 20) {
-      image.drawText(font, x, y, truncateText(font, this.title, titleMax), 110);
+      image.drawText(font, x, y, truncateText(font, this.title, titleMax), style.footerValue);
     }
   }
 

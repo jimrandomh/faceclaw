@@ -36,9 +36,22 @@ import {
 import { CompassCalibrationLayer } from "./calibration-layer";
 import { getDeclinationAvailability, onDeclinationChanged, refreshDeclination } from "./declination";
 import { getNorthReference, resolveHeading, setNorthReference, type NorthReference } from "./heading";
+import * as defaultStyle from "./_heading-style";
 
 export const COMPASS_WINDOW_ID = "compass";
 export const COMPASS_SURFACE_ID = "window:compass";
+
+let headingStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_heading-style", () => {
+    headingStyle = require("./_heading-style") as typeof defaultStyle;
+    const window = shell.foregroundWindow();
+    if (window?.windowId === COMPASS_WINDOW_ID) window.requestRender();
+  });
+}
 const RECONCILE_INTERVAL_MS = 400;
 /** Vertical breathing room between the readout, the status line and the rose. */
 const STACK_GAP = 8;
@@ -210,7 +223,7 @@ class CompassLayer implements Layer {
     }
     const image = this.background.image.clone();
     drawCompassRose(image, cx, cy, radius, heading);
-    image.drawText(headingFont, lineX(readoutWidth), y, headingText, heading === null ? 150 : 255);
+    image.drawText(headingFont, lineX(readoutWidth), y, headingText, heading === null ? 150 : headingStyle.readoutValue);
     y += readoutHeight + 4;
     for (const line of statusLines) {
       image.drawText(small, lineX(small.measureText(line)), y, line, 125);

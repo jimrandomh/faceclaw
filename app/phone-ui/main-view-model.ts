@@ -499,9 +499,9 @@ export class MainViewModel extends RemoteControlsViewModel {
   //
   // The dialog lives on the glasses (ui/shell/keyboard-input.ts); the panel
   // is the phone's end of it, bound to keyboardInputModel (shared with iOS).
-  // Its text is the panel's own state, never echoed back from the controller
-  // (see setActiveTextSettingValue for why). Once cleared on close, typing
-  // into the still-focused field opens a new dialog just like the button.
+  // The active shell session owns the draft so recreating this panel keeps
+  // the phone editor and the glasses in sync.
+  // Typing in the still-focused field after sending starts a fresh session.
 
   readonly keyboardInputModel = new KeyboardInputViewModel(() => {
     if (!this.isTextSettingEditorActive) this.onKeyboardTap();

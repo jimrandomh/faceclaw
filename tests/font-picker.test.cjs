@@ -23,6 +23,7 @@ const bdf = (size) => BdfFont.parse(fs.readFileSync(path.join(__dirname, `../app
 const font = bdf(14);
 const textwrap = load('app/graphics/textwrap.ts', {});
 const coreDeps = {
+  './_menu-highlight-style': build('ui/_menu-highlight-style'),
   '../graphics/image': graphics, './menu-highlight-motion': build('ui/menu-highlight-motion'),
   '../graphics/menu-scroll-list': build('graphics/menu-scroll-list'), './menu-scroll-motion': build('ui/menu-scroll-motion'),
   '../graphics/draw-expression': build('graphics/draw-expression'),

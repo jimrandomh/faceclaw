@@ -267,6 +267,47 @@ test('the highlight is a replayed box over the selected row, drawn in place', ()
   assert.equal(plain.draws.some((d) => d.presentation), false);
 });
 
+test('hot-updating the shared highlight repaints a scrolled menu in place', () => {
+  const { loader } = require('./helpers/load-typescript.cjs');
+  const stylePath = './_menu-highlight-style';
+  const mocks = { [stylePath]: { highlightFill: 15, highlightStroke: 45 } };
+  let applyUpdate;
+  const module = { hot: { accept(path, callback) {
+    assert.equal(path, stylePath);
+    applyUpdate = callback;
+  } } };
+  const load = loader({ module }, mocks);
+  const core = load('app/ui/menu-core.ts');
+  const { GrayImage: HotImage } = load('app/graphics/image.ts');
+  const menu = new core.Menu({
+    items: ['a', 'b', 'c', 'd', 'e', 'f'],
+    selectedIndex: 4,
+    getHeight: () => 20,
+    draw: () => {},
+  });
+  function highlight(focused) {
+    const image = new HotImage(100, 100);
+    menu.paint(image, { x: 0, y: 0, width: 50, height: 40 }, focused);
+    return image.draws.find((draw) => draw.presentation).presentation.displayList.calls[0];
+  }
+  assert.equal(highlight(true).background, 1);
+  const scrollTop = menu.scrollTop;
+  assert.ok(scrollTop > 0);
+  let repaints = 0;
+  core.setMenuHighlightRepaint(() => repaints++);
+  mocks[stylePath] = { highlightFill: 80, highlightStroke: 144 };
+  applyUpdate();
+  assert.equal(repaints, 1);
+  const updated = highlight(true);
+  assert.equal(updated.background, 5);
+  assert.equal(updated.border, 9);
+  const unfocused = highlight(false);
+  assert.equal(unfocused.background, 0);
+  assert.equal(unfocused.border, 9);
+  assert.equal(menu.selectedIndex, 4);
+  assert.equal(menu.scrollTop, scrollTop);
+});
+
 test('indexAt maps a viewport coordinate to the selectable item under it', () => {
   const { menu, paint } = stringMenu({ isSelectable: (item) => item !== 'b' });
   paint();

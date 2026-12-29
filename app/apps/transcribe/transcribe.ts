@@ -8,6 +8,20 @@ import { Layer, type LayerContext } from "../../ui/layers";
 import { type InputEvent } from "../../ui/gestures";
 import { formatReplayTime } from "./replay-time";
 import { TranscriptModel, TranscriptScroll, transcriptLayout, wrapTranscribeText } from "./transcript-model";
+import * as defaultStyle from "./_transcript-style";
+
+let transcriptStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_transcript-style", () => {
+    transcriptStyle = require("./_transcript-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "transcribe") window.requestRender();
+  });
+}
 
 /**
  * Live transcription view. Continuous mic capture is owned by the app wrapper
@@ -115,7 +129,7 @@ export class TranscribeLayer implements Layer {
     const firstLine = this.scroll.layout(wrapped.length, layout.pageLines);
     for (let index = firstLine; index < Math.min(wrapped.length, firstLine + layout.drawnLines); index++) {
       const y = bodyTop + (index - firstLine) * step;
-      image.drawText(font, layout.textX, y, wrapped[index]!, 230);
+      image.drawText(font, layout.textX, y, wrapped[index]!, transcriptStyle.textValue);
     }
 
     if (wrapped.length > layout.pageLines) {

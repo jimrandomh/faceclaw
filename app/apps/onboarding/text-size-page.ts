@@ -17,6 +17,20 @@ import { LIST_ROW_TEXT_INSET, listRowHeight } from "../../ui/metrics";
 import type { Edges } from "../../ui/viewport";
 import { onboardingFont } from "./onboarding-fonts";
 import { drawPageHeading, PAGE_TEXT_INSET, type OnboardingNav, type OnboardingPage } from "./onboarding-page";
+import * as defaultStyle from "./_text-preview-style";
+
+let previewStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_text-preview-style", () => {
+    previewStyle = require("./_text-preview-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.appId === "onboarding") window.requestRender();
+  });
+}
 
 const CONTENT_GAP = 10;
 const COLUMN_GAP = 12;
@@ -156,7 +170,7 @@ function sizeLabel(size: number): string {
 
 /** A framed sample in `font`: paragraphs of text, as many whole lines as fit. */
 function drawPreview(image: GrayImage, font: UiFont, box: MenuBox): void {
-  image.drawRoundedRect(box.x, box.y, box.width, box.height, 60, 8);
+  image.drawRoundedRect(box.x, box.y, box.width, box.height, previewStyle.frameValue, 8);
   const left = box.x + PREVIEW_PADDING;
   const width = box.width - 2 * PREVIEW_PADDING;
   const bottom = box.y + box.height - PREVIEW_PADDING;

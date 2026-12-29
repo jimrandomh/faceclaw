@@ -30,6 +30,20 @@ import {
   type EvenHubTextContainer,
 } from "./containers";
 import { paintListItems } from "./list-menu";
+import * as defaultStyle from "./_scrollbar-style";
+
+let scrollbarStyle = defaultStyle;
+
+declare const module: { hot?: { accept(path: string, callback: () => void): void } };
+
+if (typeof module !== "undefined" && module.hot) {
+  module.hot.accept("./_scrollbar-style", () => {
+    scrollbarStyle = require("./_scrollbar-style") as typeof defaultStyle;
+    const { shell } = require("../../ui/shell/shell") as typeof import("../../ui/shell/shell");
+    const window = shell.foregroundWindow();
+    if (window?.windowId.startsWith("evenhub:app:")) window.requestRender();
+  });
+}
 
 export const EVENHUB_SCREEN_WIDTH = 576;
 export const EVENHUB_SCREEN_HEIGHT = 288;
@@ -53,7 +67,6 @@ function textGrey(level: number | undefined): number {
  * in from the right edge, in a track 6px in from top and bottom, with its
  * corner pixels cut. Measured in the firmware emulator.
  */
-const SCROLLBAR_GREY = 187;
 const SCROLLBAR_WIDTH = 4;
 const SCROLLBAR_RIGHT_INSET = 10;
 const SCROLLBAR_TRACK_INSET = 6;
@@ -154,7 +167,8 @@ function paintScrollbar(image: GrayImage, container: EvenHubTextContainer, layou
   const left = container.x + container.width - SCROLLBAR_RIGHT_INSET;
   for (let row = 0; row < length; row++) {
     const end = row === 0 || row === length - 1;
-    image.fillRect(end ? left + 1 : left, top + row, end ? SCROLLBAR_WIDTH - 2 : SCROLLBAR_WIDTH, 1, SCROLLBAR_GREY);
+    image.fillRect(end ? left + 1 : left, top + row, end ? SCROLLBAR_WIDTH - 2 : SCROLLBAR_WIDTH, 1,
+      scrollbarStyle.textScrollbarValue);
   }
 }
 

@@ -149,6 +149,7 @@ test('denied calendar access offers Settings; restricted access explains the res
 });
 
 const dateUtil = load('app/util/date-util.ts');
+const selectionStyle = load('app/apps/calendar/_selection-style.ts');
 
 function screenFixture() {
   const f = provider(), timers = new Map(); let nextTimer = 0;
@@ -177,7 +178,7 @@ function screenFixture() {
 
 test('Calendar and Glanceboard show permission, loading, error and event states with widget cleanup', () => {
   const f = screenFixture(); let renders = 0, requests = 0;
-  const widget = new f.CalendarWidget(), layer = new f.CalendarLayer(() => requests++);
+  const widget = new f.CalendarWidget(), layer = new f.CalendarLayer(() => requests++, () => selectionStyle);
   let viewport = bordered(300, 288);
   const ctx = { stack: { getBaseSize: () => viewport } };
   const paintWidget = () => { const image = new f.Image(); widget.paint(image, { padding: 8 }); return image.text.join(' '); };
@@ -211,7 +212,7 @@ test('Calendar and Glanceboard list an event carried over from an earlier day un
   const f = screenFixture();
   const local = (y, m, d, h = 0, min = 0) => new Date(y, m - 1, d, h, min).getTime();
   f.advance(local(2026, 11, 18, 0, 30) - f.clock.Date.now());
-  const widget = new f.CalendarWidget(), layer = new f.CalendarLayer(() => {});
+  const widget = new f.CalendarWidget(), layer = new f.CalendarLayer(() => {}, () => selectionStyle);
   const ctx = { stack: { getBaseSize: () => bordered(300, 288) } };
   layer.paint(ctx);
   f.reads[0].done(JSON.stringify([
@@ -227,18 +228,41 @@ test('Calendar and Glanceboard list an event carried over from an earlier day un
     'Tomorrow  Thu 19 Nov', '09:00', 'Meeting']);
 });
 
-test('Calendar window subscribes, refreshes periodically, and cleans up on close', async () => {
-  let options, listener, tick, unsubscribed = 0, cleared = 0, closed = 0, renders = 0;
+test('Calendar refreshes and swaps its style in the existing window, then cleans up on close', () => {
+  let options, listener, tick, readStyle, applyUpdate;
+  let unsubscribed = 0, cleared = 0, closed = 0, renders = 0;
   const app = { requestRender: () => renders++ };
-  const { createCalendarAppWindow } = load('app/apps/calendar/calendar-app.ts', {
+  let foreground = { windowId: 'calendar', requestRender: app.requestRender };
+  const modules = {
     '../../native/calendar-permissions': { hasCalendarPermission: () => true },
     '../../native/calendar': { onCalendarChanged: fn => { listener = fn; return () => unsubscribed++; } },
     '../../ui/shell/chrome-layer': { makeImageWindowIcon() {}, windowIcon() {} },
-    './calendar': { CalendarLayer: class {} }, './calendar-icon': {},
+    '../../ui/shell/shell': { shell: { foregroundWindow: () => foreground } },
+    './_selection-style': selectionStyle,
+    './calendar': { CalendarLayer: class { constructor(_requestPermission, style) { readStyle = style; } } },
+    './calendar-icon': {},
     '../../ui/shell/in-process-window': { YieldAtRootLayer: class {}, createInProcessWindow: value => { options = value; return app; } },
-  }, { setInterval: fn => { tick = fn; return 1; }, clearInterval: () => cleared++ });
+  };
+  const { createCalendarAppWindow } = load('app/apps/calendar/calendar-app.ts', modules, {
+    setInterval: fn => { tick = fn; return 1; },
+    clearInterval: () => cleared++,
+    module: { hot: { accept(id, update) {
+      assert.equal(id, './_selection-style');
+      applyUpdate = update;
+    } } },
+  });
   createCalendarAppWindow({ onClosed: () => closed++ });
   listener(); tick(); assert.equal(renders, 2);
+  assert.equal(readStyle().rowFill, 15);
+  modules['./_selection-style'] = { rowFill: 80, rowStroke: 144 };
+  applyUpdate();
+  assert.equal(readStyle().rowFill, 80);
+  assert.equal(renders, 3);
+  foreground = { windowId: 'launcher', requestRender: app.requestRender };
+  modules['./_selection-style'] = selectionStyle;
+  applyUpdate();
+  assert.equal(readStyle().rowFill, 15);
+  assert.equal(renders, 3);
   options.onClosed(); assert.equal(unsubscribed, 1); assert.equal(cleared, 1); assert.equal(closed, 1);
 });
 

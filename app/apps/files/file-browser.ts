@@ -85,6 +85,8 @@ function fileIconName(name: string): IconName {
 }
 
 export type FileBrowserOptions = {
+  /** Optional path text shade for the host window. */
+  pathTextValue?: () => number;
   /** Files failing this are listed dimmed (not viewable); picking them still fires onFilePicked. */
   isSupportedFile: (name: string) => boolean;
   onFilePicked: (entry: DirectoryEntry, ctx: LayerContext) => void;
@@ -166,7 +168,8 @@ export class FileBrowserLayer implements Layer {
     image.drawText(font, titleX, padding.top, "Files", 220);
     const pathLabel = this.location === null ? "Places" : this.location;
     const pathX = titleX + font.measureText("Files") + HEADER_PATH_GAP;
-    image.drawText(font, pathX, padding.top, truncateLeft(font, pathLabel, rowsX + rowsWidth - HEADER_INSET_X - pathX), 130);
+    image.drawText(font, pathX, padding.top, truncateLeft(font, pathLabel, rowsX + rowsWidth - HEADER_INSET_X - pathX),
+      this.options.pathTextValue?.() ?? 130);
 
     // The header stays put and the rows scroll under it, as far as the
     // window's bottom edge: the padding suggested for that edge goes inside
