@@ -209,6 +209,16 @@ subject to Spotify's privacy policy.
   Spotify: https://www.spotify.com/legal/privacy-policy/
 
 
+## Home Assistant
+
+The Home app and Glanceboard contact the Home Assistant server you configure
+directly from your phone. The access token is stored on the phone and sent to
+that server. When you use Faceclaw's assistant, the selected model provider
+may also receive your commands, room and device names, device states, and
+replies from Home Assistant. This can include a cloud provider. How Home
+Assistant processes requests depends on your installation.
+
+
 ## EvenHub
 
 The EvenHub app store is subject to Even Realities' privacy policy:

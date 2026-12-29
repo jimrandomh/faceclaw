@@ -8,7 +8,7 @@ const fs = require('fs');
 const root = path.resolve(__dirname, '../..');
 const ts = require(path.join(root, 'node_modules/typescript'));
 
-const FILES = ['system-tools', 'timer-tools', 'window-tools', 'navigate-tools', 'roam-tools']
+const FILES = ['system-tools', 'home-tools', 'timer-tools', 'window-tools', 'navigate-tools', 'roam-tools']
   .map(name => path.join(root, 'app/assistant', `${name}.ts`));
 const APP_IDS = fs.readdirSync(path.join(root, 'app/apps'), { withFileTypes: true })
   .filter(entry => entry.isDirectory() && !['launcher', 'onboarding', 'evenhub'].includes(entry.name))
@@ -25,6 +25,8 @@ for (const file of FILES) {
   src.forEachChild(function collect(node) {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isStringLiteral(node.initializer)) {
       consts[node.name.getText()] = node.initializer.text;
+    } else if (ts.isVariableDeclaration(node) && node.initializer && ts.isNumericLiteral(node.initializer)) {
+      consts[node.name.getText()] = Number(node.initializer.text);
     }
     node.forEachChild(collect);
   });
