@@ -1288,6 +1288,7 @@ internal fun GlassesSessionCore.updateSilentModeLocked(silent: Boolean) {
     if (silentMode == next) {
         return
     }
+    if (silentMode == 1) silentModeEndedAtMs = now()
     silentMode = next
     logLine(if (silent) "glasses entered silent mode" else "glasses left silent mode")
     emitSilentMode(silent)
