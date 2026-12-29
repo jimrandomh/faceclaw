@@ -13,6 +13,7 @@ import { MediaBrowseLayer } from "./media-browse";
 import { MusicSettingsLayer } from "./music-settings";
 import { metadataLineBudget, metadataLines, nowPlayingHeader, TITLE_GAP } from "./now-playing-layout";
 import { spotifyMenuItem } from "./spotify-menu";
+import { navidromeMenuItem } from "./navidrome-menu";
 import { Layer, type LayerContext, type PaintBelow } from "../../ui/layers";
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import type { Viewport } from "../../ui/viewport";
@@ -566,6 +567,7 @@ export function createMusicAppWindow(options: InProcessAppOptions): InProcessWin
           },
         }]),
         ...(spotify ? [spotifyMenuItem(spotify)] : []),
+        navidromeMenuItem(),
       ];
     },
     actions: options.actions,

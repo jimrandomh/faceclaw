@@ -158,8 +158,8 @@ export interface MediaBrowserBridge {
   connect(app: MediaBrowserApp): Promise<string>;
   /** Fetch one level of the connected library's tree. */
   browse(parentId: string): Promise<MediaBrowseItem[]>;
-  /** Start playback of a browsed item. */
-  playFromMediaId(mediaId: string): void;
+  /** A player handoff can report launch failure. Session controls have no completion callback. */
+  playFromMediaId(mediaId: string): Promise<boolean> | void;
   /** Drop the connection; in-flight requests are rejected. */
   disconnect(): void;
 }

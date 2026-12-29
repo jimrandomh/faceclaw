@@ -31,6 +31,7 @@ function controllerApi() {
     './image-files': {}, './media-apps': {}, './settings-store': {}, './notification-access': {},
     './media-types': types,
     './spotify': { spotifyService: () => null },
+    './navidrome': { navidromeLibrary: { listBrowsableApps: () => [] } }, './navidrome-model': { NAVIDROME_PACKAGE: 'navidrome' },
     './spotify-player': { SPOTIFY_ANDROID_PACKAGE: SPOTIFY },
   });
 }
@@ -185,6 +186,7 @@ function browser({ installed = true, signedIn = true, enabled = true } = {}) {
     '@nativescript/core': { Utils: {} }, './media-apps': {}, './settings-store': {},
     './media-types': types,
     './spotify': { spotifyService: () => null },
+    './navidrome': { navidromeLibrary: { listBrowsableApps: () => [] } }, './navidrome-model': { NAVIDROME_PACKAGE: 'navidrome' },
     './spotify-player': { SPOTIFY_ANDROID_PACKAGE: SPOTIFY },
   });
   const calls = [];

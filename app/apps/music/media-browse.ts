@@ -60,6 +60,7 @@ type BrowsePhase = "idle" | "connecting" | "ready" | "failed";
 export class MediaBrowseLayer implements Layer {
   private phase: BrowsePhase = "idle";
   private connectError = "";
+  private playError = "";
   private levels: BrowseLevel[] = [];
   private removed = false;
 
@@ -132,13 +133,14 @@ export class MediaBrowseLayer implements Layer {
       font,
       textX,
       footerY,
-      `${GESTURE_SCROLL} select   ${GESTURE_CLICK} open/play   ${GESTURE_DOUBLE_CLICK} up / back`,
+      this.playError || `${GESTURE_SCROLL} select   ${GESTURE_CLICK} open/play   ${GESTURE_DOUBLE_CLICK} up / back`,
       110,
     );
     return image;
   }
 
   async handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
+    this.playError = "";
     if (this.phase === "failed") {
       if (event.type === "click") {
         this.phase = "idle";
@@ -174,7 +176,7 @@ export class MediaBrowseLayer implements Layer {
                 label: "Play",
                 onSelect: (menuCtx) => {
                   menuCtx.stack.pop();
-                  this.play(menuCtx, item);
+                  return this.play(menuCtx, item);
                 },
               },
               {
@@ -189,7 +191,7 @@ export class MediaBrowseLayer implements Layer {
         } else if (item.browsable) {
           this.descendInto(ctx, item);
         } else if (item.playable) {
-          this.play(ctx, item);
+          await this.play(ctx, item);
         }
         return;
       }
@@ -211,8 +213,18 @@ export class MediaBrowseLayer implements Layer {
     this.options.onLeave(ctx);
   }
 
-  private play(ctx: LayerContext, item: MediaBrowseItem): void {
-    mediaBrowserBridge.playFromMediaId(item.mediaId);
+  private async play(ctx: LayerContext, item: MediaBrowseItem): Promise<void> {
+    const level = this.currentLevel();
+    const result = mediaBrowserBridge.playFromMediaId(item.mediaId);
+    if (result) {
+      const opened = await result;
+      if (this.removed || this.currentLevel() !== level) return;
+      if (!opened) {
+        this.playError = "Could not open player. Click to retry.";
+        ctx.actions.requestRender();
+        return;
+      }
+    }
     this.options.onPlayed(ctx);
   }
 
