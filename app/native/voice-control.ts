@@ -2,7 +2,7 @@ import { Utils } from "@nativescript/core";
 
 import { CaptureRestartBackoff } from "./capture-restart";
 import { type CloudSttTranscriptEvent, CloudSttClient, toJavaBytes } from "./cloud-stt";
-import { createCloudSttClient, transcriptionKey } from "./cloud-stt-provider";
+import { createCloudSttClient, transcriptionKey, type VoiceProviderSelection } from "./cloud-stt-provider";
 import { newRecordingPath } from "./mic-recording";
 import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
@@ -32,8 +32,8 @@ export type VoiceControlState = {
 // Whisper backend added alongside "onboard" (Moonshine). Kept as-is rather than
 // renamed, since it's a persisted settings value on real installs already.
 // "whisper-server" is a self-hosted OpenAI-compatible Whisper over HTTP
-// (whisper-server-stt.ts).
-export type VoiceProviderKind = "onboard" | "onboard-whisper" | "elevenlabs" | "whisper" | "soniox" | "whisper-server";
+// (whisper-server-stt.ts). "selfhosted" uses the Realtime WebSocket protocol.
+export type VoiceProviderKind = "onboard" | "onboard-whisper" | "elevenlabs" | "whisper" | "soniox" | "whisper-server" | "selfhosted";
 
 export type VoiceTranscriptEvent = CloudSttTranscriptEvent & {
   /**
@@ -57,6 +57,7 @@ export type PushToTalkOptions = {
   elevenLabsApiKey: string;
   openAiApiKey: string;
   sonioxApiKey: string;
+  selfHosted?: VoiceProviderSelection["selfHosted"];
   whisperServerUrl?: string;
   whisperServerModel?: string;
   whisperServerApiKey?: string;
@@ -695,7 +696,8 @@ export class FaceclawVoiceControlBridge {
   /**
    * The cloud provider for this session, or null to transcribe on-device.
    * A cloud provider whose API key is missing falls back to on-device rather
-   * than failing the capture outright.
+   * than failing the capture outright. For the self-hosted provider the key
+   * is optional; a blank host (or an unusable port or model) falls back.
    */
   private createCloudClient(options: PushToTalkOptions): CloudSttClient | null {
     const client: CloudSttClient | null = createCloudSttClient(options, {

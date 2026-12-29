@@ -163,6 +163,7 @@ function realSettings({ ios }) {
     require: id => id.includes('settings-store') ? { onSettingsStoreChanged() {},
       getStringSetting: (key, fallback) => store.get(key) ?? fallback, setStringSetting: (key, value) => store.set(key, value),
       getBooleanSetting: (key, fallback) => store.get(key) ?? fallback, setBooleanSetting: (key, value) => store.set(key, value) }
+      : id.includes('realtime-stt-protocol') ? require('../.test-build/app/native/realtime-stt-protocol.js')
       : id.includes('whisper-server-stt') ? { normalizeWhisperServerUrl: value => (/^https?:\/\/\S+$/.test(value.trim()) ? value.trim() : '') }
       : { Layer: class {}, ASSISTANT_MODEL_CHOICES: [] } };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'app/ui/dashboard-settings.ts'), 'utf8'),
@@ -170,7 +171,7 @@ function realSettings({ ios }) {
   return { settings: sandbox.exports, store };
 }
 
-test('Whisper server can be chosen before its URL is set, while the key-based providers still wait for their key', () => {
+test('both self-hosted servers can be selected before setup while the key-based providers still wait for a key', () => {
   for (const ios of [false, true]) {
     const { settings, store } = realSettings({ ios });
     const provider = settings.voiceProviderSetting;
@@ -184,7 +185,16 @@ test('Whisper server can be chosen before its URL is set, while the key-based pr
     assert.equal(settings.isVoiceProviderSetUp('onboard'), true);
     assert.equal(provider.set('whisper-server'), 'whisper-server');
     assert.equal(provider.get(), 'whisper-server');
-    assert.match(provider.description, /Whisper server[^.]*choosing it shows its settings below/);
+    assert.match(provider.description, /Whisper server for HTTP or Realtime server for WebSocket transcription. Server settings appear below/);
+    assert.equal(provider.isDisabled('selfhosted'), false);
+    assert.equal(provider.set('selfhosted'), 'selfhosted');
+    assert.equal(provider.get(), 'selfhosted');
+    assert.equal(settings.isVoiceProviderSetUp('selfhosted'), false);
+    store.set('voice.selfHostedHost', 'wss://desk.test:8443');
+    assert.equal(settings.isVoiceProviderSetUp('selfhosted'), true);
+    assert.equal(settings.isVoiceProviderSetUp('whisper-server'), false, 'the HTTP server needs its own URL');
+    store.set('voice.selfHostedHost', 'desk.test/path');
+    assert.equal(settings.isVoiceProviderSetUp('selfhosted'), false);
 
     store.set('voice.whisperServerUrl', 'http://100.64.0.7:8004/v1');
     assert.equal(settings.isVoiceProviderSetUp('whisper-server'), true);
