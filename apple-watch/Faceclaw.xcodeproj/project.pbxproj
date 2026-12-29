@@ -6,7 +6,18 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		FC0000000000000000000090 /* FaceclawWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000023 /* FaceclawWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
+		FC0000000000000000000043 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FC0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FC0000000000000000000012;
+			remoteInfo = FaceclawWidgets;
+		};
 		FC0000000000000000000041 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = FC0000000000000000000001 /* Project object */;
@@ -16,15 +27,31 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		FC0000000000000000000064 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				FC0000000000000000000090 /* FaceclawWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		FC0000000000000000000020 /* Faceclaw.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Faceclaw.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FC0000000000000000000021 /* FaceclawUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FaceclawUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FC0000000000000000000022 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		FC0000000000000000000023 /* FaceclawWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FaceclawWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		FC0000000000000000000030 /* Faceclaw */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Faceclaw; sourceTree = "<group>"; };
 		FC0000000000000000000031 /* FaceclawUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = FaceclawUITests; sourceTree = "<group>"; };
+		FC0000000000000000000032 /* FaceclawWidgets */ = {isa = PBXFileSystemSynchronizedRootGroup; path = FaceclawWidgets; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,6 +69,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FC0000000000000000000052 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -51,6 +85,7 @@
 				FC0000000000000000000022 /* Base.xcconfig */,
 				FC0000000000000000000030 /* Faceclaw */,
 				FC0000000000000000000031 /* FaceclawUITests */,
+				FC0000000000000000000032 /* FaceclawWidgets */,
 				FC0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -59,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				FC0000000000000000000020 /* Faceclaw.app */,
+				FC0000000000000000000023 /* FaceclawWidgets.appex */,
 				FC0000000000000000000021 /* FaceclawUITests.xctest */,
 			);
 			name = Products;
@@ -74,10 +110,12 @@
 				FC0000000000000000000060 /* Sources */,
 				FC0000000000000000000050 /* Frameworks */,
 				FC0000000000000000000062 /* Resources */,
+				FC0000000000000000000064 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				FC0000000000000000000044 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				FC0000000000000000000030 /* Faceclaw */,
@@ -108,6 +146,26 @@
 			productReference = FC0000000000000000000021 /* FaceclawUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		FC0000000000000000000012 /* FaceclawWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FC0000000000000000000073 /* Build configuration list for PBXNativeTarget "FaceclawWidgets" */;
+			buildPhases = (
+				FC0000000000000000000065 /* Sources */,
+				FC0000000000000000000052 /* Frameworks */,
+				FC0000000000000000000066 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				FC0000000000000000000032 /* FaceclawWidgets */,
+			);
+			name = FaceclawWidgets;
+			productName = FaceclawWidgets;
+			productReference = FC0000000000000000000023 /* FaceclawWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -119,6 +177,9 @@
 				LastUpgradeCheck = 2640;
 				TargetAttributes = {
 					FC0000000000000000000010 = {
+						CreatedOnToolsVersion = 26.4;
+					};
+					FC0000000000000000000012 = {
 						CreatedOnToolsVersion = 26.4;
 					};
 					FC0000000000000000000011 = {
@@ -142,6 +203,7 @@
 			projectRoot = "";
 			targets = (
 				FC0000000000000000000010 /* Faceclaw */,
+				FC0000000000000000000012 /* FaceclawWidgets */,
 				FC0000000000000000000011 /* FaceclawUITests */,
 			);
 		};
@@ -156,6 +218,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		FC0000000000000000000063 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FC0000000000000000000066 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -179,6 +248,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FC0000000000000000000065 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -186,6 +262,11 @@
 			isa = PBXTargetDependency;
 			target = FC0000000000000000000010 /* Faceclaw */;
 			targetProxy = FC0000000000000000000041 /* PBXContainerItemProxy */;
+		};
+		FC0000000000000000000044 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FC0000000000000000000012 /* FaceclawWidgets */;
+			targetProxy = FC0000000000000000000043 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -279,6 +360,42 @@
 			};
 			name = Release;
 		};
+		FC0000000000000000000086 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Faceclaw;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FACECLAW_IOS_BUNDLE_ID).watchremote.widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		FC0000000000000000000087 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Faceclaw;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FACECLAW_IOS_BUNDLE_ID).watchremote.widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -305,6 +422,15 @@
 			buildConfigurations = (
 				FC0000000000000000000084 /* Debug */,
 				FC0000000000000000000085 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FC0000000000000000000073 /* Build configuration list for PBXNativeTarget "FaceclawWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FC0000000000000000000086 /* Debug */,
+				FC0000000000000000000087 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

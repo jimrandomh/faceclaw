@@ -45,6 +45,12 @@ is off, a double-tap wakes it and a tap or hold shows the Glanceboard; other ges
 do nothing. The watch buzzes differently when the phone refuses or doesn't answer a
 gesture, and the pill at the bottom says why.
 
+**Opening it.** Put **Glasses remote** on the watch face (hold the face, Edit,
+Complications): one tap opens the pad, whichever screen the remote was on. Siri and the
+Shortcuts app have **Open Remote** too ("Open Faceclaw remote"), which can also be given
+to the Action button on an Ultra, or to a hand gesture in Settings > Accessibility >
+AssistiveTouch.
+
 With no glasses connected, the pad drives the iPhone's on-screen preview instead, so
 all of this can be tried without them.
 
@@ -150,7 +156,8 @@ xcrun devicectl device capture screenshot --device <watch-udid> --destination wa
 
 A hook (`scripts/apple-watch-embed.cjs`) adds the watch project to the generated iOS
 project after each prepare, and takes it back out if the setting is removed. The
-bundle ID follows `IOS_BUNDLE_ID` (the watch app's is `<that>.watchremote`) and the
+bundle ID follows `IOS_BUNDLE_ID` (the watch app's is `<that>.watchremote`, and its watch
+face button's `<that>.watchremote.widgets`, which signs with a profile of its own) and the
 version follows `app/version.ts`.
 
 ### TestFlight releases
@@ -170,13 +177,16 @@ Before uploading, check that `Products/Applications/faceclaw.app/Watch/Faceclaw.
 exists in the archive. Its bundle ID must be `com.faceclaw.app.watchremote` for the
 public release, with `WKCompanionAppBundleIdentifier` set to `com.faceclaw.app`.
 Both apps must have the same version and build number; the hook copies the build
-number from `App_Resources/iOS/Info.plist`. The watch app is dependent on the phone
+number from `App_Resources/iOS/Info.plist`. The watch face button is an extension inside
+the watch app, `PlugIns/FaceclawWidgets.appex`, and takes the same version. Its App ID,
+`com.faceclaw.app.watchremote.widgets`, needs a distribution profile too. The watch app is dependent on the phone
 app, and includes its own privacy manifest for preferences and gesture timing.
 
 Include UUID-matching debug symbols for both apps and their embedded frameworks in
 the archive's `dSYMs` directory. Name the watch symbol bundle
 `FaceclawWatch.app.dSYM` when copying it from `Release-watchos/Faceclaw.app.dSYM`,
-so it doesn't overwrite the phone's `faceclaw.app.dSYM` on a case-insensitive disk.
+so it doesn't overwrite the phone's `faceclaw.app.dSYM` on a case-insensitive disk. Copy
+`FaceclawWidgets.appex.dSYM` as well.
 After Apple processes the upload, verify that
 TestFlight's build metadata recognizes the Apple Watch companion before adding it
 to Public Beta.
