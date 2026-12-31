@@ -21,7 +21,7 @@ const SETUP_STEPS = [
   "5. Open the app's settings, copy its Client ID, and enter it as Client ID here.",
   "6. Choose Sign in, then finish on your phone: Faceclaw opens Spotify's sign-in page there (once Faceclaw is open on the phone, if it was in the background).",
   "",
-  "Spotify plays on whichever of your devices is open (this phone, a computer, a speaker). To start music when nothing is playing, Spotify must be open on one of them.",
+  "Spotify plays on whichever of your devices is open (this phone, a computer, a speaker). To start music when nothing is playing, Spotify must be open on one of them; Player for Spotify can open it on this phone, or on a computer you connect to over SSH in Terminal.",
   "",
   "Others can sign in with your client ID once you add their Spotify email under User Management in the dashboard (up to five people).",
 ].join("\n");

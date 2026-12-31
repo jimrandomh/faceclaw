@@ -5,11 +5,19 @@ import { SpotifyApiError, type SpotifyClient, type SpotifyDevice } from "./spoti
 const LOOK_MS = 2_000;
 /** Spotify opens, signs in and announces itself well within this. */
 const APPEAR_MAX_MS = 45_000;
-/** The same while it is up to the wearer, or when Spotify asks for fewer requests. */
+/** The same while it is up to the wearer, or at first when Spotify asks for fewer requests; then twice as long each time. */
 const SLOW_LOOK_MS = 5_000;
 const WEARER_MAX_MS = 3 * 60_000;
 /** A device that just showed up may turn down the first request. */
 const PLAY_TRIES = 3;
+/**
+ * A device known by its name is waited for until this long before giving up.
+ * Then the only one of its kind to have shown up is taken for it: Spotify may
+ * have another name for it.
+ */
+const UNNAMED_BEFORE_END_MS = 10_000;
+/** How long why it didn't start stays up, in the place of what is playing. */
+const FAILURE_SHOWN_MS = 30_000;
 
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_TOO_MANY_REQUESTS = 429;
@@ -37,7 +45,7 @@ export type SpotifyStartable = {
   open(waiting: (message: string) => void): Promise<void>;
   /** Stop opening it. */
   cancel(): void;
-  /** Spotify came up there, as this device. */
+  /** Spotify came up there, as this device, which isDevice knows. */
   onStarted?(device: SpotifyDevice): void;
 };
 
@@ -53,6 +61,7 @@ type Run = { target: SpotifyStartable; pick: SpotifyPick | null; ended: boolean;
 export class SpotifyStarter {
   private run: Run | null = null;
   private shown: SpotifyStartStatus | null = null;
+  private failureTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly client: SpotifyClient,
@@ -74,13 +83,14 @@ export class SpotifyStarter {
     try {
       const device = await this.bringUp(run);
       if (run.ended || !device) return;
-      target.onStarted?.(device);
+      if (target.isDevice(device)) target.onStarted?.(device);
       await this.play(run, device);
       if (!run.ended) this.cancel();
     } catch (error) {
       if (run.ended) return;
       this.end(run);
       this.shown = { title: `Can't play on ${target.name}`, detail: errorMessage(error), failed: true, pick };
+      this.failureTimer = setTimeout(() => this.cancel(), FAILURE_SHOWN_MS);
       this.onChange();
     }
   }
@@ -88,6 +98,8 @@ export class SpotifyStarter {
   /** Stop, and forget a failure. */
   cancel(): void {
     if (this.run) this.end(this.run);
+    if (this.failureTimer !== null) clearTimeout(this.failureTimer);
+    this.failureTimer = null;
     if (!this.shown) return;
     this.shown = null;
     this.onChange();
@@ -134,6 +146,7 @@ export class SpotifyStarter {
 
     let unanswered: Error | null = null;
     let waitMs = everyMs;
+    let limitedMs = SLOW_LOOK_MS;
     for (;;) {
       await this.pause(run, waitMs);
       if (opening.failure) throw opening.failure;
@@ -143,11 +156,16 @@ export class SpotifyStarter {
         const devices = usable(await this.client.devices());
         unanswered = null;
         const device = devices.find((each) => target.isDevice(each))
-          ?? devices.find((each) => isDeviceType(each, target.type) && !known.has(each.id));
+          ?? (Date.now() >= deadline - UNNAMED_BEFORE_END_MS
+            ? only(devices.filter((each) => isDeviceType(each, target.type) && !known.has(each.id)))
+            : null);
         if (device) return device;
       } catch (error) {
         if (error instanceof SpotifyApiError && error.status === HTTP_UNAUTHORIZED) throw error;
-        if (error instanceof SpotifyApiError && error.status === HTTP_TOO_MANY_REQUESTS) waitMs = SLOW_LOOK_MS;
+        if (error instanceof SpotifyApiError && error.status === HTTP_TOO_MANY_REQUESTS) {
+          waitMs = Math.max(LOOK_MS, Math.min(limitedMs, deadline - Date.now()));
+          limitedMs *= 2;
+        }
         unanswered = error as Error;
       }
       if (Date.now() < deadline) continue;
@@ -185,6 +203,10 @@ export class SpotifyStarter {
       run.look = done;
     });
   }
+}
+
+function only<T>(items: T[]): T | null {
+  return items.length === 1 ? items[0]! : null;
 }
 
 function usable(devices: SpotifyDevice[]): SpotifyDevice[] {

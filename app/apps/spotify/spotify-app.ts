@@ -102,6 +102,8 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
   /** Follow Spotify only while the wearer can see it: each look costs a request and a repaint. */
   const updateWatching = () => {
     if (!foreground || !screenOn) {
+      // Leaving is enough to be done with a device that wouldn't start.
+      if (!foreground && playOn.starter.status()?.failed) playOn.starter.cancel();
       unsubscribePlayer?.();
       unsubscribePlayer = null;
       stopProgressTimer();

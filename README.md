@@ -194,8 +194,9 @@ Spotify can only play where it is open, and Faceclaw can open it for you. **Play
 on** also lists:
 
 - The computers you connect to over SSH in **Terminal** (macOS, and Linux with a
-  desktop signed in). Choosing one runs a fixed command there that opens Spotify
-  in the background. Spotify has to be installed and signed in on it.
+  desktop signed in). Choosing one runs a fixed command there that opens Spotify,
+  hidden on a Mac and in a window on Linux. Spotify has to be installed and signed
+  in on it.
 - This phone. If Faceclaw is in the background you have to bring it to the front
   first; the music then starts by itself.
 

@@ -89,11 +89,59 @@ test('a pick with nowhere to play is kept while a device is chosen and started',
     assert.equal(startStatus(e).detail, 'Song b');
     // Spotify names it otherwise, but it is the only computer to have shown up.
     devices = [computerDevice('new', 'Living room')];
-    await wait(e, 2_000);
+    await wait(e, 36_000);
     const play = e.requests('PUT', '/me/player/play').at(-1);
     assert.equal(play.query.device_id, 'new');
     assert.deepEqual(JSON.parse(play.body), { context_uri: 'spotify:playlist:p1', offset: { uri: 'spotify:track:b' } });
   });
+});
+
+test('another computer that comes online meanwhile is not taken for the one chosen, nor remembered as it', async () => {
+  const air = computerDevice('air', 'MacBook Air');
+  let devices = [];
+  const options = { computers: COMPUTERS, routes: { ...NOTHING_OPEN, 'GET /me/player/devices': () => ({ body: { devices } }) }, ssh: opened("Alex's Mac mini") };
+  const playedOn = (e) => e.requests('PUT', '/me/player/play').map((call) => call.query.device_id).filter(Boolean);
+  await withApp(options, async (e) => {
+    await press(e, 'play'); await pick(e, 'Mac mini');
+    devices = [air];
+    await wait(e, 20_000);
+    assert.deepEqual(playedOn(e), []);
+    devices = [air, computerDevice('mini', 'Alex’s Mac mini')];
+    await wait(e, 2_000);
+    assert.deepEqual(playedOn(e), ['mini']);
+  });
+  devices = [];
+  await withApp(options, async (e) => {
+    await press(e, 'play'); await pick(e, 'Mac mini');
+    devices = [air];
+    await wait(e, 36_000);
+    assert.deepEqual(playedOn(e), ['air'], 'at the last it is the best guess');
+    await open(e, 'Play on');
+    assert.deepEqual(rows(e), ['MacBook Air', 'Linux PC', 'MacBook', 'Mac mini', 'This phone'], 'but only a guess');
+  });
+  devices = [];
+  await withApp(options, async (e) => {
+    await press(e, 'play'); await pick(e, 'Mac mini');
+    devices = [air, computerDevice('pro', 'MacBook Pro')];
+    await wait(e, 47_000);
+    assert.deepEqual(playedOn(e), [], 'no guess between two');
+    assert.equal(startStatus(e).failed, true);
+  });
+});
+
+test('that a device did not start is said for a while, or until leaving, and then play resumes what is paused', async () => {
+  const paused = playbackBody({ item: detailed('a'), is_playing: false, actions: { disallows: { pausing: true } } });
+  for (const [name, pass] of [['time', (e) => wait(e, 31_000)], ['leaving', async (e) => { e.shell.focusWindow('other'); e.shell.focusWindow('spotify'); await e.settle(); }]]) {
+    await withApp({ computers: COMPUTERS, routes: { 'GET /me/player': { body: paused } }, ssh: () => [['onText', 'SPOTIFY-MISSING']] }, async (e) => {
+      await open(e, 'Play on'); await pick(e, 'Mac mini'); await e.settle();
+      assert.equal(startStatus(e).failed, true);
+      await pass(e);
+      assert.equal(startStatus(e), null, name);
+      await press(e, 'play');
+      assert.ok(e.app.stack.isAtBase());
+      assert.equal(e.service.player.snapshot().playbackState, 'playing');
+    });
+  }
 });
 
 test('a computer already running Spotify is played on without opening anything', () => withApp({ computers: COMPUTERS, routes: {
@@ -151,7 +199,7 @@ test('offline, rate limited or without Premium, starting a device says so', asyn
     const before = e.requests('GET', '/me/player/devices').length;
     await wait(e, 50_000);
     assert.match(startStatus(e).detail, /limiting requests/);
-    assert.ok(e.requests('GET', '/me/player/devices').length - before <= 11, 'asks less often once told to');
+    assert.ok(e.requests('GET', '/me/player/devices').length - before <= 5, 'asks less and less often once told to');
   });
   await withApp({ computers: COMPUTERS, ssh: opened('Mini'), routes: { ...NOTHING_OPEN,
     'GET /me/player/devices': [{ body: { devices: [] } }, { body: { devices: [] } }, { body: { devices: [computerDevice('mini', 'Mini')] } }],
