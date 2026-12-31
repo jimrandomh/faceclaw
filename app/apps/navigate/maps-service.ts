@@ -1,7 +1,8 @@
 /** Places and routes from Mapbox, with the token from Settings (Android; iOS uses Apple Maps, see maps-service.ios.ts). */
-import { fetchRoute, geocodeForward, isMapboxConfigured, MapboxError, type MapboxErrorReason, type Route as MapboxRoute, type RouteProfile } from "../../native/mapbox";
+import { fetchRoute, geocodeForward, isMapboxConfigured, MapboxError, type MapboxErrorReason, type Route as MapboxRoute, type RouteProfile, type RouteStep } from "../../native/mapbox";
 import { feedText } from "./feed-text";
 import { cumulativeMeters, haversineMeters, snapToLine } from "./geo";
+import { signName } from "./instruction";
 import { NavigateError, type NavigateErrorCode } from "./navigate-error";
 import type { Maneuver, Place, Point, TravelMode, Route, Turn } from "./route-types";
 
@@ -48,6 +49,16 @@ const MODIFIERS: Record<string, Turn> = {
   straight: "straight", "slight right": "slight-right", right: "right", "sharp right": "sharp-right",
 };
 
+/** Where a road parts or joins, going straight on is a choice too. */
+const JUNCTIONS: ReadonlySet<string> = new Set(["on ramp", "off ramp", "fork", "merge"]);
+
+/** What to look for. A ramp often has no name of its own: the number and the sign are in the instruction. */
+function signFor({ maneuverType, name, instruction }: RouteStep): string {
+  if (!JUNCTIONS.has(maneuverType)) return feedText(name);
+  const sign = signName(feedText(instruction));
+  return (maneuverType === "off ramp" ? sign || feedText(name) : feedText(name) || sign) || feedText(instruction);
+}
+
 /** Mapbox maneuvers start their step, and some only name a road that goes on straight. */
 export function fromMapbox(route: MapboxRoute): Route {
   const cumulative = cumulativeMeters(route.coordinates);
@@ -62,8 +73,8 @@ export function fromMapbox(route: MapboxRoute): Route {
     reached = snap.alongMeters;
     const roundabout = type === "roundabout" || type === "rotary";
     const turn = roundabout ? "roundabout" : MODIFIERS[step.maneuverModifier] ?? "straight";
-    if (turn === "straight" || type.startsWith("exit r")) continue;
-    maneuvers.push({ atMeters: snap.alongMeters, turn, street: feedText(step.name), exit: roundabout ? step.exit : null });
+    if ((turn === "straight" && !JUNCTIONS.has(type)) || type.startsWith("exit r")) continue;
+    maneuvers.push({ atMeters: snap.alongMeters, turn, street: signFor(step), exit: roundabout ? step.exit : null });
   }
   maneuvers.push({ atMeters: total, turn: "arrive", street: "", exit: null });
   return {

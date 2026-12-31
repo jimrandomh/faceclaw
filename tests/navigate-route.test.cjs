@@ -34,7 +34,7 @@ test('instructions are read for the turn, the sign and the exit', () => {
   assert.deepEqual(read('Turn right onto Path Ave'), ['right', 'Path Ave', null]);
   assert.equal(read('Walk up the stairs')[0], 'stairs');
   assert.equal(read('Continue onto Oak St'), null, 'a road that only changes its name is no turn');
-  assert.deepEqual(read('Biegen Sie ab', -88), ['left', '', null], 'other languages go by the shape of the road');
+  assert.deepEqual(read('Biegen Sie ab', -88), ['left', 'Biegen Sie ab', null], 'other languages go by the shape of the road');
 });
 
 test('one junction told in two short steps is said once', () => {
@@ -170,4 +170,17 @@ test('off route with no network: says so, asks again after a while, then carries
   await drive(track([[0, 900], [0, 1000]], 13, { startMs: nowMs + 13_000 }));
   assert.equal(asked, 2); assert.equal(trip.guidance().label, 'Elm St'); assert.equal(alerts, before + 1, 'told of the new way once');
   trip.stop(); await drive(track([[300, 0], [900, 0]], 13, { startMs: nowMs + 60_000 })); assert.equal(asked, 2);
+});
+
+test('a language that is not read keeps Apple\'s own sentence, also where the road hardly bends', () => {
+  const read = (text, bend = 0) => { const r = readInstruction(text, bend); return r && [r.turn, r.street]; };
+  const exit = 'Ausfahrt 51 F-J auf I-290 Richtung Eisenhower Expwy nehmen';
+  assert.deepEqual(read(exit, 4), ['straight', exit]);
+  assert.deepEqual(read('Rechts halten auf Kennedy Expy', 9), ['straight', 'Rechts halten auf Kennedy Expy']);
+  assert.deepEqual(read('Links abbiegen auf Pine St', -88), ['left', 'Links abbiegen auf Pine St']);
+  assert.deepEqual(read('Continue onto Pine St', -88), ['left', 'Pine St']);
+  for (const nothingToDo of ['', 'Continue onto Pine St', 'Continue straight', 'Cross Pine St']) assert.equal(read(nothingToDo), null, nothingToDo);
+  const drive = (...texts) => route([['', [0, 0], [0, 0]], [texts[0], [0, 0], [0, 900]], [texts[1], [0, 900], [60, 1900]], ['', [60, 1900], [60, 2500]]], 'drive');
+  const both = [drive('Take exit 51 onto I-290', 'Keep right onto Kennedy Expy'), drive(exit, 'Rechts halten auf Kennedy Expy')];
+  assert.equal(JSON.stringify(both.map(({ maneuvers }) => maneuvers.map((m) => Math.round(m.atMeters)))), '[[900,1902,2502],[900,1902,2502]]');
 });

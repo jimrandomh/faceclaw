@@ -72,3 +72,21 @@ test('what goes wrong with Mapbox is said for what it is', async () => {
   await assert.rejects(mapbox(cases[1][0]).roadSeconds(a, b, 'drive'), (error) => error.code === 'bad-token');
   await assert.rejects(mapbox(cases[0][0], '').searchPlaces('museum', a), (error) => error.code === 'needs-token');
 });
+
+test('Mapbox ramps, exits and forks are said, with the number and the sign', () => {
+  const { fromMapbox } = loader({ Math }, { '../../native/mapbox': {} })(APP + 'maps-service.ts');
+  const step = (corner, maneuverType, maneuverModifier, name, instruction) => ({ location: point(corner), maneuverType, maneuverModifier, name, exit: null, instruction });
+  const route = fromMapbox({ distanceMeters: 900, durationSec: 60, coordinates: [[0, 0], [0, 900]].map(point), steps: [
+    step([0, 0], 'depart', '', 'A St', 'Drive north on A St'),
+    step([0, 100], 'on ramp', 'straight', '', 'Take the ramp towards US 101 South'),
+    step([0, 200], 'merge', 'straight', 'US 101 South', 'Merge onto US 101 South'),
+    step([0, 300], 'fork', 'straight', '', 'Keep straight at the fork'),
+    step([0, 400], 'new name', 'straight', 'US 101', 'Continue onto US 101'),
+    step([0, 500], 'off ramp', 'slight right', '', 'Take exit 432 towards Cesar Chavez Street'),
+    step([0, 600], 'off ramp', 'slight right', 'Potrero Avenue', 'Take exit 433A onto Potrero Avenue'),
+    step([0, 700], 'turn', 'right', '', 'Turn right'),
+    step([0, 900], 'arrive', '', '', 'You have arrived')] });
+  assert.equal(JSON.stringify(route.maneuvers.map((m) => [m.turn, m.street])), JSON.stringify([
+    ['straight', 'US 101 South'], ['straight', 'US 101 South'], ['straight', 'Keep straight at the fork'],
+    ['slight-right', 'Exit 432 · Cesar Chavez Street'], ['slight-right', 'Exit 433A · Potrero Avenue'], ['right', ''], ['arrive', '']]));
+});
