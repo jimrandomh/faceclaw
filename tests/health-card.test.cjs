@@ -28,7 +28,7 @@ test("health card prominently labels fixtures without displaying sample measurem
   const text = render({ kind: "fixture" });
   assert.ok(text.includes("Sample data"));
   assert.ok(!text.includes("HR avg"));
-  for (const kind of ["empty", "error"]) render({ kind });
+  for (const kind of ["empty", "error", "setup"]) render({ kind });
 });
 
 test("on a RayNeo iO's 269x109 card every metric still fits, its values in the medium font", () => {
@@ -43,5 +43,5 @@ test("on a RayNeo iO's 269x109 card every metric still fits, its values in the m
   const rows = [...new Set(values.map((draw) => draw.y))].sort((a, b) => a - b);
   assert.equal(rows.length, 2);
   assert.ok(rows[0] + 20 <= rows[1] - 14 - 2, "the second row's labels start under the first row's values");
-  for (const kind of ["fixture", "empty", "error"]) render({ kind }, io);
+  for (const kind of ["fixture", "empty", "error", "setup"]) render({ kind }, io);
 });
