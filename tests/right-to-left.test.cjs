@@ -159,6 +159,39 @@ test('a font file that cannot be read borrows the letters too', () => {
   assert.ok(rendered.length > 0 && rendered.every(({ file }) => file === '/app/fonts/vazirmatn/Vazirmatn-Regular.ttf'));
 });
 
+/** `count` different words of four letters. */
+const manyWords = (count) => Array.from({ length: count }, (_, i) => [i % 11, Math.floor(i / 11) % 11, Math.floor(i / 121), 3]
+  .map((letter) => 'بتسشصضعغفقک'[letter]).join(''));
+
+test('a screen full of different words is put together once', () => {
+  const words = manyWords(600);
+  const draw = () => words.map((word) => {
+    const image = new GrayImage(100, 30);
+    font.drawText(image, 0, 0, word, 200);
+    return glyphs(image)[0].glyph;
+  });
+  const first = draw();
+  assert.equal(new Set(first).size, words.length);
+  draw().forEach((glyph, i) => assert.equal(glyph, first[i]));
+});
+
+test('wrapping a long transcript again only measures what is new', () => {
+  const { measureRtlText } = load('graphics/arabic-font');
+  let measured = 0;
+  const counting = { arabic: null, advance: () => { measured++; return 8; } };
+  const transcript = Array.from({ length: 3 }, () => manyWords(607).join(' ')).join(' ');
+  const wrap = (text) => {
+    measured = 0;
+    return wrapTranscribeText((line) => measureRtlText(counting, line), text, 500);
+  };
+  const lines = wrap(transcript);
+  assert.ok(measured > transcript.length);
+  assert.deepEqual(wrap(transcript), lines);
+  assert.equal(measured, 0);
+  wrap(`${transcript} سلام`);
+  assert.ok(measured > 0 && measured < 100, `${measured}`);
+});
+
 test('each line of a text with line breaks is laid out by itself', () => {
   const image = new GrayImage(300, 60);
   font.drawText(image, 0, 0, 'سلام\nhello', 200);
