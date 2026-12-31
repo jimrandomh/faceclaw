@@ -59,11 +59,15 @@ export type InputEventPayload =
    * rest, directionalFallback turns up/down into scroll, right into "select"
    * (click) and left into "back" (double-click), so a swipe always does
    * something sensible.
+   *
+   * `tilted` is set when the hand wearing the watch was tilted in the air
+   * instead. That also happens by accident, so it may move or enter, but must
+   * never select: check it wherever a swipe-right would do what a click does.
    */
   | { type: "swipe-up"; source: "watch" }
   | { type: "swipe-down"; source: "watch" }
   | { type: "swipe-left"; source: "watch" }
-  | { type: "swipe-right"; source: "watch" }
+  | { type: "swipe-right"; source: "watch"; tilted?: boolean }
   /**
    * The stock display lifecycle woke while no EvenHub page was running. This
    * is wake-only, unlike a normal double-click (which turns an on screen off).
@@ -135,7 +139,8 @@ export function isDirectionalInput(event: InputEvent): event is DirectionalInput
 
 /**
  * The ring-vocabulary equivalent of a directional swipe: up/down scroll,
- * right selects, left backs out.
+ * right selects (a tilted hand never does: that stays as it is, and means
+ * nothing here), left backs out.
  */
 export function directionalFallback(event: InputEvent): InputEvent {
   const base = { timestampMs: event.timestampMs };
@@ -145,6 +150,7 @@ export function directionalFallback(event: InputEvent): InputEvent {
     case "swipe-down":
       return { ...base, type: "scroll-down" };
     case "swipe-right":
+      if (event.tilted) return event;
       return { ...base, type: "click", source: "ring" };
     case "swipe-left":
       return { ...base, type: "double-click", source: "ring" };

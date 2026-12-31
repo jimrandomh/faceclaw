@@ -315,6 +315,11 @@ export class LayerStack {
     return this.lastBaseDim;
   }
 
+  /** Whether the top layer takes all four directions (see Layer.acceptsDirectional). */
+  acceptsDirectional(): boolean {
+    return this.layers[this.layers.length - 1]!.acceptsDirectional === true;
+  }
+
   async handleInput(event: InputEvent): Promise<void> {
     const top = this.layers[this.layers.length - 1]!;
     const delivered = isDirectionalInput(event) && !top.acceptsDirectional ? directionalFallback(event) : event;

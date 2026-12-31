@@ -58,6 +58,11 @@ enum RingGesture: String {
     case swipeDown = "swipe-down"
     case swipeLeft = "swipe-left"
     case swipeRight = "swipe-right"
+    /** The hand tilted in the air. As the swipes, but the phone leaves out what a stray one could do harm with. */
+    case tiltUp = "tilt-up"
+    case tiltDown = "tilt-down"
+    case tiltLeft = "tilt-left"
+    case tiltRight = "tilt-right"
 }
 
 /** Shell commands; things the ring cannot express. */

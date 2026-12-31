@@ -106,7 +106,7 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
     getBatteryLevels: () => levels,
     setBatteryLevels(update) { Object.assign(levels, update); },
     foregroundWindow: () => null, getForegroundApp: () => null, getWindows: () => [],
-    isScreenOn: () => true, wake: () => true, isAssistantAvailable: () => false,
+    isScreenOn: () => true, tiltInput: way => ({ left: 'swipe-left', right: 'tilt-right', up: 'scroll-up' })[way] ?? null, wake: () => true, isAssistantAvailable: () => false,
   };
   const setting = value => ({ get: () => value });
   const intervals = [];
@@ -130,6 +130,7 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
         watchMirrorAssistantSetting: setting(true), watchRemoteEnabledSetting: setting(true),
         watchVibrateOnInputSetting: setting(true), watchSoundEffectsSetting: setting(false),
       },
+      '../ui/gestures': { isWatchInput: event => event.source === 'watch' },
       '../ui/shell/shell': { shell },
       '../ui/shell/voice-activity': { voiceActivity: { subscribe() {}, isActive: () => false } },
       '../version': { FACECLAW_VERSION: 'test' },
@@ -169,6 +170,59 @@ test('gestures are refused with no display, and land on the preview without glas
   glasses.deliver('/faceclaw/input', { gesture: 'swipe-left', seq: 3 });
   await settle();
   assert.deepEqual(glasses.inputs, ['swipe-left']);
+});
+
+test('a tilted hand does what the shell says it means, or nothing', async () => {
+  const { inputs, bridge, deliver } = loadRemote({ phase: 'connected' });
+  ['tilt-left', 'tilt-right', 'tilt-up', 'tilt-down', 'constructor'].forEach((gesture, index) => deliver('/faceclaw/input', { gesture, seq: index + 1 }));
+  await settle();
+  assert.deepEqual(inputs, ['swipe-left', 'tilt-right', 'scroll-up']);
+  assert.deepEqual(bridge.sent.sort((a, b) => a.seq - b.seq).map(ack => ack.ok), [true, true, true, true, false]);
+});
+
+test('gestures in the air wait while anything else is used', async () => {
+  const { remote, inputs, bridge, clock, deliver } = loadRemote({ phase: 'connected' });
+  let seq = 0;
+  const hand = async (gesture) => { deliver('/faceclaw/input', { gesture, seq: ++seq, by: 'hand', at: clock.now }); await settle(); return inputs.splice(0); };
+  assert.deepEqual(await hand('click'), ['click']);
+  for (const touch of [
+    () => remote.noteInput({ type: 'scroll-down', source: 'right-arm' }),
+    () => remote.noteInput({ type: 'click', source: 'ring' }),
+    () => remote.noteTouch(),
+    async () => { deliver('/faceclaw/input', { gesture: 'click', seq: ++seq }); await settle(); inputs.length = 0; },
+  ]) {
+    await touch();
+    assert.deepEqual(await hand('click'), []);
+    clock.now += 1400;
+    assert.deepEqual(await hand('tilt-left'), []);
+    clock.now += 200;
+    assert.deepEqual(await hand('tilt-left'), ['swipe-left']);
+  }
+  remote.noteInput({ type: 'display-wake' });
+  remote.noteInput({ type: 'swipe-left', source: 'watch' });
+  assert.deepEqual(await hand('click'), ['click'], 'neither a wake nor the hand itself is a touch');
+  remote.noteTouch();
+  assert.deepEqual(await hand('long-press-release'), ['long-press-release'], 'talking always ends');
+  assert.ok(bridge.sent.every(ack => ack.ok), 'a dropped one is no error');
+});
+
+test('a gesture in the air that arrives late does nothing', async () => {
+  const { inputs, clock, deliver } = loadRemote({ phase: 'connected' });
+  deliver('/faceclaw/input', { gesture: 'tilt-left', seq: 1, by: 'hand', at: clock.now - 1600 });
+  deliver('/faceclaw/input', { gesture: 'tilt-up', seq: 2, by: 'hand', at: clock.now - 300 });
+  deliver('/faceclaw/input', { gesture: 'long-press-release', seq: 3, by: 'hand', at: clock.now - 9000 });
+  await settle();
+  assert.deepEqual(inputs, ['scroll-up', 'long-press-release']);
+});
+
+test('dark glasses only wake to two pinches, whatever was touched before', async () => {
+  const { remote, shell, inputs, clock, deliver } = loadRemote({ phase: 'connected' });
+  shell.isScreenOn = () => false;
+  remote.noteTouch();
+  // The watch may still think they are lit.
+  for (const gesture of ['click', 'tilt-up', 'long-press-start', 'double-click']) deliver('/faceclaw/input', { gesture, seq: 1, by: 'hand', at: clock.now });
+  await settle();
+  assert.deepEqual(inputs, ['double-click']);
 });
 
 test('a watch battery report is shown, kept while fresh, and dropped once stale', async () => {

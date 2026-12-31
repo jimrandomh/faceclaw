@@ -179,6 +179,7 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
     // The window's own LayerStack decides per layer whether a swipe is
     // directional or falls back to click / double-click.
     acceptsDirectional: true,
+    takesDirections: () => stack.acceptsDirectional(),
     // A chat window's hold is its microphone's.
     claimsLongPress: options.holdToTalk ? () => true : undefined,
     contextMenuOpen: menuOnTop,

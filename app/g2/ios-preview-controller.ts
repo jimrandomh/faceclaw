@@ -308,6 +308,7 @@ export class IosPreviewController {
         // A discrete hold includes its release.
         if (gesture === 'long-press') await this.receiveInput(makeInputEvent({ type: 'long-press-release', source: origin }))
       }),
+      keyPressed: () => this.wearRemote?.noteTouch(),
       log: line => this.logBluetooth(line),
       // Only while the display is on: a keyboard that is switched off would otherwise keep the
       // glasses' radio looking for it around the clock.
@@ -691,6 +692,7 @@ export class IosPreviewController {
       if (!this.active) return
       // A mirror tap may land on a hit target rather than being a gesture.
       if (gesture === 'press' && origin === 'mirror') return
+      this.wearRemote?.noteTouch()
       if (gesture === 'tap' && origin === 'mirror' && shell.isScreenOn() && !this.glassesLocked) {
         await this.mirrorTap(nx, ny)
       } else {
@@ -715,7 +717,8 @@ export class IosPreviewController {
       if (!shell.isScreenOn() && (kind === 'scroll-up' || kind === 'scroll-down')) return
       // A real hold releases when the finger lifts; a discrete long-press releases at once.
       const type = kind === 'long-press-start' ? 'long-press' : kind
-      await this.receiveInput(makeInputEvent({ type, source: 'watch' } as InputEventPayload))
+      await this.receiveInput(makeInputEvent(kind === 'tilt-right'
+        ? { type: 'swipe-right', source: 'watch', tilted: true } : { type, source: 'watch' } as InputEventPayload))
       if (kind === 'long-press') await this.receiveInput(makeInputEvent({ type: 'long-press-release', source: 'watch' }))
       console.log(`[ios-preview] apple-watch ${kind}: ${shell.describeInputTarget()}`)
     })
@@ -736,6 +739,7 @@ export class IosPreviewController {
       this.requestShellRender()
       return
     }
+    this.wearRemote?.noteInput(event)
     if (!shell.isScreenOn()) {
       // A display-wake from a physical double tap is the Double-tap wake gesture.
       const doubleTapWake = event.type === 'display-wake' && event.doubleTap
