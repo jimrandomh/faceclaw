@@ -314,6 +314,9 @@ class IosGlassesSession internal constructor(
 
     fun setUnderlayDim(belowZOrder: Int, factor256: Int) = core.setUnderlayDim(belowZOrder, factor256)
 
+    /** See GlassesSessionCore.setStandbySurface. */
+    fun setStandbySurface(id: String) = core.setStandbySurface(id)
+
     fun submitSurfaceFrame(
         pixels8bpp: NSData,
         surfaceId: String,

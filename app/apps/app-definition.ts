@@ -69,9 +69,11 @@ export type GlanceboardProvider = {
 };
 
 export type GlanceBoardInstance = {
-  /** The board is about to show: start widgets (subscriptions, hardware). */
-  start: () => void;
-  /** The board was hidden: stop everything start began. */
+  /** Start widgets (subscriptions, hardware): the board is about to show, or on `standby` is kept ready while hidden. */
+  start: (standby?: boolean) => void;
+  /** The board shows (false), or is hidden but kept ready (true). */
+  setStandby: (standby: boolean) => void;
+  /** Stop everything start began. */
   stop: () => void;
   /** Paint the board at its size. */
   paint: () => GrayImage;

@@ -523,6 +523,13 @@ class GlassesSessionCore(
     internal val scenePlanner = ScenePlanner(resourceCache, platform)
     internal var desiredShellScene: ShellScene = ShellScene.EMPTY
 
+    /** See setStandbySurface. */
+    internal var standbySurfaceId: String? = null
+    /** The standby surface may need something the glasses don't hold. */
+    internal var standbyDue = false
+    /** The resource cache generation the standby surface was last uploaded into. */
+    internal var standbyGeneration = -1
+
     internal val pendingMessages = ArrayDeque<OutboundMessage>()
     internal val cfwTransports = arrayOf(CfwTransport(platform), CfwTransport(platform))
     // Per arm (0 = left, 1 = right, like cfwTransports): when a write to it last
@@ -1761,6 +1768,19 @@ class GlassesSessionCore(
                 "compositor:" + (if (blanked) "blank" else "unblank"))
         compositor.setBlanked(blanked)
         storeDesiredComposite(compositor.composite(), 0, frameId)
+    }
+
+    /**
+     * The surface most likely to be shown next while the screen is blanked. Whatever it needs that
+     * the glasses don't hold is uploaded ahead, so that showing it uploads nothing. Call it again
+     * once the surface has new content.
+     */
+    fun setStandbySurface(id: String) {
+        monitor.withLock {
+            standbySurfaceId = id
+            standbyDue = true
+        }
+        interruptibleSleep.interrupt()
     }
 
     /**

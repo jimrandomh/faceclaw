@@ -378,6 +378,48 @@ class DisplayListTest {
         assertEquals(1,second.commands.count { it[0].toInt()==26 })
         glasses.apply(second.commands);assertContentEquals(next,glasses.screen)
     }
+    @Test fun preloadingChangesNothingOnTheGlassesAndLeavesNothingToUpload() {
+        // With room to spare, and with a cache so full that every new picture evicts an old one.
+        for (full in listOf(false, true)) {
+            val cache = ResourceCacheState(); val planner = ScenePlanner(cache); val glasses = Glasses()
+            fun frame(name: String, seed: Int): Pair<ByteArray, Array<SurfaceCompositor.ScreenDraw>?> {
+                val side = 200
+                val noise = kotlin.random.Random(seed)
+                val art = ByteArray(side * side) { (17 * noise.nextInt(1, 16)).toByte() }
+                val c = SurfaceCompositor(); c.configureScreen(640, 480)
+                c.configureSurface("s", 0, 0, 640, 480, 0, SurfaceCompositor.TRANSPARENCY_OPAQUE)
+                val pixels = ByteArray(640 * 480)
+                for (y in 0 until side) art.copyInto(pixels, (60 + y) * 640 + 100, y * side, y * side + side)
+                val id = ImageAtlas.ensure(name, side, side, ArrayByteReader(art))
+                val draw = byteArrayOf(1, id.toByte(), (id ushr 8).toByte(), (id ushr 16).toByte(), (id ushr 24).toByte(), 100, 0, 60, 0)
+                val composite = c.applyAndComposite("s", ArrayByteReader(pixels), 0, 0, 640, 480, name, ArrayByteReader(draw))
+                return BmpUtil.pack4bppFromGray8(composite.screenGray, 640, 480) to composite.draws
+            }
+            val black = ByteArray(640 * 480 / 2)
+            fun show(screen: ByteArray, draws: Array<SurfaceCompositor.ScreenDraw>?): List<ByteArray> =
+                planner.plan(screen, 640, 480, draws, ShellScene.EMPTY, 1).commands.also(glasses::apply)
+            assertEquals(emptyList(), frame("preload-early", 99).let { (screen, draws) ->
+                planner.preload(screen, 640, 480, draws, ShellScene.EMPTY, 6, null) }, "nothing to build on before the first frame")
+            show(black, null)
+            if (full) for (i in 0 until 20) { val (screen, draws) = frame("preload-fill-$i", i); show(screen, draws) }
+            show(black, null)
+
+            val (board, draws) = frame("preload-board", 1000)
+            val preload = planner.preload(board, 640, 480, draws, ShellScene.EMPTY, 6, null)
+            assertTrue(preload.any { it[0].toInt() == ResourceCacheState.UPLOAD_MODE })
+            assertEquals(full, preload.any { it[0].toInt() == ResourceCacheState.EVICT_MODE })
+            assertFalse(preload.any { it[0].toInt() == 26 || it[0].toInt() == DrawProtocol.PRESENT }, "draws and shows nothing")
+            glasses.apply(preload)
+            assertContentEquals(black, glasses.screen)
+            glasses.apply(listOf(byteArrayOf(DrawProtocol.PRESENT.toByte())))
+            assertContentEquals(black, glasses.composition, "what was on the screen still draws")
+            assertEquals(emptyList(), planner.preload(board, 640, 480, draws, ShellScene.EMPTY, 6, null), "all there now")
+
+            val shown = show(board, draws)
+            assertFalse(shown.any { it[0].toInt() == ResourceCacheState.UPLOAD_MODE || it[0].toInt() == ResourceCacheState.EVICT_MODE })
+            assertContentEquals(board, glasses.composition)
+        }
+    }
     @Test fun fullScreenSurfaceDepthShiftsThePresentedScreenPerLens() {
         val c = SurfaceCompositor()
         c.configureScreen(640, 480)

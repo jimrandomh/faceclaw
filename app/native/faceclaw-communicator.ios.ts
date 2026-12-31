@@ -628,6 +628,13 @@ export class FaceclawCommunicatorBridge {
     });
   }
 
+  /** Have the glasses hold what a hidden surface needs before it shows (GlassesSessionCore.setStandbySurface). */
+  async preloadSurface(id: string): Promise<void> {
+    await this.enqueueNativeCall(() => {
+      if (this.hasNativeSurface(id, "preloadSurface")) this.communicator.setStandbySurfaceId(id);
+    });
+  }
+
   async setSurfaceVisible(id: string, visible: boolean): Promise<void> {
     await this.enqueueNativeCall(() => {
       if (this.hasNativeSurface(id, "setSurfaceVisible")) this.communicator.setSurfaceVisibleIdVisible(id, Boolean(visible));

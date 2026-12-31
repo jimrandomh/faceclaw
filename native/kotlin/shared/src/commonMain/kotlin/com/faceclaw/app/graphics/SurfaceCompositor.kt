@@ -717,6 +717,31 @@ class SurfaceCompositor @JvmOverloads constructor(private val includePreviewInFr
         }
     }
 
+    /**
+     * What unblanking with [surfaceId] showing would composite, or null while the screen is on or
+     * the surface has no content yet. Changes nothing: the screen stays blanked, the surface as
+     * visible as it was, and no sequence number is consumed.
+     */
+    fun standbyComposite(surfaceId: String): Composite? {
+        lock.withLock {
+            val surface = surfaces[surfaceId]
+            if (!blanked || surface == null || surface.fingerprint.isEmpty()) return null
+            val visible = surface.visible
+            val seq = nextCompositeSeq
+            val changed = changedSinceComposite
+            blanked = false
+            surface.visible = true
+            try {
+                return compositeLocked(includePreview = false)
+            } finally {
+                blanked = true
+                surface.visible = visible
+                nextCompositeSeq = seq
+                changedSinceComposite = changed
+            }
+        }
+    }
+
     private fun buildGrayLocked(): ByteArray {
         var gray: ByteArray = ByteArray((screenWidth * screenHeight))
         if (blanked) {

@@ -13,10 +13,10 @@ import { HealthWidget } from "./health-widget";
 export const GLANCE_WIDGETS: readonly GlanceWidgetDefinition[] = [
   { id: "system-card", label: "System card", settingsMenuItems: systemCardSettingsMenuItems, create: () => new SystemCardWidget() },
   { id: "calendar", label: "Calendar", tall: true, create: () => new CalendarWidget() },
-  { id: "terminal", label: "Terminal", tall: true, create: () => new TerminalWidget() },
+  { id: "terminal", label: "Terminal", tall: true, onlyWhileShowing: true, create: () => new TerminalWidget() },
   { id: "t3code", label: "T3 Code", tall: true, create: () => new T3CodeWidget() },
   { id: "nightscout", label: "Nightscout", create: () => new NightscoutWidget() },
-  { id: "compass", label: "Compass", create: () => new CompassWidget() },
+  { id: "compass", label: "Compass", onlyWhileShowing: true, create: () => new CompassWidget() },
   { id: "music", label: "Music", settingsMenuItems: musicSettingsMenuItems, create: () => new MusicWidget() },
   { id: "health", label: "Health", create: () => new HealthWidget() },
 ];

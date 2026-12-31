@@ -112,6 +112,8 @@ export class IosPreviewController {
     setSurfaceVisible: async (id, visible) => { await this.display?.setSurfaceVisible(id, visible); this.schedulePreviewUpdate() },
     setSurfaceDepth: async (id, depth) => { await this.display?.setSurfaceDepth(id, depth) },
     setScreenBlanked: async blanked => { await this.display?.setScreenBlanked(blanked); this.schedulePreviewUpdate() },
+    // Only a glasses session has anything to upload; the headless preview doesn't.
+    preloadSurface: async id => { await this.communicator?.preloadSurface(id) },
     submitSurfaceFrame: async (id, pixels, rect, fingerprint, paintMs, frameId, draws) => {
       await this.display?.submitSurfaceFrame(id, pixels, rect, fingerprint, paintMs, frameId, draws); this.schedulePreviewUpdate()
     },
@@ -244,6 +246,7 @@ export class IosPreviewController {
       },
       onScreenStateChanged: on => {
         if (on) this.glance.dismiss()
+        else this.prepareGlance()
         // A wake unblanks only once the next shell render has staged an awake
         // scene: unblanking composites the retained one, painted while asleep
         // with no chrome and depth 0, and that first frame is the one the
@@ -371,6 +374,12 @@ export class IosPreviewController {
     await target.setScreenBlanked(!shell.isScreenOn())
     this.lastLayout = ''
     for (const window of shell.getWindows()) await this.configureWindow(window, target)
+    this.prepareGlance()
+  }
+
+  /** While the screen is off, have the Glanceboard ready for the next look up. */
+  private prepareGlance(): void {
+    if (this.runtimeRunning && !shell.isScreenOn() && !this.glassesLocked) this.glance.prepare()
   }
 
   private async submitLockImage(target: DisplayTarget): Promise<void> {
@@ -455,6 +464,7 @@ export class IosPreviewController {
     this.syncLockSetting()
     void nightscoutBridge.start().catch(error => this.fail(error))
     weatherBridge.setSessionActive(true)
+    this.prepareGlance()
     // The agent bridge, when it is the assistant backend: connected for as long as the runtime
     // runs (iOS suspends the app, and its sockets, without one), so the agent's proactive tool
     // calls work outside voice turns.
@@ -469,6 +479,7 @@ export class IosPreviewController {
       this.syncLockSetting()
       this.syncContinuousRecording()
       this.pushBrightness()
+      this.prepareGlance()
       this.relayout()
       shell.foregroundWindow()?.requestRender()
       this.requestShellRender()
@@ -527,7 +538,10 @@ export class IosPreviewController {
       if (iosVoiceInput.continuousSource === 'glasses') this.continuousPending = true
       iosVoiceInput.handleSessionEnded('Glasses locked. Unlock your phone to start voice input again.',
         'Glasses locked. Transcription resumes when you unlock your phone.')
-    } else this.syncContinuousCapture()
+    } else {
+      this.syncContinuousCapture()
+      this.prepareGlance()
+    }
     this.syncRawMicSession()
     void (async () => {
       await this.displayReady
