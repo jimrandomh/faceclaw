@@ -157,10 +157,10 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
     AVAudioFormat *format = [input outputFormatForBus:0];
     if (format.sampleRate <= 0 || !format.channelCount) return @"No phone microphone is available. Check your audio input and try again.";
     AVAudioConverter *converter = nil;
-    if (self.pcmOutput) {
+    if (self.pcmOutput || self.sharesPcm) {
         AVAudioFormat *pcmFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16 sampleRate:16000 channels:1 interleaved:YES];
         converter = [[AVAudioConverter alloc] initFromFormat:format toFormat:pcmFormat];
-        if (!converter) return @"Could not convert phone microphone audio.";
+        if (!converter && self.pcmOutput) return @"Could not convert phone microphone audio.";
         converter.downmix = YES;
     }
     NSUInteger generation = self.generation;
@@ -183,7 +183,8 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
             if (converter) {
                 NSData *pcm = resampleToPcm(converter, copy);
                 if (pcm.length) [owner deliverPcm:pcm generation:generation];
-            } else [request appendAudioPCMBuffer:copy];
+            }
+            [request appendAudioPCMBuffer:copy]; // Nil without the recognizer.
             double sum = 0;
             if (copy.floatChannelData) {
                 const float *samples = copy.floatChannelData[0];
@@ -231,6 +232,7 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
     SFSpeechAudioBufferRecognitionRequest *request = self.request;
     FaceclawKitVoiceEndpointDetector *endpointDetector = self.endpointDetector;
     BOOL pcmOutput = self.pcmOutput;
+    BOOL sharesPcm = self.sharesPcm;
     NSData *copy = [packet copy];
     dispatch_async(self.audioQueue, ^{ @autoreleasepool {
         if (self.generation != generation) return;
@@ -254,8 +256,8 @@ static NSData *resampleToPcm(AVAudioConverter *converter, AVAudioPCMBuffer *inpu
             rms = sqrt(rms / frames);
             if (self.generation == generation) {
                 // The decoder's output is already the PCM consumer's format.
-                if (pcmOutput) [self deliverPcm:pcm generation:generation];
-                else [request appendAudioPCMBuffer:buffer];
+                if (pcmOutput || sharesPcm) [self deliverPcm:pcm generation:generation];
+                if (!pcmOutput) [request appendAudioPCMBuffer:buffer];
             }
             speechEnded = [endpointDetector acceptLevelRms:rms * 32768.0 sampleCount:(int32_t)frames];
         }

@@ -3,6 +3,7 @@ import type { CloudSttTranscriptEvent } from './cloud-stt'
 import type { ReconnectingSttClient } from './reconnecting-stt'
 import { createCloudSttClient, usesCloudStt, type VoiceProviderSelection } from './cloud-stt-provider'
 import { createSpeechAnalyzerClient, speechAnalyzerSupported } from './speech-analyzer-stt.ios'
+import { createDictationSettler } from './dictation-settler.ios'
 import { MicRecorder } from './mic-recorder.ios'
 import { pcmLevel } from '../util/audio-level'
 
@@ -73,6 +74,9 @@ export class IosVoiceControlBridge {
   private recognition = 'on-device'
   private cloudEndStatus: string | null = null
   private cloudTimer: ReturnType<typeof setTimeout> | null = null
+  // Set while FaceclawSpeech's recognizer writes and `cloud` only settles its text:
+  // what the recognizer ended with, held back until the settled text replaces it.
+  private draft: string | null = null
   // Open-ended capture: runs until stopContinuousCapture, and push-to-talk
   // joins it instead of restarting the mic (transcripts reach every listener).
   private continuous = false
@@ -234,7 +238,21 @@ export class IosVoiceControlBridge {
       cloud = createSpeechAnalyzerClient(options, continuous)
       this.recognition = 'on-device (SpeechAnalyzer)'
     }
-    if (!cloud) return String((phone ? native.startPhoneWithEndpointing(endpointing) : native.startWithEndpointing(endpointing)) ?? '')
+    if (!cloud) {
+      const settler = !this.continuous && speechAnalyzerSupported() ? createDictationSettler({
+        onTranscript: options.onTranscript,
+        onStatus: () => {},
+        // The recognizer's own text will do.
+        onError: () => { if (current()) { this.cloud = null; if (this.cloudEndStatus !== null) this.completeCloud() } },
+      }) : null
+      native.sharesPcm = settler !== null
+      const error = String((phone ? native.startPhoneWithEndpointing(endpointing) : native.startWithEndpointing(endpointing)) ?? '')
+      if (error || !settler) return error
+      this.draft = ''
+      this.cloud = settler
+      settler.start()
+      return ''
+    }
     const error = String(native.startPcmCaptureWithEndpointingPhone(endpointing, phone) ?? '')
     if (error) return error
     this.cloud = cloud
@@ -326,6 +344,7 @@ export class IosVoiceControlBridge {
     this.source = null; this.drainStatus = null
     this.clearAudioTimer(); this.releaseMicrophone(); this.native?.cancel()
     this.clearCloud()
+    this.draft = null
     this.finishCompletion()
   }
   /**
@@ -468,12 +487,22 @@ export class IosVoiceControlBridge {
   private completeCloud(): void {
     const status = this.cloudEndStatus ?? 'Ready to send'
     this.clearCloud()
+    const text = this.draft
+    this.draft = null
+    if (text) for (const fn of [...this.transcripts]) fn({ text, isFinal: true })
     this.capturing = this.finalizing = this.continuous = false
     this.finishCompletion()
     this.setStatus(status); this.emitEnd()
   }
   private receiveCloudTranscript(event: CloudSttTranscriptEvent): void {
     if (!this.capturing && !this.finalizing) return
+    if (this.draft !== null) {
+      if (!event.isFinal || this.cloudEndStatus === null) return
+      this.log(`Voice: settled transcript (${event.text.length} characters)`)
+      this.draft = event.text.trim() || this.draft
+      this.completeCloud()
+      return
+    }
     for (const fn of [...this.transcripts]) fn(event)
     // Push-to-talk commits once, so the first final after it is the last.
     // In continuous capture, earlier pause segments (paragraphBreakAfter) may still arrive.
@@ -491,12 +520,13 @@ export class IosVoiceControlBridge {
     if (!this.capturing && !this.finalizing) return
     if (event.kind === 'transcript') {
       this.log(`Voice: ${event.final ? 'final' : 'partial'} transcript (${event.text?.length ?? 0} characters)`)
+      if (event.final && this.cloud && this.draft !== null) { this.draft = event.text ?? ''; return }
       for (const fn of [...this.transcripts]) fn({ text: event.text ?? '', isFinal: !!event.final })
     } else if (event.kind === 'status') this.setRecognizerStatus(event.message ?? '')
     else if (event.kind === 'audio') {
       this.log(`Voice audio: ${event.seconds?.toFixed(1)}s, packets=${event.packets}, RMS=${event.rms?.toFixed(4)}, missing=${event.missing}, errors=${event.errors}`)
       // A cloud provider's own status (connecting, listening, reconnecting) stays up.
-      if (this.capturing && !this.cloud) this.setStatus(`Listening on ${this.source === 'phone' ? 'phone' : 'glasses'}… ${event.seconds?.toFixed(0)}s`)
+      if (this.capturing && (!this.cloud || this.draft !== null)) this.setStatus(`Listening on ${this.source === 'phone' ? 'phone' : 'glasses'}… ${event.seconds?.toFixed(0)}s`)
     } else if (event.kind === 'finishing') {
       void this.stopPushToTalk(); this.emitEnd()
     } else if (event.kind === 'ended') {
@@ -504,6 +534,8 @@ export class IosVoiceControlBridge {
       this.source = null; this.drainStatus = null
       this.clearAudioTimer(); this.releaseMicrophone()
       if (this.cloud) { this.finishCloud(status); return }
+      // The settler failed after the recognizer's last words were held back.
+      if (this.draft) { this.cloudEndStatus = status; this.completeCloud(); return }
       this.capturing = this.finalizing = false
       this.finishCompletion()
       this.setStatus(status); this.emitEnd()

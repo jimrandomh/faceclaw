@@ -8,6 +8,8 @@
 + (NSInteger)microphoneAuthorizationStatus;
 + (void)requestMicrophoneAuthorization:(void (^)(NSInteger status))completion;
 + (void)requestAuthorization:(void (^)(NSInteger status))completion;
+/** Recognizer captures hand their audio to pcmHandler as well. Read when a capture starts. */
+@property(nonatomic) BOOL sharesPcm;
 /** Returns an actionable error, or an empty string when capture starts. */
 - (NSString *)startWithEndpointing:(BOOL)endpointing;
 - (NSString *)startPhoneWithEndpointing:(BOOL)endpointing;
