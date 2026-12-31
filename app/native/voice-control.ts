@@ -176,6 +176,8 @@ export class FaceclawVoiceControlBridge {
   private captureEndpointing = false;
   // Non-null while a cloud provider owns the transcript; Java only decodes PCM.
   private cloudClient: CloudSttClient | null = null;
+  // What the cloud provider has heard of a sentence it hasn't settled yet.
+  private unsettledText = "";
   // What the running STT stream captures from and transcribes with
   // (streamKey); a holder asking for something else restarts the stream
   // rather than sharing it.
@@ -562,8 +564,12 @@ export class FaceclawVoiceControlBridge {
   /** Start the capture that every current holder shares, in place of whatever was running. */
   private startStream(options: PushToTalkOptions): void {
     // Any leftover capture is dead, or captures or transcribes otherwise than
-    // its holders need; drop it before starting the new one.
+    // its holders need; drop it before starting the new one. The sentence in
+    // progress ends there: the provider that heard it is not asked any more.
+    const unsettled = this.unsettledText;
     if (this.started) this.teardownCapture();
+    this.unsettledText = "";
+    if (unsettled) this.emitTranscript(unsettled, true);
     this.cancelRestart();
     this.streamProvider = streamKey(options);
     this.streamOptions = options;
@@ -701,8 +707,10 @@ export class FaceclawVoiceControlBridge {
    */
   private createCloudClient(options: PushToTalkOptions): CloudSttClient | null {
     const client: CloudSttClient | null = createCloudSttClient(options, {
-      onTranscript: (event: CloudSttTranscriptEvent) =>
-        this.emitTranscript(event.text, event.isFinal, event),
+      onTranscript: (event: CloudSttTranscriptEvent) => {
+        this.unsettledText = event.isFinal ? "" : event.text;
+        this.emitTranscript(event.text, event.isFinal, event);
+      },
       onStatus: (status: string) => this.setStatus(status),
       onError: (message: string) => {
         this.setStatus(message);

@@ -113,6 +113,25 @@ test('the bridge tells what the running capture transcribes with, until nobody h
   assert.equal(bridge.transcription, null);
 });
 
+test('moving a cloud capture to another language keeps the sentence in progress', () => {
+  const h = harness();
+  const bridge = new h.FaceclawVoiceControlBridge();
+  const heard = [];
+  bridge.onTranscript(({ text, isFinal }) => heard.push([text, isFinal]));
+  bridge.startContinuousCapture(h.options({ provider: 'soniox', language: 'es' }));
+  h.clients[0].callbacks.onTranscript({ text: 'Buenos', isFinal: false });
+  h.clients[0].callbacks.onTranscript({ text: 'Buenos días', isFinal: false });
+  bridge.retargetContinuousCapture(h.options({ provider: 'soniox', language: 'fr' }));
+  assert.deepEqual(heard.at(-1), ['Buenos días', true]);
+  // Nothing in progress: nothing to keep, and nothing twice.
+  h.clients[1].callbacks.onTranscript({ text: 'Bonjour', isFinal: true });
+  bridge.retargetContinuousCapture(h.options({ provider: 'soniox', language: 'es' }));
+  assert.equal(heard.length, 4);
+  h.clients[2].callbacks.onTranscript({ text: 'Hola', isFinal: false });
+  bridge.stopContinuousCapture();
+  assert.equal(heard.length, 5, 'closing the window settles nothing');
+});
+
 test('nothing to capture from yet puts the restart off instead of starting on stale options', () => {
   const h = harness();
   const bridge = h.voiceControlBridge;
