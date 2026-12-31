@@ -106,7 +106,7 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
     getBatteryLevels: () => levels,
     setBatteryLevels(update) { Object.assign(levels, update); },
     foregroundWindow: () => null, getForegroundApp: () => null, getWindows: () => [],
-    isScreenOn: () => true, tiltInput: way => way === 'right' ? null : `swipe-${way}`, wake: () => true, isAssistantAvailable: () => false,
+    isScreenOn: () => true, tiltInput: way => ({ left: 'swipe-left', right: 'tilt-right', up: 'scroll-up' })[way] ?? null, wake: () => true, isAssistantAvailable: () => false,
   };
   const setting = value => ({ get: () => value });
   const intervals = [];
@@ -176,7 +176,7 @@ test('a tilted hand does what the shell says it means, or nothing', async () => 
   const { inputs, bridge, deliver } = loadRemote({ phase: 'connected' });
   ['tilt-left', 'tilt-right', 'tilt-up', 'tilt-down', 'constructor'].forEach((gesture, index) => deliver('/faceclaw/input', { gesture, seq: index + 1 }));
   await settle();
-  assert.deepEqual(inputs, ['swipe-left', 'swipe-up', 'swipe-down']);
+  assert.deepEqual(inputs, ['swipe-left', 'tilt-right', 'scroll-up']);
   assert.deepEqual(bridge.sent.sort((a, b) => a.seq - b.seq).map(ack => ack.ok), [true, true, true, true, false]);
 });
 
@@ -209,10 +209,10 @@ test('gestures in the air wait while anything else is used', async () => {
 test('a gesture in the air that arrives late does nothing', async () => {
   const { inputs, clock, deliver } = loadRemote({ phase: 'connected' });
   deliver('/faceclaw/input', { gesture: 'tilt-left', seq: 1, by: 'hand', at: clock.now - 1600 });
-  deliver('/faceclaw/input', { gesture: 'tilt-down', seq: 2, by: 'hand', at: clock.now - 300 });
+  deliver('/faceclaw/input', { gesture: 'tilt-up', seq: 2, by: 'hand', at: clock.now - 300 });
   deliver('/faceclaw/input', { gesture: 'long-press-release', seq: 3, by: 'hand', at: clock.now - 9000 });
   await settle();
-  assert.deepEqual(inputs, ['swipe-down', 'long-press-release']);
+  assert.deepEqual(inputs, ['scroll-up', 'long-press-release']);
 });
 
 test('dark glasses only wake to two pinches, whatever was touched before', async () => {

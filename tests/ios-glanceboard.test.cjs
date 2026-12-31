@@ -339,6 +339,16 @@ test('a double tap that the glasses report as a display wake is the Double-tap w
   assert.equal(f.shell.isScreenOn(), true);
 });
 
+test('a hand tilted to the right arrives as a swipe that says so', async () => {
+  const f = fixture();
+  await f.connect();
+  f.shell.wake('window');
+  f.received.length = 0;
+  await f.watch('tilt-right');
+  await f.watch('swipe-right');
+  assert.deepEqual(f.received.map(({ type, tilted }) => [type, tilted]), [['swipe-right', true], ['swipe-right', undefined]]);
+});
+
 test('the watch remote hears of every touch, so that a hand in the air can yield to it', async () => {
   const f = fixture();
   await f.connect();

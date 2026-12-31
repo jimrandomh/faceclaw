@@ -126,11 +126,15 @@ test('a tilt goes through the switcher wherever it lies', async () => {
 });
 
 test('only a tilt to the right loses its click', () => {
-  const { directionalFallback } = shellEnv().load('ui/gestures');
+  const env = shellEnv();
+  const { directionalFallback } = env.load('ui/gestures');
+  const { WatchGestureType } = env.load('g2/events');
   const meaning = (type, tilted) => directionalFallback({ type, source: 'watch', timestampMs: 0, tilted }).type;
   assert.equal(meaning('swipe-right'), 'click');
   assert.equal(meaning('swipe-right', true), 'swipe-right');
   assert.equal(meaning('swipe-left', true), 'double-click');
+  const { rawInputEventToInputEvent } = env.load('ui/shell/shell');
+  assert.equal(rawInputEventToInputEvent({ kind: 'watch-gesture', eventType: WatchGestureType.TILT_RIGHT }).tilted, true, 'on Android');
 });
 
 test('every key pressed on a paired keyboard is told of, typed or bound, on lit glasses or dark ones', () => {
