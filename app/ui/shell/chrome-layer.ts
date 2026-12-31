@@ -49,6 +49,7 @@ import {
   switcherRowDivider,
   switcherSingleRowHeight,
   TOP_BAR_HEIGHT,
+  windowBandHeight,
   windowBorder,
   windowFooterHeight,
   windowFramed,
@@ -107,9 +108,9 @@ function sidebarIcons(): SidebarIcons {
 const ICON_SPACING = 8;
 /** Icon list top/bottom margins within the sidebar band, below the top bar (and a bottom row's end margins). */
 const LIST_MARGIN = 10;
-/** Height of the sidebar's icon list: the min-height band less its top bar and margins. */
+/** Height of the sidebar's icon list: the strip's (geometry.ts switcherRect) less its top bar and margins. */
 function listHeight(appId?: string): number {
-  return minWindowHeight(appId) - TOP_BAR_HEIGHT - 2 * LIST_MARGIN;
+  return windowBandHeight("min", appId) - TOP_BAR_HEIGHT - 2 * LIST_MARGIN;
 }
 
 /** Size of a bottom row's icons (and a popup's): one tall tab's worth of row, the icon inset by its margins all round. */
@@ -180,13 +181,13 @@ const POPUP_DEPTH = 4;
 const POPUP_DIM = 0.5;
 
 /** Icon rows that fit in one sidebar column. */
-function rowsPerColumn(variant: SidebarVariant): number {
-  return Math.max(1, ((listHeight() + ICON_SPACING) / (variant.iconSize + ICON_SPACING)) | 0);
+function rowsPerColumn(variant: SidebarVariant, appId?: string): number {
+  return Math.max(1, ((listHeight(appId) + ICON_SPACING) / (variant.iconSize + ICON_SPACING)) | 0);
 }
 
-function sidebarVariant(windowCount: number): SidebarVariant {
+function sidebarVariant(windowCount: number, appId?: string): SidebarVariant {
   const { oneColumn, twoColumn } = sidebarIcons();
-  return windowCount > rowsPerColumn(oneColumn) ? twoColumn : oneColumn;
+  return windowCount > rowsPerColumn(oneColumn, appId) ? twoColumn : oneColumn;
 }
 
 /**
@@ -270,8 +271,8 @@ function switcherLayout(windowCount: number, heightMode: WindowHeightMode, appId
   }
   // Slots fill the column against the separator top to bottom, then
   // overflow outward.
-  const variant = sidebarVariant(windowCount);
-  const rows = rowsPerColumn(variant);
+  const variant = sidebarVariant(windowCount, appId);
+  const rows = rowsPerColumn(variant, appId);
   const listTop = sidebarListTop(appId);
   return {
     position,
@@ -451,8 +452,8 @@ function popupLayout(windowCount: number, state: ShellChromeState): SwitcherLayo
  * one-column variant leaves a dead strip on the outer side of its single
  * column. Screenshot cropping uses this to trim the unused part.
  */
-export function sidebarContentSpan(windowCount: number): { left: number; right: number } {
-  const variant = sidebarVariant(windowCount);
+export function sidebarContentSpan(windowCount: number, appId?: string): { left: number; right: number } {
+  const variant = sidebarVariant(windowCount, appId);
   const width = variant.columns * variant.columnWidth;
   return switcherPosition() === "right"
     ? { left: screenWidth() - SIDEBAR_WIDTH, right: screenWidth() - SIDEBAR_WIDTH + width }
@@ -933,7 +934,7 @@ export class ShellChromeLayer implements Layer {
     }
     // Chevrons center over the icon area, which in the one-column variant is
     // narrower than the sidebar strip.
-    const span = sidebarContentSpan(count);
+    const span = sidebarContentSpan(count, state.foregroundAppId);
     const chevronX = ((span.left + span.right) / 2) | 0;
     if (this.scrollRow > 0) {
       drawChevron(image, chevronX, strip.y + TOP_BAR_HEIGHT + 6, "up");
