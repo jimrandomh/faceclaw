@@ -173,8 +173,34 @@ export function hasOperation(sum: SumText): boolean {
 // ---------------------------------------------------------------------------
 // Working it out
 
+/** What working a sum out needs: done to numbers it gives the answer, done to text the sum in other notation. */
+type Arithmetic<Value> = {
+  add(a: Value, b: Value): Value;
+  subtract(a: Value, b: Value): Value;
+  multiply(a: Value, b: Value): Value;
+  divide(a: Value, b: Value): Value;
+  negate(a: Value): Value;
+  raise(base: Value, exponent: Value): Value;
+  squareRoot(a: Value): Value;
+  hundredth(a: Value): Value;
+  number(digits: string): Value;
+  answer(value: Fraction): Value;
+};
+
+const FRACTIONS: Arithmetic<Fraction> = {
+  add, subtract: (a, b) => add(a, negate(b)), multiply, divide, negate, raise, squareRoot,
+  hundredth: (a) => multiply(a, HUNDREDTH), number: parseDecimal, answer: (value) => value,
+};
+
+/** The notation of the maths engine (math/), which has no percentages, and doesn't take "sqrt(9)" alone for a problem. */
+const ENGINE_NOTATION: Arithmetic<string> = {
+  add: (a, b) => `(${a}+${b})`, subtract: (a, b) => `(${a}-${b})`, multiply: (a, b) => `(${a}*${b})`, divide: (a, b) => `(${a}/${b})`,
+  negate: (a) => `(-${a})`, raise: (base, exponent) => `(${base}^${exponent})`, squareRoot: (a) => `(${a}^(1/2))`,
+  hundredth: (a) => `(${a}/100)`, number: (digits) => digits, answer: ({ n, d }) => `(${n}/${d})`,
+};
+
 /** `isPercent`: nothing but a percentage, which + and − take of what stands before them. */
-type Term = { value: Fraction; isPercent: boolean };
+type Term<Value> = { value: Value; isPercent: boolean };
 
 /**
  * What a complete sum comes to; throws a SumError. × and ÷ go before + and −,
@@ -182,6 +208,10 @@ type Term = { value: Fraction; isPercent: boolean };
  * added to: 200 + 10% is 220.
  */
 export function evaluateSum(sum: SumText, answers: readonly Fraction[] = []): Fraction {
+  return workOut(sum, answers, FRACTIONS);
+}
+
+function workOut<Value>(sum: SumText, answers: readonly Fraction[], arithmetic: Arithmetic<Value>): Value {
   let at = 0;
   const peek = (): string => sum[at] ?? "";
   const take = (char: string): boolean => {
@@ -190,44 +220,44 @@ export function evaluateSum(sum: SumText, answers: readonly Fraction[] = []): Fr
     return true;
   };
 
-  function total(): Fraction {
+  function total(): Value {
     let left = product();
     for (;;) {
       const isMinus = peek() === MINUS;
       if (!take(PLUS) && !take(MINUS)) return left.value;
       const right = product();
-      const amount = right.isPercent && !left.isPercent ? multiply(left.value, right.value) : right.value;
-      left = { value: add(left.value, isMinus ? negate(amount) : amount), isPercent: left.isPercent && right.isPercent };
+      const amount = right.isPercent && !left.isPercent ? arithmetic.multiply(left.value, right.value) : right.value;
+      left = { value: arithmetic[isMinus ? "subtract" : "add"](left.value, amount), isPercent: left.isPercent && right.isPercent };
     }
   }
 
-  function product(): Term {
+  function product(): Term<Value> {
     let left = signed();
     for (;;) {
-      if (take(TIMES)) left = { value: multiply(left.value, signed().value), isPercent: false };
-      else if (take(DIVIDE)) left = { value: divide(left.value, signed().value), isPercent: false };
+      if (take(TIMES)) left = { value: arithmetic.multiply(left.value, signed().value), isPercent: false };
+      else if (take(DIVIDE)) left = { value: arithmetic.divide(left.value, signed().value), isPercent: false };
       else return left;
     }
   }
 
-  function signed(): Term {
+  function signed(): Term<Value> {
     if (!take(MINUS)) return power();
     const operand = signed();
-    return { ...operand, value: negate(operand.value) };
+    return { ...operand, value: arithmetic.negate(operand.value) };
   }
 
-  function power(): Term {
+  function power(): Term<Value> {
     let base = value();
     let isPercent = false;
     while (take(PERCENT)) {
-      base = multiply(base, HUNDREDTH);
+      base = arithmetic.hundredth(base);
       isPercent = true;
     }
-    return take(POWER) ? { value: raise(base, signed().value), isPercent: false } : { value: base, isPercent };
+    return take(POWER) ? { value: arithmetic.raise(base, signed().value), isPercent: false } : { value: base, isPercent };
   }
 
-  function value(): Fraction {
-    if (take(ROOT)) return squareRoot(value());
+  function value(): Value {
+    if (take(ROOT)) return arithmetic.squareRoot(value());
     if (take(OPEN)) {
       const inside = total();
       if (!take(CLOSE)) throw new SumError("unreadable");
@@ -236,11 +266,11 @@ export function evaluateSum(sum: SumText, answers: readonly Fraction[] = []): Fr
     const answer = isAnswerMark(peek()) ? answers[answerIndex(peek())] : undefined;
     if (answer) {
       at++;
-      return answer;
+      return arithmetic.answer(answer);
     }
     const start = at;
     while (isDigit(peek()) || peek() === ".") at++;
-    return parseDecimal(sum.slice(start, at));
+    return arithmetic.number(sum.slice(start, at));
   }
 
   const result = total();
@@ -313,11 +343,12 @@ export function numberLine({ digits, exponent }: NumberText): string {
 
 /**
  * A sum in the notation of the maths engine (math/), earlier answers written
- * out exactly. Null for one without an operation, and for percentages and
- * roots, which the engine takes differently or not at all.
+ * out exactly. Null for one without an operation.
  */
 export function engineSum(sum: SumText, answers: readonly Fraction[]): string | null {
-  if (!hasOperation(sum) || sum.includes(PERCENT) || sum.includes(ROOT)) return null;
+  if (!hasOperation(sum)) return null;
+  // The engine takes percentages and roots differently, or not at all.
+  if (sum.includes(PERCENT) || sum.includes(ROOT)) return workOut(sum, answers, ENGINE_NOTATION);
   return Array.from(sum, (char) => {
     if (char === TIMES) return "*";
     if (char === DIVIDE) return "/";

@@ -72,7 +72,11 @@ export function createCalculatorAppWindow(options: InProcessAppOptions): InProce
   const keypad = new KeypadLayer(model, microphone, (text) => ask(text));
 
   const showProblems = async (mode: CalculatorMode): Promise<void> => {
-    if (!problems.isOpen) app.stack.push(problems);
+    if (!problems.isOpen) {
+      app.stack.push(problems);
+      // Nothing to explain about a lone number, and it isn't about the problem before it.
+      if (!model.isEmpty && !model.problem) problems.clear();
+    }
     await problems.show(mode, model.problem);
   };
 
@@ -212,7 +216,7 @@ export function createCalculatorAppWindow(options: InProcessAppOptions): InProce
         return { ok: true, content: coordinator.lastResult?.detail || outcome.text };
       }
       app.stack.popIfTop((layer) => layer === problems);
-      const answer = await model.say(problem);
+      const answer = await model.say(problem, true);
       app.requestRender();
       return answer.ok ? { ok: true, content: answer.text } : { ok: false, error: answer.text };
     },

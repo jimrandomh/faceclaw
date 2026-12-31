@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { shellEnv, appLoader } = require('./helpers/shell-env.cjs');
 
-const { answerLocally, notationIn, questionAnswerer } = appLoader({})('apps/calculator/questions');
+const { answerLocally: askEngine, notationIn, questionAnswerer } = appLoader({})('apps/calculator/questions');
+const answerLocally = (question, usesDegrees) => askEngine(question, usesDegrees)?.text ?? null;
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
@@ -21,13 +22,22 @@ test('the engine answers what it is sure of, and keeps quiet otherwise', () => {
   }
 });
 
+test('inequalities, expressions and equations without an answer are answered too', () => {
+  for (const [question, answer] of Object.entries({
+    '2x + 3 > 7': 'x > 2', 'simplify 2x + 3x': '5*x', '2x - 3': '2*x - 3', 'x^2 + 1 = 0': 'No real solution', 'x^2 = 2': 'x = 1/2*sqrt(8),  x = (-1/2)*sqrt(8)',
+    '4! / 2!': '12', '52! / (5! * 47!)': '2598960', '0x = 5': 'No solution',
+  })) assert.equal(answerLocally(question, false), answer, question);
+  // Read as letters times each other, or with two unknowns: nothing it can be sure of.
+  for (const question of ['5 apples plus 3', '48 plus 15 percent tip divided by 2', 'x + y = 3']) assert.equal(answerLocally(question, false), null, question);
+});
+
 test('a model only puts the question as a sum, and is asked last', async () => {
   const asked = [];
   const answer = questionAnswerer(async (question) => { asked.push(question); return '```\n1000 * 1.05^3\n```'; }, () => false);
-  assert.equal(await answer('is 91 prime'), '91 is not prime');
+  assert.equal((await answer('is 91 prime')).text, '91 is not prime');
   assert.deepEqual(asked, []);
-  assert.equal(await answer('a thousand at five percent for three years'), '1000 * 1.05^3');
-  assert.equal(await questionAnswerer(async () => '3x = 12', () => false)('what times three is a dozen'), 'x = 4');
+  assert.deepEqual(await answer('a thousand at five percent for three years'), { text: '1000 * 1.05^3', reading: '1000 * 1.05^3', isSum: true });
+  assert.equal((await questionAnswerer(async () => '3x = 12', () => false)('what times three is a dozen')).text, 'x = 4');
   for (const reply of [null, '', 'none', 'None.', 'I am sorry, I cannot help with that.', `The answer is 5 ${'because '.repeat(30)}`]) {
     assert.equal(notationIn(reply), null, String(reply));
   }
@@ -173,19 +183,40 @@ test('a question it cannot read leaves the sum alone', async () => {
 });
 
 test('a late answer never lands on another sum', async () => {
-  const waiting = [];
+  const waiting = [], SUM = { text: '1000 * 1.05^3', reading: '1000 * 1.05^3', isSum: true };
   const { calculator, press, display } = model({ answer: () => new Promise((resolve) => waiting.push(resolve)) });
   let renders = 0;
   calculator.onChanged = () => { renders++; };
   const slow = calculator.say('a thousand at five percent for three years');
   press('7');
-  waiting[0]('1000 * 1.05^3');
+  waiting[0](SUM);
   await slow;
   assert.deepEqual([display(), renders], [['', '7'], 0]);
   const quick = calculator.say('a thousand at five percent for three years');
-  waiting[1]('1000 * 1.05^3');
-  assert.deepEqual(await quick, { ok: true, text: '1,157.625' });
+  waiting[1](SUM);
+  assert.deepEqual(await quick, { ok: true, text: '1,000 × 1.05³ → 1,157.625' });
   assert.deepEqual([display(), renders], [['1,000 × 1.05³ =', '1,157.625'], 1], 'how it was understood shows');
+});
+
+test('a question is one of its own, whatever was left unfinished', async () => {
+  const { calculator, press, display } = model();
+  press('45×');
+  void calculator.say('what is 15 percent of 240');
+  assert.deepEqual(display(), ['15% × 240 =', '36']);
+  void calculator.say("what's half of that");
+  assert.deepEqual(display(), ['0.5 × 36 =', '18'], 'but it can be about the answer');
+});
+
+test('an answer in words is never taken for a sum', async () => {
+  const answers = { 'how many times does 7 appear in pi': { text: '970 times', reading: '', isSum: false }, 'sine of 30': { text: '0.5', reading: 'sin(30) → 0.5', isSum: true } };
+  const { calculator, display } = model({ answer: async (question) => answers[question] });
+  await calculator.say('how many times does 7 appear in pi');
+  assert.deepEqual(display(), ['how many times does 7 appear in pi', '970 times']);
+  await calculator.say('2 plus 2');
+  assert.deepEqual(display(), ['2 + 2 =', '4']);
+  await calculator.say('sine of 30');
+  await calculator.say('times 4');
+  assert.deepEqual(display(), ['0.5 × 4 =', '2'], 'a number can be gone on from');
 });
 
 test('an answer that fails to come says so', async () => {
@@ -411,16 +442,22 @@ test('"graph it" and "explain it" open the other view from the keypad', async ()
 });
 
 test('the engine only gets sums it reads the same way', () => {
-  const { calculator, press } = model();
+  const { calculator, press, env } = model();
   const problemFor = (keys) => { press('C'); press(keys); return calculator.problem; };
   assert.equal(problemFor('45×12−9÷3'), '45*12-9/3');
   assert.equal(problemFor('1÷3=×3='), '(1/3)*3');
   assert.equal(problemFor('5×−3+'), '5*-3');
-  for (const keys of ['', '12', '200+10%']) assert.equal(problemFor(keys), null, keys);
-  void calculator.say('the square root of 9 plus 1');
-  assert.equal(calculator.problem, null);
-  void calculator.say('5 feet in cm');
-  assert.equal(calculator.problem, null);
+  for (const keys of ['', '12']) assert.equal(problemFor(keys), null, keys);
+  // The engine has no percentages of its own, so they are written out.
+  const { MathSession, parseCommand } = env.load('apps/calculator/math/session');
+  const engine = (problem) => new MathSession(false).execute(parseCommand(problem)).headline;
+  for (const [keys, answer] of [['200+10%', '220'], ['200−15%', '170'], ['64×25%', '16'], ['100+10%+10%', '121'], ['10%+15%', '1/4'], ['(100+100)+50%', '300'], ['50%', '1/2'], ['2×(80−25%)', '120']]) {
+    assert.equal(engine(problemFor(keys)), answer, keys);
+  }
+  for (const [text, answer] of [['the square root of 9 plus 1', '4'], ['the square root of 144', '12'], ['what percent of 80 is 20', '25'], ['5 feet in cm', '152.4'], ['20% off 80', '64']]) {
+    void calculator.say(text);
+    assert.equal(engine(calculator.problem), answer, text);
+  }
 });
 
 test('a touch on the phone presses what is there', async () => {
@@ -439,18 +476,51 @@ test('the assistant gets the answer, and the glasses show it', async () => {
   const c = opened();
   const { toolRegistry } = c.env.load('assistant/tool-registry');
   const calculate = (args) => toolRegistry.registrations.get('app.calculator.calculate').handler(args);
-  assert.deepEqual(await calculate({ problem: 'what is 15 percent of 240' }), { ok: true, content: '36' });
+  assert.deepEqual(await calculate({ problem: 'what is 15 percent of 240' }), { ok: true, content: '15% × 240 → 36' });
   assert.equal(c.answer(), '36');
   assert.deepEqual(await calculate({ problem: '5/0' }), { ok: false, error: "Can't divide by zero" });
-  assert.deepEqual(await calculate({ problem: '2x + 7 = 19' }), { ok: true, content: 'x = 6' });
+  assert.deepEqual(await calculate({ problem: '2x + 7 = 19' }), { ok: true, content: '2*x + 7 = 19  →  x = 6' });
   assert.equal((await calculate({ problem: 'explain it' })).ok, true);
   assert.equal(c.view(), 'CalculatorLayer');
-  assert.deepEqual(await calculate({ problem: '1+1' }), { ok: true, content: '2' });
+  assert.deepEqual(await calculate({ problem: '1+1' }), { ok: true, content: '1 + 1 → 2' });
   assert.equal(c.view(), 'keypad', 'the answer is in front');
   assert.equal((await calculate({ problem: ' ' })).ok, false);
   assert.equal((await calculate(null)).ok, false);
   c.app.window.close();
   assert.equal(toolRegistry.registrations.has('app.calculator.calculate'), false);
+});
+
+test('the assistant gets its own answer, whatever stands half entered on the keypad', async () => {
+  const c = opened();
+  const { toolRegistry } = c.env.load('assistant/tool-registry');
+  const calculate = async (problem) => (await toolRegistry.registrations.get('app.calculator.calculate').handler({ problem })).content;
+  const press = (keys) => { for (const key of keys) c.layer.model.press(key); };
+  for (const [keys, problem, content] of [
+    ['45×', '15 percent of 240', '15% × 240 → 36'], ['7+', '12 * 12', '12 × 12 → 144'], ['45×', '4! / 2!', '(4)!/2  →  12'], ['45×3', '-5 + 3', '−5 + 3 → −2'],
+    ['45×', 'how many times does 7 appear in pi', '7 appears 970 times in the first 10,000 digits of pi.'], ['45×', '5 feet in cm', '5 feet in cm → 152.4 cm'],
+  ]) {
+    press(['C', ...keys]);
+    assert.equal(await calculate(problem), content, `${problem} over ${keys}`);
+  }
+  assert.equal(await calculate('2 plus 2'), '2 + 2 → 4');
+  assert.equal(await calculate('times 3'), '4 × 3 → 12', 'a finished answer can be gone on from');
+  press('C45×3');
+  void calculate('times 2'); await settle();
+  assert.equal(c.answer(), 'Working on it', 'an unfinished one is not');
+});
+
+test('"explain it" is about what stands there, never about an older problem', async () => {
+  const c = opened();
+  const explained = async (...texts) => {
+    for (const text of texts) { c.app.window.receiveTextInput(text); await settle(); }
+    const text = c.problems().coordinator.hasProblem ? c.problems().coordinator.run('solve', '').text : null;
+    await c.arms('double-click');
+    return text;
+  };
+  assert.equal(await explained('2x + 7 = 19', 'explain it'), 'x = 6');
+  assert.equal(await explained('18 percent of 50', 'explain it'), '9');
+  assert.equal(await explained('70 kg in g', 'explain it'), '70000');
+  assert.equal(await explained('clear', '12', 'explain it'), null, 'a lone number');
 });
 
 test('everything it can show fits, in every size of window', async (t) => {
