@@ -4,11 +4,12 @@
  * it persists and its changes broadcast to every isolate. An unset value means
  * the default grouping; any edit persists the whole map, so clearing out the
  * defaults sticks. Folders exist only while at least one app is assigned to
- * them — there is no separate create/delete step.
+ * them — there is no separate create/delete step. Where they and the apps
+ * stand in the grid is in launcher-order.ts.
  */
 import { getStringSetting, setStringSetting } from "../../native/settings-store";
 
-const STORAGE_KEY = "launcher.folders";
+export const FOLDERS_STORAGE_KEY = "launcher.folders";
 
 /** The out-of-the-box grouping, applied only while the setting is unset. */
 const DEFAULT_ASSIGNMENTS: Record<string, string> = {
@@ -27,7 +28,7 @@ export const FOLDER_NAME_MAX_LENGTH = 24;
 
 /** appId -> folder name. Malformed stored JSON reads as "no folders". */
 export function getFolderAssignments(): Record<string, string> {
-  const raw = getStringSetting(STORAGE_KEY, "");
+  const raw = getStringSetting(FOLDERS_STORAGE_KEY, "");
   if (!raw) return { ...DEFAULT_ASSIGNMENTS };
   try {
     const parsed = JSON.parse(raw);
@@ -73,7 +74,7 @@ export function setAppFolder(appId: string, folder: string | null): void {
   } else {
     delete assignments[appId];
   }
-  setStringSetting(STORAGE_KEY, JSON.stringify(assignments));
+  setStringSetting(FOLDERS_STORAGE_KEY, JSON.stringify(assignments));
 }
 
 /** Move every app out of a folder. Returns how many apps were moved. */
@@ -87,37 +88,29 @@ export function disbandFolder(folder: string): number {
     }
   }
   if (moved > 0) {
-    setStringSetting(STORAGE_KEY, JSON.stringify(assignments));
+    setStringSetting(FOLDERS_STORAGE_KEY, JSON.stringify(assignments));
   }
   return moved;
 }
 
-/**
- * An unused name for a ring-created folder ("New folder", "New folder 2", …).
- * Ring input has no text entry, so new folders start with a generated name;
- * the assistant's folder tools can regroup the apps under a better one.
- */
-export function unusedNewFolderName(): string {
-  const existing = new Set(Array.from(getFolders().keys()).map((name) => name.toLowerCase()));
-  for (let i = 1; ; i++) {
-    const candidate = i === 1 ? "New folder" : `New folder ${i}`;
-    if (!existing.has(candidate.toLowerCase())) return candidate;
+/** Rename a folder; giving it another folder's name merges the two. */
+export function renameFolder(from: string, to: string): void {
+  const assignments = getFolderAssignments();
+  for (const appId of Object.keys(assignments)) {
+    if (assignments[appId] === from) assignments[appId] = to;
   }
+  setStringSetting(FOLDERS_STORAGE_KEY, JSON.stringify(assignments));
 }
 
 /**
  * Match an existing folder name case-insensitively (so "games" reuses
  * "Games" instead of creating a near-duplicate), else the trimmed input.
+ * A folder being renamed is not its own match, so its case can be corrected.
  */
-export function resolveFolderName(input: string): string {
+export function resolveFolderName(input: string, renaming?: string): string {
   const trimmed = input.trim();
   for (const name of getFolders().keys()) {
-    if (name.toLowerCase() === trimmed.toLowerCase()) return name;
+    if (name !== renaming && name.toLowerCase() === trimmed.toLowerCase()) return name;
   }
   return trimmed;
-}
-
-/** Raw stored value, for cheap change detection by the launcher window. */
-export function getFolderStateFingerprint(): string {
-  return getStringSetting(STORAGE_KEY, "");
 }

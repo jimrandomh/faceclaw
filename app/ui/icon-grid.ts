@@ -44,6 +44,10 @@ const SCROLLBAR_GUTTER = 5;
 const SCROLLBAR_WIDTH = 3;
 /** How far a grid row's highlight (band or cell) is inset from the row's top and bottom. */
 const HIGHLIGHT_INSET_Y = 2;
+/** How far a lifted cell stands above the others in its row, which is no further than the row's top. */
+const LIFT_Y = HIGHLIGHT_INSET_Y;
+/** A lifted cell's outline: brighter than a selection's (MENU_HIGHLIGHT_STROKE). */
+const LIFTED_STROKE = 170;
 
 export type IconGridCell = {
   label: string;
@@ -56,6 +60,8 @@ export type IconGridCell = {
   icon?: GrayImage | null;
   /** Label brightness. Default 210. */
   labelValue?: number;
+  /** Picked up to be moved: while selected, the cell stands raised above its place in the grid. */
+  lifted?: boolean;
 };
 
 export type IconGridOptions<T> = {
@@ -116,7 +122,10 @@ function rowsBox(box: MenuBox, scrollbar: boolean): MenuBox {
  * selected for highlight motion: a flat item index, or -1 - row for a
  * row-mode band.
  */
-type Highlight = { key: number; x: number; y: number; width: number; height: number; radius: number };
+type Highlight = { key: number; x: number; y: number; width: number; height: number; radius: number; lifted?: boolean };
+
+/** An item moved among the others, by flat index: each one it passed made room by one place. */
+type ItemMove = { from: number; to: number; /** The highlight slide showing it. */ token?: number };
 
 /**
  * An icon grid: items laid out as labeled icons in fixed-width columns, with
@@ -166,6 +175,7 @@ export class IconGrid<T> {
   private layout: GridLayout | null = null;
   private readonly highlightMotion = new MenuHighlightMotion();
   private readonly scrollMotion = new MenuScrollMotion();
+  private itemMove: ItemMove | null = null;
 
   constructor(private readonly options: IconGridOptions<T>) {}
 
@@ -204,6 +214,25 @@ export class IconGrid<T> {
     if (rowIndex < 0) return;
     this.selectedRow = rowIndex;
     this.selectedCol = index - rows[rowIndex]!.firstIndex;
+  }
+
+  /** selectIndex as a navigation step: selects the item alone, and the next paint slides the highlight to it. */
+  protected stepTo(index: number): void {
+    const from = this.selectionKey(this.buildRows());
+    this.itemMove = null;
+    this.mode = "item";
+    this.selectIndex(index);
+    this.moved(from);
+  }
+
+  /**
+   * The selected item went from one flat index to another; `items` already
+   * gives the new order. Selects it there, and the next paint slides it and
+   * the items it passed.
+   */
+  protected itemMoved(from: number, to: number): void {
+    this.stepTo(to);
+    this.itemMove = { from, to };
   }
 
   /**
@@ -274,7 +303,12 @@ export class IconGrid<T> {
       const y = rowTop(layout, rowIndex);
       if (y >= bottom) break;
       if (highlight && rowIndex === this.selectedRow) {
-        drawSelectionHighlight(image, highlight.x, highlight.y, highlight.width, highlight.height, focused, highlight.radius);
+        if (highlight.lifted) {
+          image.fillRoundedRect(highlight.x, highlight.y, highlight.width, highlight.height, MENU_HIGHLIGHT_FILL, highlight.radius);
+          image.drawRoundedRect(highlight.x, highlight.y, highlight.width, highlight.height, LIFTED_STROKE, highlight.radius);
+        } else {
+          drawSelectionHighlight(image, highlight.x, highlight.y, highlight.width, highlight.height, focused, highlight.radius);
+        }
       }
       this.drawRow(image, rows[rowIndex]!, rowIndex, box.x, y, layout, font, bottom);
     }
@@ -392,8 +426,9 @@ export class IconGrid<T> {
     }
     const insetY = HIGHLIGHT_INSET_Y;
     if (this.mode === "item" || (!focused && shell.lastInputWasWatch())) {
-      return { key: row.firstIndex + this.selectedCol, x: Math.round(box.x + this.selectedCol * colW) + 6, y: y + insetY,
-        width: Math.round(colW) - 12, height: rowH - 2 * insetY, radius: 6 };
+      const lifted = this.mode === "item" && this.options.describe(row.items[this.selectedCol]!, true).lifted;
+      return { key: row.firstIndex + this.selectedCol, x: Math.round(box.x + this.selectedCol * colW) + 6,
+        y: y + insetY - (lifted ? LIFT_Y : 0), width: Math.round(colW) - 12, height: rowH - 2 * insetY, radius: 6, lifted };
     }
     return { key: -1 - this.selectedRow, x: box.x, y: y + insetY, width: box.width, height: rowH - 2 * insetY, radius: 6 };
   }
@@ -402,9 +437,10 @@ export class IconGrid<T> {
    * Draw one row's icons and labels (not the highlight) with its top at y.
    * A row crossing `clipBottom` goes through a scratch image cut off there,
    * so the static peeking row matches an animation's clipped frames.
+   * Cells whose flat index `skips` accepts are left out.
    */
   private drawRow(target: GrayImage, row: GridRow<T>, rowIndex: number, x0: number, y: number,
-      layout: GridLayout, font: UiFont, clipBottom?: number): void {
+      layout: GridLayout, font: UiFont, clipBottom?: number, skips?: (index: number) => boolean): void {
     const { rowH, colW } = layout;
     if (clipBottom !== undefined && y + rowH > clipBottom) {
       const scratch = new GrayImage(layout.box.width, rowH);
@@ -419,20 +455,27 @@ export class IconGrid<T> {
       target.drawText(font, x0 + WIDE_TEXT_X, y + wideTextOffset(rowH, font), truncateText(font, label, width), labelValue);
       return;
     }
-    const blockTop = y + iconBlockOffset(rowH, font);
-    const iconSize = iconGridIconSize();
     for (let col = 0; col < row.items.length; col++) {
-      const cell = this.options.describe(row.items[col]!, rowSelected && this.mode === "item" && col === this.selectedCol);
-      const centerX = x0 + col * colW + colW / 2;
-      if (cell.icon) {
-        const icon = cell.icon;
-        target.drawImage(icon, Math.round(centerX - icon.width / 2),
-          Math.round(blockTop + Math.max(0, (iconSize - icon.height) / 2)));
-      }
-      const label = truncateText(font, cell.label, colW - 8);
-      target.drawText(font, Math.round(centerX - font.measureText(label) / 2), Math.round(blockTop + iconSize + LABEL_GAP),
-        label, cell.labelValue ?? DEFAULT_LABEL_VALUE);
+      if (skips?.(row.firstIndex + col)) continue;
+      const selected = rowSelected && this.mode === "item" && col === this.selectedCol;
+      this.drawCell(target, row.items[col]!, selected, x0 + col * colW + colW / 2, y, layout, font);
     }
+  }
+
+  /** Draw one cell's icon and label, centered on `centerX` in a row with its top at y. */
+  private drawCell(target: GrayImage, item: T, selected: boolean, centerX: number, y: number, layout: GridLayout, font: UiFont): void {
+    const { rowH, colW } = layout;
+    const cell = this.options.describe(item, selected);
+    const iconSize = iconGridIconSize();
+    const blockTop = y + iconBlockOffset(rowH, font) - (selected && cell.lifted ? LIFT_Y : 0);
+    if (cell.icon) {
+      const icon = cell.icon;
+      target.drawImage(icon, Math.round(centerX - icon.width / 2),
+        Math.round(blockTop + Math.max(0, (iconSize - icon.height) / 2)));
+    }
+    const label = truncateText(font, cell.label, colW - 8);
+    target.drawText(font, Math.round(centerX - font.measureText(label) / 2), Math.round(blockTop + iconSize + LABEL_GAP),
+      label, cell.labelValue ?? DEFAULT_LABEL_VALUE);
   }
 
   /**
@@ -447,6 +490,9 @@ export class IconGrid<T> {
     const slide = highlight
       ? this.highlightMotion.paint(highlight.key, scrollOffset, highlight.x, highlight.y, highlight.width, highlight.height, now, !!scroll)
       : undefined;
+    // A move shows for as long as the slide it began with.
+    if (this.itemMove && slide) this.itemMove.token ??= slide.token;
+    if (!slide || this.itemMove?.token !== slide.token) this.itemMove = null;
     if (!animate) {
       this.scrollMotion.cancel();
       this.highlightMotion.cancel();
@@ -473,11 +519,13 @@ export class IconGrid<T> {
   private motionList(rows: readonly GridRow<T>[], layout: GridLayout, font: UiFont, focused: boolean,
       highlight: Highlight | null, clip: ListClip, scroll: MenuScrollAnimation | undefined,
       slide: MenuHighlightAnimation | undefined): DisplayList | null {
-    const { box, rowH, lead, scrollOffset } = layout;
+    const { box, rowH, colW, lead, scrollOffset } = layout;
     const offsets = scroll ? [scroll.from, scroll.to, scroll.peak ?? scroll.to] : [scrollOffset];
     const firstRow = Math.max(0, Math.floor((Math.min(...offsets) - lead) / rowH));
     const lastRow = Math.min(rows.length, Math.ceil((Math.max(...offsets) + box.height - lead) / rowH));
-    const drawn = this.replayContent(rows, layout, font, firstRow, lastRow);
+    const move = this.itemMove;
+    const isMoving = (index: number) => move !== null && index >= Math.min(move.from, move.to) && index <= Math.max(move.from, move.to);
+    const drawn = this.replayContent(rows, layout, font, firstRow, lastRow, isMoving);
     if (!drawn) return null;
     const { image: content, replay } = drawn;
 
@@ -485,13 +533,18 @@ export class IconGrid<T> {
     const timeline = scroll && (!slide || scroll.startedAt >= slide.startedAt) ? scroll : slide!;
     const offset = scroll ? scrollOffsetExpression(scroll, timeline.startedAt) : E.i32(scrollOffset);
     const calls: ListCall[] = [{ op: DrawOp.CLEAR, color: 0, clip }];
+    // What slides on the screen as the selection does, resting at `rest`.
+    const slidingY = (rest: number) => {
+      const y = slidingCoordinate(rest, slide?.dy ?? 0, slide, timeline.startedAt);
+      // A bounce carries it with its row.
+      return scroll?.peak !== undefined ? y.add(E.i32(scroll.to)).sub(offset) : y;
+    };
     if (highlight) {
-      let y = slidingCoordinate(highlight.y - box.y, slide?.dy ?? 0, slide, timeline.startedAt);
-      // A bounce carries the highlight with its row.
-      if (scroll?.peak !== undefined) y = y.add(E.i32(scroll.to)).sub(offset);
+      const y = slidingY(highlight.y - box.y);
       const x = slidingCoordinate(highlight.x - box.x, slide?.dx ?? 0, slide, timeline.startedAt);
       const rect = { op: DrawOp.ROUNDED_RECT, y, height: highlight.height, radius: highlight.radius,
-        background: focused ? highlightLevel(MENU_HIGHLIGHT_FILL) : 0, border: highlightLevel(MENU_HIGHLIGHT_STROKE) } as const;
+        background: focused || highlight.lifted ? highlightLevel(MENU_HIGHLIGHT_FILL) : 0,
+        border: highlightLevel(highlight.lifted ? LIFTED_STROKE : MENU_HIGHLIGHT_STROKE) } as const;
       if (slide?.dw) {
         // Rounded rects have fixed widths. Slide two full bands by their
         // outer edges and clip them where they meet, preserving both ends'
@@ -510,6 +563,29 @@ export class IconGrid<T> {
     // Without a scroll the rows stay put; a literal keeps every compiled call small.
     const rowsY = scroll ? E.i32(lead + firstRow * rowH).sub(offset) : lead + firstRow * rowH - scrollOffset;
     calls.push({ op: DrawOp.DRAWS, x: 0, y: rowsY, records: replay.records, count: replay.count, source: content, clip });
+    if (move && slide) {
+      const step = move.from < move.to ? 1 : -1;
+      const placeOf = (index: number) => {
+        const rowIndex = rows.findIndex((row) => index < row.firstIndex + rowLength(row));
+        const col = index - rows[rowIndex]!.firstIndex;
+        return { row: rows[rowIndex]!, col, x: Math.round(col * colW), y: rowIndex * rowH };
+      };
+      // The moved item last, over the ones it passes.
+      for (let index = move.from; index !== move.to + step; index += step) {
+        const isMoved = index === move.to;
+        const place = placeOf(index), before = placeOf(isMoved ? move.from : index + step);
+        if (place.row.kind !== "cells") return null;
+        const image = new GrayImage(Math.ceil(colW), rowH);
+        // Centered as in its row, to the pixel.
+        this.drawCell(image, place.row.items[place.col]!, isMoved, place.col * colW + colW / 2 - place.x, 0, layout, font);
+        const draws = encodeReplayDraws(image.draws);
+        if (!draws) return null;
+        const x = slidingCoordinate(place.x, isMoved ? slide.dx : before.x - place.x, slide, timeline.startedAt);
+        const y = isMoved ? slidingY(lead + place.y - scrollOffset)
+          : slidingCoordinate(lead + place.y, before.y - place.y, slide, timeline.startedAt).sub(offset);
+        calls.push({ op: DrawOp.DRAWS, x, y, records: draws.records, count: draws.count, source: image, clip });
+      }
+    }
     return { resources: [], timeline: { token: timeline.token, startedAt: timeline.startedAt }, calls };
   }
 
@@ -518,12 +594,13 @@ export class IconGrid<T> {
    * image of their own, with the same draws encoded for replay on the
    * glasses. Null when they hold anything that can't be replayed.
    */
-  private replayContent(rows: readonly GridRow<T>[], layout: GridLayout, font: UiFont, firstRow: number, lastRow: number):
+  private replayContent(rows: readonly GridRow<T>[], layout: GridLayout, font: UiFont, firstRow: number, lastRow: number,
+      skips?: (index: number) => boolean):
       { image: GrayImage; replay: { records: Uint8Array; count: number } } | null {
     const { box, rowH } = layout;
     const image = new GrayImage(box.width, Math.max(1, (lastRow - firstRow) * rowH));
     for (let rowIndex = firstRow; rowIndex < lastRow; rowIndex++) {
-      this.drawRow(image, rows[rowIndex]!, rowIndex, 0, (rowIndex - firstRow) * rowH, layout, font);
+      this.drawRow(image, rows[rowIndex]!, rowIndex, 0, (rowIndex - firstRow) * rowH, layout, font, undefined, skips);
     }
     if (image.pixels.some((value) => value !== 0)) return null;
     const replay = encodeReplayDraws(image.draws);
@@ -675,7 +752,7 @@ export class IconGrid<T> {
   }
 
   /** Navigation past an end: overshoot a little and come back, as menus do. */
-  private bounce(delta: -1 | 1): void {
+  protected bounce(delta: -1 | 1): void {
     const rowH = this.layout?.rowH;
     if (!rowH) return;
     this.scrollMotion.bounce(delta * Math.min(MAX_BOUNCE, Math.round(rowH * BOUNCE_FRACTION)));

@@ -88,17 +88,19 @@ function stubFont() {
   return font;
 }
 
-function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, watch = false } = {}) {
+function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', app05: 'AAA' }, order, watch = false } = {}) {
   const clock = { now: 1000 };
   const font = stubFont();
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
+  if (order) settings.set('launcher.order', JSON.stringify(order));
   const listeners = [];
-  const state = { replayable: true, launched: [], yielded: 0, renders: 0, stack: null };
+  const state = { replayable: true, launched: [], yielded: 0, voice: 0, renders: 0, stack: null, focused: true, appReads: 0 };
   const store = {
     getStringSetting: (key, fallback) => settings.get(key) ?? fallback,
     setStringSetting: (key, value) => { settings.set(key, value); for (const listener of [...listeners]) listener(); },
   };
-  const shell = { shell: { yieldFocusToSidebar: () => { state.yielded++; }, lastInputWasWatch: () => watch } };
+  const shell = { shell: { yieldFocusToSidebar: () => { state.yielded++; }, lastInputWasWatch: () => watch,
+    startVoiceInput: () => { state.voice++; return true; } } };
   const glyphWire = { encodeReplayDraws: (draws) => state.replayable ? { records: new Uint8Array(0), count: draws.length } : null };
   const fonts = { getDefaultSmallFont: () => font };
   const mocks = {
@@ -108,7 +110,6 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../ui/shell/shell': shell, './shell/shell': shell,
     '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480, isRayNeoIoConfigured: () => false },
     '../native/frame-timings': { spanCurrent: (_name, fn) => fn() },
-    '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
     './dashboard-settings': { watchCrownStepsIconsSetting: { get: () => false } },
   };
@@ -125,10 +126,11 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     return icons.get(name);
   } };
   mocks['../../ui/shell/in-process-window'] = { createInProcessWindow: (options) => {
-    const stack = new LayerStack(options.baseLayer, { requestRender() {} }, { width: WIDTH, height: HEIGHT }, () => true);
+    const stack = new LayerStack(options.baseLayer, { requestRender() {} }, { width: WIDTH, height: HEIGHT }, () => state.focused);
     state.stack = stack;
     state.menuItems = options.menuItems;
-    return { window: { windowId: options.windowId }, stack, requestRender: () => { state.renders++; } };
+    state.window = { windowId: options.windowId };
+    return { window: state.window, stack, requestRender: () => { state.renders++; } };
   } };
   const { createLauncherWindow } = load('app/apps/launcher/launcher-app.ts');
   const { flattenPlanesWithDraws } = load('app/graphics/plane.ts');
@@ -136,7 +138,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
   const folderStore = load('app/apps/launcher/launcher-folders.ts');
   const apps = Array.from({ length: 12 }, (_, i) => ({ appId: `app${String(i).padStart(2, '0')}`, label: `App${String(i).padStart(2, '0')}`, icon: 'box' }));
   createLauncherWindow({
-    actions: {}, apps: () => apps, launchApp: async (appId) => { state.launched.push(appId); }, uninstallApp: async () => {},
+    actions: {}, apps: () => { state.appReads++; return apps; }, launchApp: async (appId) => { state.launched.push(appId); }, uninstallApp: async () => {},
     submitFrame: async () => {}, setSurfaceVisible: () => {},
   });
   const stack = state.stack;
@@ -168,7 +170,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     await input(ring('scroll-up'), at);
     await input(ring('click'), at);
   };
-  return { state, stack, paint, shown, plane, input, openFolder, clock, DrawOp, folderStore, listeners };
+  return { state, stack, paint, shown, plane, input, openFolder, clock, DrawOp, folderStore, listeners, settings, load };
 }
 
 /** The bounds of the folder panel in a frame: where its one-pixel border (gray 72) is. */
@@ -344,7 +346,7 @@ test('a folder emptied from elsewhere closes; the context menu follows the folde
   l.paint(3000);
   assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), [], 'a row of the folder is not one app');
   await l.input(ring('click'), 3000);
-  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder']);
+  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move', 'Move to folder']);
   l.folderStore.setAppFolder('app03', null);
   assert.equal(l.stack.isAtBase(), false, 'two apps left');
   l.folderStore.setAppFolder('app04', null);
@@ -381,8 +383,362 @@ test('the watch lands on a single app in a folder, and left from its first colum
   await l.input(watch('click'), 2000); // the first cell: the folder
   assert.equal(l.stack.isAtBase(), false);
   l.paint(2000);
-  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move to folder'], 'one app is selected at once');
+  assert.deepEqual(Array.from(l.state.menuItems(), (item) => item.label), ['Move', 'Move to folder'], 'one app is selected at once');
   await l.input(watch('swipe-left'), 3000);
   assert.equal(l.stack.isAtBase(), true);
   assert.equal(l.state.yielded, 0);
+});
+
+// ---- arranging the grid ------------------------------------------------
+
+/** The launcher with the layers a test arranges it through; `source` is the device its steps come from. */
+function arranger(source, options) {
+  const l = launcher({ ...options, watch: source === 'watch' });
+  let at = 1000;
+  l.paint(at);
+  const top = l.stack.layers[0];
+  const grid = () => l.stack.layers.findLast((layer) => layer.grid).grid;
+  const labels = () => Array.from(grid().cells(), (cell) => cell.label);
+  const menu = () => l.stack.layers.at(-1).items;
+  const rows = () => Array.from(l.state.menuItems(), (item) => item.label);
+  const step = async (...types) => { for (const type of types) { await l.input({ type, source }, at += 1000); l.paint(at); } };
+  /** Pick a row of the context menu, or of the menu that opened from it. */
+  const pick = async (label) => {
+    const inContextMenu = !menu();
+    if (inContextMenu) l.stack.push({ paint: (_ctx, below) => below(), handleInput() {} });
+    const items = Array.from(inContextMenu ? l.state.menuItems() : menu());
+    const item = items.find((entry) => entry.label === label);
+    assert.ok(item, `${label} is in ${items.map((entry) => entry.label)}`);
+    await item.onSelect({ stack: l.stack });
+    l.paint(at += 1000);
+  };
+  const goTo = (label) => { grid().enterItemMode(); grid().selectIndex(labels().indexOf(label)); };
+  const stored = (key) => JSON.parse(l.settings.get(key) || 'null');
+  return { ...l, top, grid, labels, menu, rows, step, pick, goTo, stored, at: () => at, selected: () => grid().selectedItem?.label };
+}
+
+const DEVICES = [['ring', 'scroll-down', 'scroll-up'], ['right-arm', 'scroll-down', 'scroll-up'],
+  ['watch', 'swipe-right', 'swipe-left'], ['watch', 'scroll-down', 'scroll-up']];
+const NO_FOLDERS = { folders: {} };
+
+for (const [source, next, previous] of DEVICES) {
+  test(`${source} (${next}): an app is moved a place at a time, put down with a click and left alone by a double-click`, async () => {
+    const a = arranger(source, NO_FOLDERS);
+    a.goTo('App01');
+    await a.pick('Move');
+    assert.deepEqual(a.rows(), ['Place here', 'Cancel move']);
+    await a.step(next, next);
+    assert.deepEqual(a.labels().slice(0, 5), ['App00', 'App02', 'App03', 'App01', 'App04'], 'the others make room');
+    assert.equal(a.settings.get('launcher.order'), undefined, 'nothing is saved until it is put down');
+    await a.step(previous, 'click');
+    assert.deepEqual(a.labels().slice(0, 4), ['App00', 'App02', 'App01', 'App03']);
+    assert.deepEqual(a.stored('launcher.order').slice(0, 4), ['app00', 'app02', 'app01', 'app03']);
+    assert.equal(a.selected(), 'App01');
+    assert.deepEqual(a.state.launched, []);
+
+    await a.pick('Move');
+    await a.step(next, next, 'double-click');
+    assert.deepEqual(a.labels().slice(0, 4), ['App00', 'App02', 'App01', 'App03'], 'cancelled');
+    assert.equal(a.selected(), 'App01');
+    assert.equal(a.state.yielded, 0);
+  });
+
+  test(`${source} (${next}): an app goes into the folder it is moved onto, or past it`, async () => {
+    const a = arranger(source, { folders: { app05: 'Box' }, order: ['app00', 'folder:Box', 'app01'] });
+    a.goTo('App00');
+    await a.pick('Move');
+    await a.step(next);
+    assert.deepEqual(a.labels().slice(0, 3), ['App00', 'Box', 'App01'], 'over the folder nothing moves');
+    assert.equal(a.grid().carried.into.label, 'Box');
+    await a.step(previous);
+    assert.equal(a.grid().carried.into, null, 'and back');
+    await a.step(next, next);
+    assert.deepEqual(a.labels().slice(0, 3), ['Box', 'App00', 'App01'], 'on again goes past');
+    await a.step(previous, 'click');
+    assert.deepEqual(a.stored('launcher.folders'), { app05: 'Box', app00: 'Box' });
+    assert.equal(a.selected(), 'Box');
+  });
+}
+
+test('the watch moves by rows too, onto the last place of a shorter row, and stops at the ends', async () => {
+  const a = arranger('watch', NO_FOLDERS); // rows of 5, 5 and 2
+  a.goTo('App04');
+  await a.pick('Move');
+  await a.step('swipe-down');
+  assert.equal(a.labels().indexOf('App04'), 9);
+  await a.step('swipe-down');
+  assert.equal(a.labels().indexOf('App04'), 11);
+  await a.step('swipe-down', 'swipe-right');
+  assert.equal(a.labels().indexOf('App04'), 11);
+  await a.step('swipe-up', 'swipe-up', 'swipe-left', 'swipe-left', 'swipe-up');
+  assert.equal(a.labels().indexOf('App04'), 0, 'left stops at the first place instead of leaving the launcher');
+  assert.ok(a.grid().carried);
+  assert.equal(a.state.yielded, 0);
+});
+
+test('a folder is moved among the others, never into one, and the apps in it have an order of their own', async () => {
+  const a = arranger('ring', { folders: { app03: 'One', app04: 'One', app05: 'Two' }, order: ['folder:One', 'folder:Two'] });
+  a.goTo('One');
+  assert.deepEqual(a.rows(), ['Move', 'Rename', 'Choose apps', 'Ungroup', 'Sort A to Z']);
+  await a.pick('Move');
+  await a.step('scroll-down', 'click');
+  assert.deepEqual(a.labels().slice(0, 2), ['Two', 'One']);
+  await a.step('click'); // open it
+  assert.deepEqual(a.labels(), ['App03', 'App04']);
+  a.goTo('App04');
+  await a.pick('Move');
+  await a.step('scroll-up', 'click');
+  assert.deepEqual(a.labels(), ['App04', 'App03']);
+  assert.equal(a.stack.isAtBase(), false, 'still in the folder');
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'One', app04: 'One', app05: 'Two' });
+});
+
+test('a new folder is named, filled and undone in one go; it stands where its first app did', async () => {
+  const a = arranger('ring', { ...NO_FOLDERS, order: ['app02', 'app00'] });
+  const arranged = a.labels();
+  a.goTo('App00');
+  await a.pick('Move to folder');
+  await a.pick('New folder');
+  await a.pick('Travel');
+  assert.deepEqual(a.menu().slice(0, 2).map((item) => item.label), ['App00', 'App02'], 'its own app first');
+  await a.pick('App07');
+  a.stack.pop();
+  assert.deepEqual(a.stored('launcher.folders'), { app00: 'Travel', app07: 'Travel' });
+  assert.deepEqual(a.labels().slice(0, 3), ['App02', 'Travel', 'App01']);
+  assert.equal(a.selected(), 'Travel');
+  await a.pick('Undo');
+  assert.deepEqual(a.labels(), arranged);
+  assert.ok(!a.rows().includes('Undo'), 'nothing left to undo');
+});
+
+test('choosing apps: one from another folder goes back there when switched off again', async () => {
+  const a = arranger('ring', { folders: { app03: 'One', app05: 'Two' } });
+  a.goTo('One');
+  await a.pick('Choose apps');
+  const last = a.menu().at(-1).label;
+  assert.equal(last, 'App05 (Two)');
+  await a.pick(last);
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'One', app05: 'One' });
+  await a.pick(last);
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'One', app05: 'Two' });
+});
+
+test('rename and ungroup keep the place; an app taken out stands beside its folder', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['app01', 'folder:Box', 'app00'] });
+  a.goTo('Box');
+  await a.pick('Rename');
+  await a.pick('Work');
+  assert.deepEqual(a.labels().slice(0, 3), ['App01', 'Work', 'App00']);
+  assert.equal(a.selected(), 'Work');
+  await a.step('click');
+  a.goTo('App04');
+  await a.pick('Move to folder');
+  await a.pick('Remove from folder');
+  await a.step('double-click', 'double-click');
+  assert.deepEqual(a.labels().slice(0, 4), ['App01', 'App04', 'Work', 'App00']);
+  a.goTo('Work');
+  await a.pick('Ungroup');
+  assert.deepEqual(a.stored('launcher.folders'), {});
+  for (let i = 0; i < 3; i++) await a.pick('Undo');
+  assert.deepEqual(a.labels().slice(0, 3), ['App01', 'Box', 'App00']);
+});
+
+test('renaming a folder to the name it has keeps its place, and the case of its letters can be corrected', async () => {
+  const order = ['app01', 'folder:Road trip', 'app00'];
+  const a = arranger('ring', { folders: { app03: 'Road trip', app05: 'Work' }, order });
+  const rename = async (name) => {
+    a.goTo(a.labels().find((label) => label.toLowerCase() === 'road trip'));
+    await a.pick('Rename');
+    a.state.window.receiveTextInput(name);
+  };
+  await rename('road trip');
+  assert.deepEqual(a.stored('launcher.order'), order);
+  assert.ok(!a.rows().includes('Undo'), 'nothing changed');
+  await rename('road Trip');
+  assert.deepEqual(a.stored('launcher.order'), ['app01', 'folder:Road Trip', 'app00']);
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'Road Trip', app05: 'Work' });
+  assert.equal(a.selected(), 'Road Trip');
+  await rename('work');
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'Work', app05: 'Work' }, 'the name of another folder still means that one');
+});
+
+test('while an app in an open folder is moved, a touch anywhere is left to be the click that puts it down', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  a.goTo('Box');
+  await a.step('click');
+  const panel = panelRect(a.paint(50000));
+  a.goTo('App04');
+  await a.pick('Move');
+  await a.step('scroll-up');
+  a.paint(51000);
+  for (const [x, y] of [[panel.x - 5, panel.y + 10], [panel.x + 40, panel.y + panel.height - 40]]) {
+    assert.equal(await a.stack.hitTest(x, y), false);
+    assert.equal(a.stack.isAtBase(), false, 'the folder stays open');
+    assert.equal(a.grid().carried.cell.label, 'App04');
+  }
+  await a.step('click');
+  assert.deepEqual(a.labels(), ['App04', 'App03']);
+});
+
+test('every menu that arranges the launcher is one that tap-then-hold does not open the context menu over', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box' } });
+  const { isWindowMenuLayer } = a.load('app/ui/window-menu.ts');
+  const open = async (label, ...rows) => {
+    a.goTo(label);
+    for (const row of rows) await a.pick(row);
+    assert.ok(a.stack.topMatches(isWindowMenuLayer), rows.join(' > '));
+    a.stack.clearToBase();
+  };
+  await open('Box', 'Choose apps');
+  await open('Box', 'Rename');
+  await open('App00', 'Move to folder');
+  await open('App00', 'Move to folder', 'New folder');
+  await open('App00', 'Move to folder', 'New folder', 'Travel');
+});
+
+test('undo and Sort A to Z keep the same app or folder selected, in the top grid and in an open folder', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  a.goTo('App00');
+  await a.pick('Move');
+  await a.step('scroll-down', 'scroll-down', 'click');
+  await a.pick('Undo');
+  assert.equal(a.selected(), 'App00');
+  a.goTo('Box');
+  await a.pick('Move');
+  await a.step('scroll-down', 'scroll-down', 'click');
+  await a.step('click');
+  a.goTo('App03');
+  await a.pick('Undo');
+  assert.equal(a.selected(), 'App03');
+  await a.step('double-click', 'double-click');
+  assert.equal(a.selected(), 'Box', 'where the folder was closed');
+  await a.pick('Sort A to Z');
+  assert.equal(a.selected(), 'Box');
+});
+
+test('a folder name can be spoken or typed, and only while one is asked for', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box' } });
+  assert.equal(a.state.window.receiveTextInput, undefined);
+  a.goTo('App00');
+  await a.pick('Move to folder');
+  await a.pick('New folder');
+  await a.pick('Say a name');
+  assert.equal(a.state.voice, 1);
+  a.state.window.receiveTextInput(' ... ');
+  assert.ok(a.state.window.receiveTextInput, 'nothing said, still asking');
+  a.state.window.receiveTextInput('my  road trip.');
+  assert.equal(a.state.window.receiveTextInput, undefined);
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'Box', app00: 'My road trip' });
+  a.stack.pop();
+  a.goTo('App01');
+  await a.pick('Move to folder');
+  await a.pick('New folder');
+  a.state.window.receiveTextInput('box');
+  assert.equal(a.stored('launcher.folders').app01, 'Box', 'the name of one there is means that one');
+});
+
+test('undo steps aside once something else changed the grid; Sort A to Z drops the arrangement', async () => {
+  const a = arranger('ring', NO_FOLDERS);
+  a.goTo('App00');
+  await a.pick('Move');
+  await a.step('scroll-down', 'click');
+  assert.ok(a.rows().includes('Undo'));
+  a.folderStore.setAppFolder('app09', 'Box');
+  assert.ok(!a.rows().includes('Undo'));
+  await a.pick('Sort A to Z');
+  assert.equal(a.labels()[0], 'App00');
+  assert.ok(!a.rows().includes('Sort A to Z'));
+  await a.pick('Undo');
+  assert.equal(a.labels()[0], 'App01');
+});
+
+test('leaving the launcher, or the app going away, ends a move without a trace', async () => {
+  const a = arranger('ring', NO_FOLDERS);
+  a.goTo('App00');
+  await a.pick('Move');
+  await a.step('scroll-down');
+  a.top.onFocus(null);
+  assert.equal(a.grid().carried, null);
+  assert.equal(a.labels()[0], 'App00');
+  a.goTo('App00');
+  await a.pick('Move');
+  a.folderStore.setAppFolder('app00', 'Box');
+  assert.equal(a.grid().carried, null);
+  await a.step('scroll-down', 'click');
+  assert.deepEqual(a.stored('launcher.folders'), { app00: 'Box' });
+  assert.equal(a.settings.get('launcher.order'), undefined);
+});
+
+test('a move ends as soon as input goes elsewhere, but not under something the shell shows over the launcher', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  const moves = async (label) => {
+    a.goTo(label);
+    await a.pick('Move');
+    await a.step('scroll-down');
+    a.state.focused = true;
+    a.state.window.setInputFocus(false); // a notification, say
+    assert.ok(a.grid().carried);
+    a.state.focused = false; // the app switcher, or the screen going off
+    const { renders } = a.state;
+    a.state.window.setInputFocus(false);
+    assert.equal(a.grid().carried, null);
+    assert.equal(a.state.renders, renders + 1, 'and the line about it goes');
+    a.state.window.setInputFocus(false);
+    assert.equal(a.state.renders, renders + 1);
+    a.state.focused = true;
+  };
+  await moves('App00');
+  a.goTo('Box');
+  await a.step('click');
+  await moves('App03');
+  assert.deepEqual(a.stored('launcher.order'), ['folder:Box']);
+});
+
+test('a grid at rest is not sorted again to see that nothing is moved', () => {
+  const l = launcher();
+  l.state.appReads = 0;
+  assert.equal(l.stack.layers[0].grid.carried, null);
+  assert.equal(l.state.appReads, 0);
+});
+
+test('a moved app and those it passes slide: first frame the grid as it was, last frame the grid as it is', async () => {
+  const l = arranger('ring', NO_FOLDERS);
+  l.goTo('App04');
+  await l.pick('Move');
+  const before = l.shown(l.paint(50000), 50000);
+  await l.input(ring('scroll-down'), 51000); // onto the next row
+  const moving = l.paint(51000);
+  assert.equal(moving.lists.length, 1);
+  const settled = l.paint(51000 + MENU_HIGHLIGHT_DURATION_MS);
+  assert.equal(settled.lists.length, 0);
+  const after = l.shown(settled, 51000 + MENU_HIGHLIGHT_DURATION_MS);
+  assert.notDeepEqual(before, after);
+  // Columns are not a whole number of pixels wide, so a cell can start a pixel off its old place.
+  const first = l.shown(moving, 51000);
+  assert.ok(before.every((value, i) => value === first[i] || value === first[i - 1] || value === first[i + 1]));
+  assert.deepEqual(l.shown(moving, 51000 + MENU_HIGHLIGHT_DURATION_MS), after);
+  const halfway = l.shown(moving, 51000 + MENU_HIGHLIGHT_DURATION_MS / 2);
+  assert.notDeepEqual(halfway, before);
+  assert.notDeepEqual(halfway, after);
+});
+
+test('malformed stored orders read as alphabetical, and new apps come after the arranged ones', () => {
+  for (const raw of ['not json', '{"a":1}', '[1,null]']) {
+    const l = launcher(NO_FOLDERS);
+    l.settings.set('launcher.order', raw);
+    assert.equal(l.stack.layers[0].grid.cells()[0].label, 'App00', raw);
+  }
+  const a = arranger('ring', { ...NO_FOLDERS, order: ['app05', 'app02'] });
+  assert.deepEqual(a.labels().slice(0, 4), ['App05', 'App02', 'App00', 'App01']);
+});
+
+test('folder names are cleaned and cut to length; the ones that suit the apps are offered first', () => {
+  const { load } = launcher();
+  const { cleanFolderName, suggestedFolderNames } = load('app/apps/launcher/folder-names.ts');
+  const { FOLDER_NAME_MAX_LENGTH } = load('app/apps/launcher/launcher-folders.ts');
+  assert.equal(cleanFolderName('road trip!'), 'Road trip');
+  assert.equal(cleanFolderName(' \n '), '');
+  assert.equal(cleanFolderName('x'.repeat(80)).length, FOLDER_NAME_MAX_LENGTH);
+  assert.equal(suggestedFolderNames(['blocks', 'pinball', 'files'], [])[0], 'Games');
+  assert.equal(suggestedFolderNames(['blocks'], ['games'])[0], 'Daily');
 });
