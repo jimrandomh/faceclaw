@@ -35,8 +35,9 @@ is experimental, and off until you press the hand button:
 
 A quick flick and a slow small tilt both count, once each, and coming back doesn't. The arm
 can rest anywhere. The pad names what it read; the watch doesn't buzz. Touching the
-glasses, the ring, the phone or the pad pauses it for 1.5 seconds. It switches itself off
-after ten minutes in front of a dark display or away from the pad, and leaving the app stops it.
+glasses, the ring, a paired keyboard, the phone or the pad pauses it for 1.5 seconds. It
+switches itself off after ten minutes without a gesture that reached the phone, and leaving
+the app stops it.
 While it is on, the Double Tap gesture does nothing on the pad, since both read the same pinches.
 
 Swipe up from the bottom edge to reveal the buttons, and down from them to hide them:

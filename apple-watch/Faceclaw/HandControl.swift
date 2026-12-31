@@ -28,11 +28,12 @@ final class HandControl {
     @ObservationIgnored private let link: PhoneLink
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var fading: Task<Void, Never>?
-    @ObservationIgnored private var lastInUse = Date()
+    /** When it was switched on or last moved something. */
+    @ObservationIgnored private var lastUsed = Date()
     @ObservationIgnored private var isHolding = false
     @ObservationIgnored private var wokeAt = Date.distantPast
 
-    /** Not in front, or in front of glasses that are dark or off, for this long: forgotten. */
+    /** Nothing moved for this long: forgotten. */
     private static let idleLimit: TimeInterval = 10 * 60
     private static let tickNanos: UInt64 = 30_000_000_000
     private static let readShownNanos: UInt64 = 1_200_000_000
@@ -54,12 +55,12 @@ final class HandControl {
     func becameActive() { session.becameActive() }
 
     private func switchOn() {
-        lastInUse = Date()
+        lastUsed = Date()
         isOn = true
         clock = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.tickNanos)
-                self?.tick()
+                self?.forgetWhenIdle()
             }
         }
     }
@@ -90,16 +91,11 @@ final class HandControl {
         }
         if isListening != air.isRunning { isListening = air.isRunning }
         // After, or switching itself off here would go unnoticed.
-        tick()
-    }
-
-    private func tick() {
-        if isInFront, let state = link.state, state.takesInput, state.worn != false, state.screenOn { lastInUse = Date() }
         forgetWhenIdle()
     }
 
     private func forgetWhenIdle() {
-        if isOn, Date().timeIntervalSince(lastInUse) > Self.idleLimit { switchOff() }
+        if isOn, Date().timeIntervalSince(lastUsed) > Self.idleLimit { switchOff() }
     }
 
     /** Also when the watch stops listening: a hold may have a microphone open. */
@@ -117,6 +113,7 @@ final class HandControl {
             wokeAt = Date()
         }
         guard let sent = gesture.sent else { return }
+        if link.link.phoneReachable { lastUsed = Date() }
         isHolding = gesture == .hold
         show(gesture)
         link.sendGesture(sent, byHand: true)

@@ -15,12 +15,14 @@ import WatchKit
 final class HandSession: NSObject, WKExtendedRuntimeSessionDelegate {
     private var session: WKExtendedRuntimeSession?
     private var isWanted = false
+    /** Sessions that ended early since the app last came to the front. */
     private var failures = 0
 
     private static let maxFailures = 3
     private static let log = Logger(subsystem: "com.faceclaw.watch", category: "HandSession")
 
     func update(wanted: Bool) {
+        if wanted, !isWanted { failures = 0 }
         isWanted = wanted
         if wanted { startIfNeeded() } else { stop() }
     }
@@ -52,9 +54,7 @@ final class HandSession: NSObject, WKExtendedRuntimeSessionDelegate {
         startIfNeeded()
     }
 
-    nonisolated func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
-        Task { @MainActor in failures = 0 }
-    }
+    nonisolated func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {}
 
     nonisolated func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {}
 
@@ -65,7 +65,7 @@ final class HandSession: NSObject, WKExtendedRuntimeSessionDelegate {
     ) {
         Task { @MainActor in
             Self.log.info("ended, reason \(reason.rawValue, privacy: .public) \(error?.localizedDescription ?? "", privacy: .public)")
-            ended(extendedRuntimeSession, failed: reason == .error)
+            ended(extendedRuntimeSession, failed: reason != .expired)
         }
     }
 }
