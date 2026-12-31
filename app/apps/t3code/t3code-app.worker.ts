@@ -956,7 +956,7 @@ function openResponseMenu(pending: PendingRequest): void {
   if (pending.kind === "approval") {
     const { label, detail } = describeRequest(pending.item);
     const items: MenuItem[] = [];
-    // The highlight skips these rows: the menu opens on the first answer.
+    // The menu opens on the command, so a stray second tap doesn't answer.
     if (detail) items.push(...menuTextRows(detail));
     for (const option of approvalOptions(pending.item)) {
       items.push({

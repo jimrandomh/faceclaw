@@ -51,7 +51,7 @@ const windowMenu = load('app/ui/window-menu.ts', {
   '../util/numeric-util': numeric, './gestures': gestures, './layers': layers, './menu': menu, './system-menu': { systemMenuEntries: () => [], initialSystemMenuIndex: () => 0 },
 });
 const { menuTextRows } = load('app/ui/menu-text-rows.ts', {
-  '../graphics/textwrap': textwrap, '../graphics/ui-fonts': fonts, './menu': menu, './window-menu': windowMenu,
+  '../graphics/textwrap': textwrap, '../graphics/ui-fonts': fonts, './menu': menu, './metrics': metrics, './window-menu': windowMenu,
 });
 const { SettingsPanelLayer } = load('app/ui/dashboard/settings-panel.ts', {
   '../../graphics/ui-fonts': fonts, '../../graphics/image': graphics, '../../graphics/textwrap': textwrap,
@@ -88,20 +88,44 @@ test('a floating menu keeps long labels and its title inside its box', () => {
   for (const text of cut) assert.ok(text.endsWith('...') && font.measureText(text) <= room, text);
 });
 
-test('menuTextRows wraps text to read into rows the highlight skips', () => {
-  const command = 'git log --oneline --since=yesterday --author=alex';
-  const rows = menuTextRows(command);
-  assert.ok(rows.length > 1 && rows.every((row) => row.heading));
-  assert.equal(rows.map((row) => row.label).join(' ').replace(/\s/g, ''), command.replace(/\s/g, ''), 'nothing is lost');
-  const chosen = [];
-  const layer = new windowMenu.WindowMenuLayer('Run command?', [...rows, { label: 'Approve', onSelect: () => { chosen.push('Approve'); } }]);
-  return layer.handleInput({ type: 'click' }, context()).then(() => assert.deepEqual(chosen, ['Approve']));
+/** An approval as T3 Code opens it: the command's rows, then the answers. */
+function approval(command) {
+  const rows = menuTextRows(command), chosen = [];
+  const answers = ['Allow once', 'Decline'].map((label) => ({ label, onSelect: () => { chosen.push(label); } }));
+  return { rows, chosen, layer: new windowMenu.WindowMenuLayer('Approve command?', [...rows, ...answers]) };
+}
+
+test('a tap right after an approval opens answers nothing; the answers come after the command', async () => {
+  const { rows, chosen, layer } = approval('git log --oneline --since=yesterday --author=alex');
+  assert.ok(rows.length > 1);
+  await layer.handleInput({ type: 'click' }, context());
+  assert.deepEqual(chosen, []);
+  for (let i = 0; i < rows.length; i++) {
+    await layer.handleInput({ type: 'click' }, context());
+    assert.deepEqual(chosen, [], `row ${i} of the command`);
+    await layer.handleInput({ type: 'scroll-down' }, context());
+  }
+  await layer.handleInput({ type: 'click' }, context());
+  assert.deepEqual(chosen, ['Allow once']);
 });
 
-test('menuTextRows stops at four rows, saying so', () => {
-  const rows = menuTextRows('word '.repeat(200));
-  assert.equal(rows.length, 4);
-  assert.ok(rows[3].label.endsWith('...'));
+test('a swipe up from the start of a long command goes to its last answer', async () => {
+  const { chosen, layer } = approval('word '.repeat(1000));
+  await layer.handleInput({ type: 'scroll-up' }, context());
+  await layer.handleInput({ type: 'click' }, context());
+  assert.deepEqual(chosen, ['Decline']);
+});
+
+test('a command longer than the menu can be read to its end', async () => {
+  const command = `${Array.from({ length: 200 }, (_, index) => `word${index}`).join(' ')} && rm -rf build`;
+  const { rows, layer } = approval(command);
+  assert.equal(rows.map((row) => row.label).join(' '), command);
+  const seen = new Set();
+  for (let i = 0; i < rows.length; i++) {
+    for (const text of texts(() => layer.paint(context(), () => new graphics.GrayImage(576, 260, 0)))) seen.add(text);
+    await layer.handleInput({ type: 'scroll-down' }, context());
+  }
+  for (const row of rows) assert.ok(seen.has(row.label), row.label);
 });
 
 async function helpText(description, viewport) {
