@@ -132,6 +132,8 @@ let keepsScreenOn = false;
 let trayKey = "";
 /** Tells the latest call to start a route from one overtaken meanwhile. */
 let startSerial = 0;
+/** The call to start a route that is still looking things up, or 0. */
+let pendingStart = 0;
 type FixWaiter = {
   resolve: (fix: TrackedLocation) => void; reject: (error: NavigateError) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -143,6 +145,8 @@ let fixWaiters: FixWaiter[] = [];
 const tracker = new LocationTracker({
   onLocation: (fix) => receiveFix(fix),
   onError: (_message: string, code?: LocationErrorCode) => {
+    // A tracker that failed still counts as started, and would not start again.
+    tracker.stop();
     isTracking = false;
     locationProblem = new NavigateError(code === "denied" ? "denied" : "no-gps");
     for (const waiter of takeFixWaiters()) waiter.reject(locationProblem);
@@ -719,7 +723,7 @@ async function handleTool(name: string, args: any): Promise<ToolResult> {
       return { ok: true, content: await startForTool(query, mode) };
     }
     case "stop_route":
-      if (!trip && !fixWaiters.length) return { ok: true, content: "Navigation was not active." };
+      if (!trip && !pendingStart && !fixWaiters.length) return { ok: true, content: "Navigation was not active." };
       cancelStart();
       if (trip) endTrip();
       else changed();
@@ -763,11 +767,21 @@ async function startForTool(query: string, mode: TravelMode): Promise<string> {
 /** Give up on a route still being looked for, and on the position it waits for. */
 function cancelStart(): void {
   startSerial++;
+  pendingStart = 0;
   for (const waiter of takeFixWaiters()) waiter.reject(new NavigateError("cancelled"));
 }
 
 async function startByName(query: string, mode: TravelMode): Promise<string> {
   const serial = ++startSerial;
+  pendingStart = serial;
+  try {
+    return await findAndStart(query, mode, serial);
+  } finally {
+    if (pendingStart === serial) pendingStart = 0;
+  }
+}
+
+async function findAndStart(query: string, mode: TravelMode, serial: number): Promise<string> {
   const checkCurrent = (): void => { if (serial !== startSerial) throw new NavigateError("cancelled"); };
   const saved = findSavedDestinationByName(query);
   const places = saved ? [await resolveSaved(saved)] : await findPlaces(query, false);

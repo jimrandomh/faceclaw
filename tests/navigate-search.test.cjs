@@ -5,12 +5,14 @@ const { loader } = require('./helpers/load-typescript.cjs');
 const APP = 'app/apps/navigate/';
 const { tidyResults } = loader()(APP + 'place-search.ts');
 
-test('results come without doubles, and far ones only stand in for none nearby', () => {
+test('results come without doubles, in the order of the service, and nearest first when that is asked', () => {
   const place = (name, distanceMeters) => ({ name, address: '', longitude: 0, latitude: 0, distanceMeters });
   const names = (places) => places.map((p) => `${p.name}${p.distanceMeters}`).join();
-  assert.equal(names(tidyResults([place('A', 900), place('B', 9e6), place('A', 910), place('A', 5000)])), 'A900,A5000');
+  assert.equal(names(tidyResults([place('A', 900), place('B', 9e6), place('A', 910), place('A', 5000)])), 'A900,B9000000,A5000');
   assert.equal(names(tidyResults([place('A', 9e6)])), 'A9000000');
   assert.equal(names(tidyResults([place('A', 900), place('B', 100)], true)), 'B100,A900');
+  assert.equal(names(tidyResults([place('Yosemite National Park', 250_000), place('Yosemite Ave', 3000)])), 'Yosemite National Park250000,Yosemite Ave3000');
+  assert.equal(names(tidyResults([place('Cafe', 9e6), place('Cafe', 200)], true)), 'Cafe200', 'nearby means nearby');
 });
 
 test('the best way there comes first', () => {

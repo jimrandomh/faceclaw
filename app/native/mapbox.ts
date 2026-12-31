@@ -35,6 +35,20 @@ const STYLE_OVERRIDE_BEFORE_LAYERS = ["tunnel-path-trail", "building"];
 let styleOverrideIndex = 0;
 const FETCH_TIMEOUT_MS = 15_000;
 
+/** Why Mapbox gave nothing to work with. */
+export type MapboxErrorReason = "no-token" | "bad-token" | "offline" | "busy" | "no-route" | "failed";
+
+export class MapboxError extends Error {
+  constructor(readonly reason: MapboxErrorReason, message: string) {
+    super(message);
+    this.name = "MapboxError";
+  }
+}
+
+const REASON_BY_STATUS: Record<number, MapboxErrorReason> = { 401: "bad-token", 403: "bad-token", 429: "busy" };
+/** Directions answers this when the places are too far apart for the way of travelling. */
+const HTTP_INVALID_INPUT = 422;
+
 export type RouteProfile = "driving" | "walking" | "cycling";
 
 export type GeocodeCandidate = {
@@ -131,12 +145,13 @@ export async function fetchRoute(
   const body = await fetchJson(
     `${DIRECTIONS_ROOT}/mapbox/${profile}/${coords}?${params}`,
     "Mapbox directions",
+    { [HTTP_INVALID_INPUT]: "no-route" },
   );
   if (body?.code && body.code !== "Ok") {
-    throw new Error(`No route found (${body.code}).`);
+    throw new MapboxError("no-route", `No route found (${body.code}).`);
   }
   const route = body?.routes?.[0];
-  if (!route) throw new Error("Mapbox returned no routes.");
+  if (!route) throw new MapboxError("no-route", "Mapbox returned no routes.");
 
   const coordinates: Array<[number, number]> = [];
   for (const pair of route.geometry?.coordinates ?? []) {
@@ -274,12 +289,12 @@ function queryString(params: Record<string, string>): string {
 function requireToken(): string {
   const token = getMapboxToken();
   if (!token) {
-    throw new Error("Set a Mapbox token in Settings > API Keys first.");
+    throw new MapboxError("no-token", "Set a Mapbox token in Settings > API Keys first.");
   }
   return token;
 }
 
-async function fetchJson(url: string, label: string): Promise<any> {
+async function fetchJson(url: string, label: string, reasons: Record<number, MapboxErrorReason> = {}): Promise<any> {
   const response = await fetchWithTimeout(url, label);
   if (!response.ok) {
     let detail = "";
@@ -289,16 +304,19 @@ async function fetchJson(url: string, label: string): Promise<any> {
     } catch {
       // Non-JSON error body; the status code is enough.
     }
-    throw new Error(`${label} failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`);
+    const reason = reasons[response.status] ?? REASON_BY_STATUS[response.status] ?? "failed";
+    throw new MapboxError(reason, `${label} failed (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`);
   }
   return response.json();
 }
 
 async function fetchWithTimeout(url: string, label: string): Promise<Response> {
-  const request = fetchWithUserAgent(url);
+  const request = fetchWithUserAgent(url).catch((error: unknown): never => {
+    throw new MapboxError("offline", `${label} failed: ${error}`);
+  });
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timeoutHandle = setTimeout(() => reject(new Error(`${label} timed out.`)), FETCH_TIMEOUT_MS);
+    timeoutHandle = setTimeout(() => reject(new MapboxError("offline", `${label} timed out.`)), FETCH_TIMEOUT_MS);
   });
   try {
     return await Promise.race([request, timeout]);

@@ -208,7 +208,8 @@
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (data && self.eventHandler) self.eventHandler([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
 }
-/** code: "denied" when the phone's Settings are what stands in the way, else "failed". */
+/** code: "denied" when the phone's Settings are what stands in the way, else "failed". Kept in step with
+    LocationErrorCode in app/native/location-types.ts. */
 - (void)fail:(NSString *)message code:(NSString *)code {
     void (^handler)(NSString *) = self.eventHandler;
     [self stop];

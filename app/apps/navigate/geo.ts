@@ -90,6 +90,26 @@ export function snapToLine(
   return best;
 }
 
+/** A line with fewer points that stays within `toleranceMeters` of the whole one. */
+export function simplified(line: readonly Point[], toleranceMeters: number): Point[] {
+  const keep = new Set([0, line.length - 1]);
+  const spans: [number, number][] = [[0, line.length - 1]];
+  for (let span = spans.pop(); span; span = spans.pop()) {
+    const [from, to] = span;
+    const chord = [line[from]!, line[to]!];
+    let farthest = -1;
+    let most = toleranceMeters;
+    for (let i = from + 1; i < to; i++) {
+      const meters = snapToLine(chord, [0, 0], line[i]!)?.crossTrackMeters ?? haversineMeters(chord[0]!, line[i]!);
+      if (meters > most) [farthest, most] = [i, meters];
+    }
+    if (farthest < 0) continue;
+    keep.add(farthest);
+    spans.push([from, farthest], [farthest, to]);
+  }
+  return line.filter((_, i) => keep.has(i));
+}
+
 /** How sharply a line bends at a point along it, from the direction just before to just after. */
 export function bendAt(line: readonly Point[], cumulative: readonly number[], atMeters: number, reachMeters: number): number {
   const here = pointAlong(line, cumulative, atMeters);

@@ -34,7 +34,7 @@ test('instructions are read for the turn, the sign and the exit', () => {
   assert.deepEqual(read('Turn right onto Path Ave'), ['right', 'Path Ave', null]);
   assert.equal(read('Walk up the stairs')[0], 'stairs');
   assert.equal(read('Continue onto Oak St'), null, 'a road that only changes its name is no turn');
-  assert.deepEqual(read('Biegen Sie ab', -88), ['left', '', null], 'other languages go by the shape of the road');
+  assert.deepEqual(read('Biegen Sie ab', -88), ['left', 'Biegen Sie ab', null], 'other languages go by the shape of the road');
 });
 
 test('one junction told in two short steps is said once', () => {
@@ -136,7 +136,7 @@ test('a parked car near the end has arrived; one in traffic there has not', () =
   assert.equal(follow(follower, drive).at(-1).arrived, false);
   const last = drive.at(-1);
   const parked = (sec) => follower.update({ ...last, speedMps: 0, bearingDeg: null, timestampMs: last.timestampMs + sec * 1000 }).arrived;
-  assert.equal(parked(1), false); assert.equal(parked(5), false); assert.equal(parked(10), true);
+  assert.equal(parked(1), false); assert.equal(parked(90), false, 'a red light'); assert.equal(parked(125), true);
 });
 
 test('fresh traffic changes the time left', () => {
@@ -170,4 +170,88 @@ test('off route with no network: says so, asks again after a while, then carries
   await drive(track([[0, 900], [0, 1000]], 13, { startMs: nowMs + 13_000 }));
   assert.equal(asked, 2); assert.equal(trip.guidance().label, 'Elm St'); assert.equal(alerts, before + 1, 'told of the new way once');
   trip.stop(); await drive(track([[300, 0], [900, 0]], 13, { startMs: nowMs + 60_000 })); assert.equal(asked, 2);
+});
+
+test('a language that is not read keeps Apple\'s own sentence, also where the road hardly bends', () => {
+  const read = (text, bend = 0) => { const r = readInstruction(text, bend); return r && [r.turn, r.street]; };
+  const exit = 'Ausfahrt 51 F-J auf I-290 Richtung Eisenhower Expwy nehmen';
+  assert.deepEqual(read(exit, 4), ['straight', exit]);
+  assert.deepEqual(read('Rechts halten auf Kennedy Expy', 9), ['straight', 'Rechts halten auf Kennedy Expy']);
+  assert.deepEqual(read('Links abbiegen auf Pine St', -88), ['left', 'Links abbiegen auf Pine St']);
+  assert.deepEqual(read('Continue onto Pine St', -88), ['left', 'Pine St']);
+  for (const nothingToDo of ['', 'Continue onto Pine St', 'Continue straight', 'Cross Pine St']) assert.equal(read(nothingToDo), null, nothingToDo);
+  const drive = (...texts) => route([['', [0, 0], [0, 0]], [texts[0], [0, 0], [0, 900]], [texts[1], [0, 900], [60, 1900]], ['', [60, 1900], [60, 2500]]], 'drive');
+  const both = [drive('Take exit 51 onto I-290', 'Keep right onto Kennedy Expy'), drive(exit, 'Rechts halten auf Kennedy Expy')];
+  assert.equal(JSON.stringify(both.map(({ maneuvers }) => maneuvers.map((m) => Math.round(m.atMeters)))), '[[900,1902,2502],[900,1902,2502]]');
+});
+
+test('setting out away from the road is not off route, until the wearer goes elsewhere', () => {
+  // A car park 70 m beside the start of the route, driven around at walking speed.
+  const lot = [[-70, 0], [-70, 30], [-100, 30], [-100, 0], [-70, 0]];
+  const inLot = track([...lot, ...lot.slice(1), ...lot.slice(1)], 3);
+  const follower = new RouteFollower(route(CITY, 'drive'), 'drive');
+  assert.ok(follow(follower, inLot).every((p) => !p.offRoute && p.nextIndex === 0));
+  const { timestampMs } = inLot.at(-1);
+  const out = follow(follower, track([[-70, 0], [0, 100], [0, 300]], 8, { startMs: timestampMs + 1000 }));
+  assert.ok(out.every((p) => !p.offRoute));
+  // Joined now: leaving the road is noticed as ever.
+  assert.equal(follow(follower, track([[0, 300], [-200, 300]], 8, { startMs: timestampMs + 60_000 })).at(-1).offRoute, true);
+
+  const other = new RouteFollower(route(CITY, 'drive'), 'drive');
+  assert.equal(follow(other, track([[-70, 0], [-400, 0]], 8)).at(-1).offRoute, true, 'left by the other side');
+});
+
+test('waiting at a light is not arriving, with a turn to come or without', () => {
+  const stand = (follower, corner, seconds) => {
+    const [fix] = track([corner, [corner[0], corner[1] + 1]], 1);
+    const startMs = follower.lastFixAtMs;
+    return Array.from({ length: seconds }, (_, i) => ({ ...follower.update({ ...fix, speedMps: 0, bearingDeg: null, timestampMs: startMs + i * 1000 }) }));
+  };
+  // The last street is 60 m long: the light before it is within reach of the end.
+  const short = [...CITY.slice(0, 3), ['', [400, 500], [400, 560]]];
+  const before = new RouteFollower(route(short, 'drive'), 'drive');
+  follow(before, track([[0, 0], [0, 500], [390, 500]], 13));
+  assert.ok(stand(before, [390, 500], 600).every((p) => !p.arrived), 'a turn is still to come');
+  const last = new RouteFollower(route(CITY, 'drive'), 'drive');
+  follow(last, track([[0, 0], [0, 500], [400, 500], [400, 720]], 13));
+  assert.ok(stand(last, [400, 720], 90).every((p) => !p.arrived), 'a light on the last street');
+});
+
+/** A trip along CITY on a clock of its own. */
+function cityTrip(mode, overrides = {}) {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const [longitude, latitude] = point([400, 800]);
+  const h = { nowMs: 0, asked: [], alerts: 0 };
+  h.trip = new RoadTrip({ name: 'Museum', address: '', longitude, latitude, distanceMeters: null }, mode, route(CITY, mode), {
+    now: () => h.nowMs, changed() {}, alert: () => { h.alerts++; }, roadSeconds: async () => 60,
+    findRoutes: async (from) => { h.asked.push(from); return [route(CITY, mode)]; }, ...overrides,
+  });
+  h.go = async (fixes) => { for (const fix of fixes) { h.nowMs = fix.timestampMs; h.trip.onFix(fix); await flush(); } };
+  return h;
+}
+
+test('a new route before the first was joined does not light up the display', async () => {
+  const h = cityTrip('drive');
+  await h.go(track([[-70, 300], [-900, 300]], 8));
+  assert.ok(h.asked.length > 1); assert.equal(h.alerts, 0);
+});
+
+test('off route, a rough position does not start a new route', async () => {
+  const h = cityTrip('drive', { findRoutes: async (from) => { h.asked.push(from); throw new NavigateError('offline'); } });
+  await h.go(track([[0, 440], [0, 700]], 13));
+  const { length } = h.asked; assert.ok(length > 0);
+  const [rough] = track([[900, 900], [900, 910]], 13);
+  await h.go([20, 40, 60].map((sec) => ({ ...rough, accuracyMeters: 400, timestampMs: h.nowMs + sec * 1000 })));
+  assert.equal(h.asked.length, length);
+});
+
+test('the display is not held for a car that stays parked before a turn', async () => {
+  const h = cityTrip('drive');
+  const drive = track([[0, 0], [0, 420]], 13);
+  await h.go(drive); assert.equal(h.trip.needsAttention(), true);
+  const last = drive.at(-1);
+  await h.go([1, 30, 60].map((sec) => ({ ...last, speedMps: 0, timestampMs: last.timestampMs + sec * 1000 })));
+  assert.equal(h.trip.needsAttention(), true, 'a red light');
+  h.nowMs += 90_000; assert.equal(h.trip.needsAttention(), false, 'parked, and GPS gone quiet');
+  await h.go(track([[0, 420], [0, 460]], 13, { startMs: h.nowMs + 1000 })); assert.equal(h.trip.needsAttention(), true);
 });

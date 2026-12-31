@@ -36,7 +36,10 @@ export type TrackedLocation = {
  */
 export type TrackingActivity = "walk" | "bike" | "drive" | "ride";
 
-/** Why a stream failed: the phone's Settings forbid it, or anything else. */
+/**
+ * Why a stream failed: the phone's Settings forbid it, or anything else. Kept
+ * in step with FaceclawLocation.m and FaceclawLocationTracker.kt.
+ */
 export type LocationErrorCode = "denied" | "failed";
 
 export type LocationTrackerCallbacks = {

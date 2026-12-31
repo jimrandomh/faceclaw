@@ -8,7 +8,7 @@ const WINDOW = 'navigate:main';
 const END = CITY.at(-1).at(-1);
 
 /** The real worker with the phone's sensors and the map services stood in for. */
-async function app({ settings = {}, configured = true } = {}) {
+async function app({ settings = {}, configured = true, Tracker = null } = {}) {
   const posts = [];
   const gps = { starts: [], stops: 0, activities: [] };
   const compass = { on: false };
@@ -29,7 +29,7 @@ async function app({ settings = {}, configured = true } = {}) {
     'apps/navigate/maps-service': maps,
     'apps/navigate/navigation-sensors': {
       COMPASS_CHANGED: 1, addCompassListener: () => () => {}, setCompassEnabled: (on) => { compass.on = on; }, magneticDeclinationDegrees: () => 0, handleNavigationSensorEvent() {},
-      LocationTracker: class { constructor(callbacks) { gps.callbacks = callbacks; } start(_ms, activity) { gps.starts.push(activity); } stop() { gps.stops++; } setActivity(activity) { gps.activities.push(activity); } },
+      LocationTracker: Tracker ?? class { constructor(callbacks) { gps.callbacks = callbacks; } start(_ms, activity) { gps.starts.push(activity); } stop() { gps.stops++; } setActivity(activity) { gps.activities.push(activity); } },
     },
     'native/mapbox': { MAPBOX_TOKEN_SETTING_KEY: 'maps.mapboxApiKey', isMapboxConfigured: () => false },
   } });
@@ -258,4 +258,53 @@ test('a lookup that fails is logged without where the wearer is or wants to go',
   h.maps.searchPlaces = async () => { throw new Error('Mapbox search failed (HTTP 422: "Museum" near 37.77,-122.41).'); };
   await h.say('museum'); await h.fix(START);
   assert.deepEqual(log.mock.calls.map((call) => call.arguments.join()), ['navigate lookup failed: Error, HTTP 422']);
+});
+
+test('on Android, location that was off is asked for again, and let go with the window', async (t) => {
+  const { loader } = require('./helpers/load-typescript.cjs');
+  const phone = { isDenied: true, running: 0, listener: null };
+  const com = { faceclaw: { app: {
+    FaceclawLocationTrackerListener: class { constructor(callbacks) { Object.assign(this, callbacks); } },
+    FaceclawLocationTracker: class {
+      setListener(listener) { phone.listener = listener; }
+      start() { if (phone.isDenied) phone.listener.onError('Turn on Location on your phone, then retry.', 'denied'); else phone.running++; }
+      stop() { if (phone.running) phone.running--; }
+    } } } };
+  const { LocationTracker } = loader({ com, global: { isAndroid: true }, Number, String }, {
+    '@nativescript/core': { Utils: { android: { getApplicationContext: () => ({}) } } } })('app/native/location-tracker.ts');
+  const h = await app({ Tracker: LocationTracker });
+  assert.equal((await h.tool('start_route', { query: 'museum' })).error, 'Location is off');
+  phone.isDenied = false;
+  await h.say('museum'); assert.equal(phone.running, 1, 'GPS is on this time');
+  const { longitude, latitude } = START;
+  phone.listener.onLocation(latitude, longitude, 6, -1, -1, Date.now()); await flush();
+  await h.press('click'); assert.match(await h.status(), /^Next: Turn right/);
+  phone.listener.onError('Location was turned off on the phone.', 'denied'); await flush();
+  assert.equal(phone.running, 0); await h.close(); assert.equal(phone.running, 0);
+});
+
+test('a saved address is the one led to, however near its namesake', async (t) => {
+  const h = await app({ settings: { 'navigate.homeAddress': '200 Spring St, Los Angeles' } }); t.after(h.close);
+  await h.fix(START);
+  h.maps.searchPlaces = async () => [
+    { name: '200 Spring St', address: 'Los Angeles', longitude: -118.243, latitude: 34.054, distanceMeters: 559_000 },
+    { name: '200 Spring St', address: 'San Francisco', longitude: -122.401, latitude: 37.771, distanceMeters: 900 }];
+  const { findRoutes } = h.maps; const to = [];
+  h.maps.findRoutes = (from, destination, mode) => { to.push(destination); return findRoutes(from, destination, mode); };
+  await h.tool('start_route', { query: 'home' }); assert.equal(JSON.stringify(to), '[[-118.243,34.054]]');
+});
+
+test('stopping while a route is looked up calls it off', async (t) => {
+  const h = await app(); t.after(h.close);
+  await h.fix(START);
+  for (const step of ['searchPlaces', 'findRoutes']) {
+    const real = h.maps[step]; let answer;
+    h.maps[step] = (...args) => new Promise((resolve) => { answer = () => resolve(real(...args)); });
+    await h.ask('start_route', { query: 'museum', profile: 'walking' });
+    assert.equal((await h.tool('stop_route')).content, 'Navigation stopped.', step);
+    answer(); await flush(); assert.match(await h.status(), /not active/, step);
+    assert.equal((await h.tool('stop_route')).content, 'Navigation was not active.', step);
+    h.maps[step] = real;
+  }
+  assert.equal((await h.tool('start_route', { query: 'museum', profile: 'walking' })).ok, true);
 });

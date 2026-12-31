@@ -15,5 +15,6 @@ interface FaceclawLocationTrackerListener {
         timestampMs: Long,
     ): Unit
 
-    fun onError(message: String?): Unit
+    /** code is one of LocationErrorCode in app/native/location-types.ts. */
+    fun onError(message: String?, code: String?): Unit
 }
