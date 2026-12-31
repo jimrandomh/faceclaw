@@ -17,8 +17,15 @@ standalone app: without Faceclaw on the iPhone it only tells you to install it.
 | press and hold | a long press, held until you lift your finger: voice input, or the context menu, as the phone's Settings > Gestures says (apps that use a long press themselves, such as games, get it instead) |
 | tap, then press and hold | the context menu: the app's own entries beside Close window, Focus app switcher and Voice input |
 | swipe ↑ ↓ ← → | **spatial navigation**: the launcher moves one app by a row or a column, the settings panel moves between its columns and down its lists, the sidebar moves up and down, Music skips tracks. Right goes *into* things and left comes back *out*. Anywhere without a spatial meaning, up/down scroll, right selects and left goes back. One step per swipe. |
-| turn the crown | previous / next; clockwise is previous. Don't count on it: on a real watch the crown has triggered watchOS's own actions instead of reaching the app. Sensitivity is in the watch's own settings. |
+| turn the crown | previous / next, one step per detent. Clockwise is previous; reverse it in Settings > Watch on the glasses, where **Crown steps through icons** also makes it visit every icon of a grid instead of moving by rows. Sensitivity is in the watch's own settings. |
 | the Double Tap hand gesture (Series 9, Ultra 2, SE 3 and later, watchOS 11) | select |
+
+A swipe is sent once the finger has moved far enough, before it lifts. The watch buzzes as
+a tap lifts, but the tap itself is sent 0.3 s later, once it can't be a double-tap. To send
+it at once, turn off **Double tap for back** in the watch app's Settings: go back with a
+swipe left instead. Tap-then-hold is off with it, so to reach the context menu, set the
+phone's Settings > Gestures > Long press to open it. While the glasses' display is off or
+locked, double-tap works either way.
 
 Swipe up from the bottom edge to reveal the buttons, and down from them to hide them:
 

@@ -31,8 +31,10 @@
  * and a tmux client outside a UTF-8 locale replaces tabs and non-ASCII
  * characters in its output with "_" (listings, titles, captures).
  *
- * Requires tmux 3.2+ (control-mode pause/continue and per-window sizes);
- * older versions get a message asking for an upgrade. 3.8's history_collected
+ * Requires tmux 3.2+ (control-mode pause/continue); older versions get a
+ * message asking for an upgrade. 3.2 can't size a single window for a client
+ * yet (3.3 can), so there the client itself takes the glasses' size while we
+ * look, which sizes the session's current window. 3.8's history_collected
  * makes scrollback paging exact; before that it assumes
  * the history hasn't hit its limit since the snapshot.
  */
@@ -461,6 +463,8 @@ export class TmuxClient {
   private attachedPane: PaneRow | null = null;
   private viewing = false;
   private sizeDirty = false;
+  /** Whether the host's tmux can size one window for a client; until it refuses, it is taken to. */
+  private sizesWindows = true;
   private snapshotInFlight = false;
   private snapshotGeneration = "";
   private snapshotId = 0;
@@ -542,7 +546,7 @@ export class TmuxClient {
     this.generation++;
     if (this.viewer && this.attachedPane && this.viewing) {
       // Best effort: give the window back its own size before detaching.
-      this.viewer.send(`refresh-client -C ${this.attachedPane.windowId}:`);
+      this.viewer.send(this.sizeCommand(this.attachedPane, ""));
     }
     this.closeChannels();
     this.resetSessionState();
@@ -635,7 +639,13 @@ export class TmuxClient {
     if (this.phase !== "attached" || !this.attachedPane || !this.viewing) return;
     this.viewing = false;
     const pane = this.attachedPane;
-    this.command([`refresh-client -A '${pane.paneId}:pause'`, `refresh-client -C ${pane.windowId}:`]);
+    this.command([`refresh-client -A '${pane.paneId}:pause'`, this.sizeCommand(pane, "")]);
+  }
+
+  /** Gives the pane's window a size ("COLSxROWS") for this client, or with "" its own back. */
+  private sizeCommand(pane: PaneRow, size: string): string {
+    if (this.sizesWindows) return `refresh-client -C ${pane.windowId}:${size}`;
+    return size ? `refresh-client -f '!ignore-size' -C ${size}` : "refresh-client -f ignore-size";
   }
 
   requestHistory(before: number, limit = 200): void {
@@ -947,7 +957,8 @@ export class TmuxClient {
     const pending = this.pending[0];
     if (!pending) return;
     pending.blocks.push(block);
-    if (pending.blocks.length >= pending.count) {
+    // tmux drops the rest of a line after a command that failed.
+    if (!block.ok || pending.blocks.length >= pending.count) {
       this.pending.shift();
       pending.done(pending.blocks);
     }
@@ -956,7 +967,7 @@ export class TmuxClient {
   /**
    * Send commands as one line (tmux runs them back to back, so e.g. a
    * capture and the state read with it are consistent); `done` gets one
-   * block per command, synchronously as the last one arrives — before any
+   * block per command (up to one that failed), synchronously as the last one arrives — before any
    * later %output line is handled — or [] if the viewer went away.
    */
   private command(commands: string[], done: (blocks: Block[]) => void = () => {}): void {
@@ -984,7 +995,7 @@ export class TmuxClient {
     const generation = this.generation;
     const { cols, rows } = this.options;
     this.command([
-      `refresh-client -C ${pane.windowId}:${cols}x${rows}`,
+      this.sizeCommand(pane, `${cols}x${rows}`),
       `refresh-client -A '${pane.paneId}:continue'`,
       `display -p -t ${pane.paneId} '${SNAPSHOT_FIELDS.join("|")}'`,
       `capture-pane -p -e -t ${pane.paneId}`,
@@ -992,6 +1003,11 @@ export class TmuxClient {
     ], (blocks) => {
       if (generation !== this.generation) return;
       this.snapshotInFlight = false;
+      if (this.sizesWindows && blocks[0] && !blocks[0].ok) {
+        this.sizesWindows = false;
+        if (this.viewing) this.snapshot();
+        return;
+      }
       if (blocks.length < 5 || !this.viewing) return;
       const state = parsePaneState(blocks[2]!.lines[0] ?? "");
       if (!state || state.paneId !== pane.paneId) {

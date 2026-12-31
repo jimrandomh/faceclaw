@@ -71,6 +71,22 @@ test('a frame queued behind its surface removal is dropped instead of reaching K
   assert.deepEqual(h.calls, [['configure', 'window:transcribe'], ['remove', 'window:transcribe']]);
 });
 
+test('a surface is not called current while a queued call may still change it', async () => {
+  const h = harness();
+  const configured = h.bridge.configureSurface('app', options);
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'same'), false, 'the surface is still being set up');
+  await h.drain(); await configured;
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'same'), true);
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'other'), false);
+  // Showing a surface keeps its content.
+  const visible = h.bridge.setSurfaceVisible('app', true);
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'same'), true);
+  const depth = h.bridge.setSurfaceDepth('app', 1);
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'same'), false);
+  await h.drain(); await Promise.all([visible, depth]);
+  assert.equal(h.bridge.isSurfaceCurrent('app', 'same'), true);
+});
+
 test('frames for a live surface still go through, including the idle inline path', async () => {
   const h = harness();
   const configured = h.bridge.configureSurface('window:calc', options); await h.drain(); await configured;

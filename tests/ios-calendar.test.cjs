@@ -167,7 +167,7 @@ function screenFixture() {
   };
   const modules = depth => Object.fromEntries(Object.entries(common).map(([key, value]) => [depth + key, value]));
   const eventDays = load('app/apps/calendar/event-days.ts', { '../../util/date-util': dateUtil });
-  const calendar = load('app/apps/calendar/calendar.ts', { ...modules('../../'), './event-days': eventDays }, f.clock);
+  const calendar = load('app/apps/calendar/calendar.ts', { ...modules('../../'), './event-days': eventDays, '../files/text-viewer': {} }, f.clock);
   const widget = load('app/apps/glanceboard/widgets/calendar-widget.ts', {
     ...modules('../../../'), '../../calendar/calendar': calendar, '../../calendar/event-days': eventDays,
     '../glance-font': { glanceFont: { small: () => font, medium: () => font } },

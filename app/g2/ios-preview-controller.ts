@@ -43,7 +43,7 @@ import { deviceAddressError } from './ios-peripheral-identity'
 import { createLauncherWindow, LAUNCHER_SURFACE_ID } from '../apps/launcher/launcher-app'
 import { createNotificationsAppWindow, NOTIFICATIONS_SURFACE_ID, NOTIFICATIONS_WINDOW_ID } from '../apps/notifications/notifications-app'
 import { ALL_APPS } from '../apps/all-apps'
-import type { AppContext, AppDefinition, AppLaunchParams } from '../apps/app-definition'
+import type { AppContext, AppDefinition, AppLaunchParams, TextEditorHost } from '../apps/app-definition'
 import { WorkerAppHost } from '../ui/shell/worker-window'
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from '../ui/shell/in-process-window'
 import { readPhoneBatteryState } from '../native/phone-battery'
@@ -64,6 +64,7 @@ import { onAnySettingChanged,
   whisperServerModelSetting, whisperServerUrlSetting, effectiveRingConnectionMode, type RingConnectionMode, saveRecordingSetting, glassesTypeSetting, glassesModelName, shouldPopUpNewNotification } from '../ui/dashboard-settings'
 import { transcriptionKey, type VoiceProviderSelection } from '../native/cloud-stt-provider'
 import type { PhoneGesture } from '../phone-ui/phone-gestures'
+import { onEachMinute } from '../util/minute-timer'
 import { claimGlassesOnboardingAutoLaunch, ONBOARDING_APP_ID } from '../apps/onboarding/onboarding-progress'
 
 const SHELL_SURFACE_ID = 'shell'
@@ -136,7 +137,7 @@ export class IosPreviewController {
   private previewTimer: ReturnType<typeof setTimeout> | null = null
   /** The screen area the mirror's image shows (Preview scaling), or null for the whole panel. */
   private previewCrop: ScreenRect | null = null
-  private clockTimer: ReturnType<typeof setInterval> | null = null
+  private stopClock: (() => void) | null = null
   private offSettings: (() => void) | null = null
   private lastBrightness: string | null = null
   private active = false
@@ -144,6 +145,9 @@ export class IosPreviewController {
   private clockMinute = -1
   private shellRenderInProgress = false
   private shellRenderQueued = false
+  /** Whether the queued render is for input, and what lets it start before the last frame is confirmed. */
+  private shellInputQueued = false
+  private endShellRenderWait: (() => void) | null = null
   /** The shell woke; the next shell render unblanks the compositor after submitting. */
   private unblankAfterShellRender = false
   private nextFrameId = 1
@@ -184,6 +188,9 @@ export class IosPreviewController {
   private readonly silentLink: SilentModeLink
   /** The Apple Watch remote; constructed last so it sees a fully wired shell. */
   private wearRemote: WearRemote | null = null
+  /** A text setting picked on the glasses while the phone app is away, until it opens. */
+  private waitingEdit: ((proceed: boolean) => void) | null = null
+  private textEditorHost: TextEditorHost | null = null
   private readonly actions: LayerActions = {
     ...noopLayerActions,
     playBuzzerSequence: payload => { if (!shell.isSilentMode()) return this.communicator?.playBuzzerSequence(payload) },
@@ -193,9 +200,10 @@ export class IosPreviewController {
     stopVoiceCapture: () => iosVoiceInput.stopPushToTalk(),
     startContinuousVoiceCapture: (client, options) => this.startContinuousVoiceCapture(client, options),
     stopContinuousVoiceCapture: client => this.stopContinuousVoiceCapture(client),
-    startTextSettingEdit: async setting => { await this.editSetting(setting) },
+    startTextSettingEdit: setting => this.editSettingFromGlasses(setting),
+    endTextSettingEdit: () => this.settleWaitingEdit(false),
     startTextSettingsEdit: async (settings, title, finished, toggle, cancelled) => {
-      for (const setting of settings) if (!await this.editSetting(setting)) { cancelled?.(); return }
+      for (const setting of settings) if (!await this.editSettingOnceOpen(setting)) { cancelled?.(); return }
       if (toggle) {
         const choice = await Dialogs.action({ title, cancelButtonText: 'Cancel', actions: [toggle.label, 'This session only'] })
         if (choice === 'Cancel') { cancelled?.(); return }
@@ -389,6 +397,7 @@ export class IosPreviewController {
     this.requestShellRender()
     this.syncEvenHubPhoneUi()
     this.syncContinuousCapture()
+    this.settleWaitingEdit(true)
   }
   pause(): void {
     if (!this.active) return
@@ -434,9 +443,9 @@ export class IosPreviewController {
       for (const observer of this.batteryObservers.splice(0)) NSNotificationCenter.defaultCenter.removeObserver(observer)
       for (const observer of this.lockObservers.splice(0)) NSNotificationCenter.defaultCenter.removeObserver(observer)
       UIDevice.currentDevice.batteryMonitoringEnabled = false
-      if (this.clockTimer !== null) clearInterval(this.clockTimer)
+      this.stopClock?.(); this.stopClock = null
       if (this.previewTimer !== null) clearTimeout(this.previewTimer)
-      this.clockTimer = this.previewTimer = null
+      this.previewTimer = null
       return
     }
     UIDevice.currentDevice.batteryMonitoringEnabled = true
@@ -470,7 +479,7 @@ export class IosPreviewController {
       shell.foregroundWindow()?.requestRender()
       this.requestShellRender()
     })
-    this.clockTimer = setInterval(() => this.refreshClock(), 60_000)
+    this.stopClock = onEachMinute(() => this.refreshClock())
   }
   private pushBrightness(): void {
     const communicator = this.communicator
@@ -540,6 +549,8 @@ export class IosPreviewController {
     this.requestShellRender()
   }
   private refreshClock(): void {
+    // A wake repaints the shell, clock included.
+    if (!shell.isScreenOn()) return
     const minute = Math.floor(Date.now() / 60_000)
     if (minute !== this.clockMinute) { this.clockMinute = minute; this.requestShellRender() }
   }
@@ -568,6 +579,7 @@ export class IosPreviewController {
     // The window can close (removing its surface) while this frame waits.
     if (!display || !live()) return
     const fingerprint = planesFingerprint(planes)
+    if (display.isSurfaceCurrent(id, fingerprint)) return
     const { image, draws } = flattenPlanesWithDraws(planes)
     await display.submitSurfaceFrame(id, image.pixels, { x: 0, y: 0, width: image.width, height: image.height },
       fingerprint, -1, 0, prepareFrameDraws(draws))
@@ -587,14 +599,22 @@ export class IosPreviewController {
   private removeWindowSurface(id: string): void {
     void this.display?.removeSurface(id).then(() => this.schedulePreviewUpdate()).catch(error => this.fail(error))
   }
-  /** Re-render and resubmit the shell surface; one render in flight, at most one queued. */
-  private requestShellRender(): void {
-    if (this.shellRenderInProgress) { this.shellRenderQueued = true; return }
+  /**
+   * Re-render and resubmit the shell surface; one render in flight, at most one queued. A render
+   * `forInput` doesn't wait for the glasses to confirm the frame before it.
+   */
+  private requestShellRender(forInput = false): void {
+    if (this.shellRenderInProgress) {
+      this.shellRenderQueued = true
+      if (forInput) { this.shellInputQueued = true; this.endShellRenderWait?.() }
+      return
+    }
     this.shellRenderInProgress = true
     void (async () => {
       try {
         do {
           this.shellRenderQueued = false
+          this.shellInputQueued = false
           await this.renderShell()
         } while (this.shellRenderQueued)
       } catch (error) { this.fail(error) }
@@ -620,7 +640,15 @@ export class IosPreviewController {
     }
     // Backpressure: the next shell render waits for this one to reach the
     // glasses (the preview target resolves immediately; nothing transmits).
-    await display.waitForFrameFinished(frameId, FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS)
+    // Except for input: the session has its own limit on unconfirmed frames
+    // and keeps only the newest one it hasn't sent.
+    if (!this.shellInputQueued) {
+      await Promise.race([
+        display.waitForFrameFinished(frameId, FRAME_TRANSMIT_BACKPRESSURE_TIMEOUT_MS),
+        new Promise<void>(resolve => { this.endShellRenderWait = resolve }),
+      ])
+      this.endShellRenderWait = null
+    }
     this.schedulePreviewUpdate()
   }
   private allocateFrameId(): number {
@@ -725,8 +753,11 @@ export class IosPreviewController {
         return
       }
     }
-    await shell.receiveInput(event)
-    this.requestShellRender()
+    const outcome = await shell.receiveInput(event)
+    // A release that did nothing needs no repaint (see Shell.receiveInput). Other input can change
+    // chrome without the outcome saying so.
+    if (event.type === 'long-press-release' && !outcome.shell && !outcome.window) return
+    this.requestShellRender(true)
   }
   private async mirrorTap(mirrorNx: number, mirrorNy: number): Promise<void> {
     const { nx, ny } = mirrorToPanelFraction(this.previewCrop, mirrorNx, mirrorNy)
@@ -757,7 +788,7 @@ export class IosPreviewController {
       // An installed EvenHub app's dashboard card, in a window of its own.
       if (host && !installed) {
         try { await launchEvenHubCard(this.buildAppContext({ ...host, appId: id }), id) }
-        catch (error) { this.fail(error) }
+        catch (error) { this.launchFailed('the card', error) }
         return
       }
       if (installed && host) {
@@ -772,7 +803,7 @@ export class IosPreviewController {
           }
           await openEvenHubStoreForPackage(this.buildAppContext(host), installed)
         }
-        catch (error) { this.fail(error) }
+        catch (error) { this.launchFailed(installed.name, error) }
       }
       return
     }
@@ -786,7 +817,12 @@ export class IosPreviewController {
         }))
       } else await app.launch(this.buildAppContext(app), params)
       console.log(`[ios-preview] Launched ${id}`)
-    } catch (error) { this.fail(error) }
+    } catch (error) { this.launchFailed(app.title, error) }
+  }
+  /** The phone may be in a pocket: say on the glasses why nothing opened. */
+  private launchFailed(title: string, error: unknown): void {
+    this.fail(error)
+    if (!this.glassesLocked) shell.showProblem(`Could not open ${title}`, error instanceof Error ? error.message : String(error))
   }
   private async uninstallApp(id: string): Promise<void> {
     const packageId = installedEvenHubPackageId(id)
@@ -805,7 +841,7 @@ export class IosPreviewController {
       submitWindowFrame: (id, planes) => this.submit(id, planes),
       setWindowSurfaceVisible: (id, visible) => this.setWindowSurfaceVisible(id, visible),
       requestShellRender: () => this.requestShellRender(), appendLog: message => console.log(`[ios-app] ${message}`),
-      setTextEditorHost: () => {},
+      setTextEditorHost: host => { this.textEditorHost = host },
     }
   }
   private async launchInProcessApp(windowId: string, surfaceId: string,
@@ -885,8 +921,8 @@ export class IosPreviewController {
       },
       requestShellRender: () => this.requestShellRender(),
       openSettings: section => { void this.launchApp('settings', { section }) },
-      startTextSettingEdit: id => { const setting = getStringSettingById(id); if (setting) void this.editSetting(setting) },
-      endTextSettingEdit: () => {},
+      startTextSettingEdit: id => { const setting = getStringSettingById(id); if (setting) void this.editSettingFromGlasses(setting) },
+      endTextSettingEdit: () => this.settleWaitingEdit(false),
       startTextInput: () => shell.startVoiceInput(),
     })
     this.appHosts.set(appId, host)
@@ -1402,6 +1438,25 @@ export class IosPreviewController {
     this.logTimer = null
     try { File.fromPath(path.join(knownFolders.documents().path, 'bluetooth.log')).writeTextSync(this.logLines.join('\n')) }
     catch (error) { console.warn(`Bluetooth log: ${error}`) }
+  }
+  /** Edit a setting picked on the glasses, taking their editor page away once the phone is done with it. */
+  private async editSettingFromGlasses(setting: Parameters<IosPreviewController['editSetting']>[0]): Promise<void> {
+    await this.editSettingOnceOpen(setting)
+    if (this.textEditorHost?.closeTextEditor()) this.textEditorHost.requestRender()
+  }
+  /** The glasses say to look at the phone app: the prompt is there once it opens. */
+  private async editSettingOnceOpen(setting: Parameters<IosPreviewController['editSetting']>[0]): Promise<boolean> {
+    return (this.active || await this.waitForPhone()) && this.editSetting(setting)
+  }
+  /** True once the phone app is in front; false if the edit is dropped on the glasses, or another one starts, first. */
+  private waitForPhone(): Promise<boolean> {
+    this.settleWaitingEdit(false)
+    return new Promise(resolve => { this.waitingEdit = resolve })
+  }
+  private settleWaitingEdit(proceed: boolean): void {
+    const settle = this.waitingEdit
+    this.waitingEdit = null
+    settle?.(proceed)
   }
   typeIntoApp(): void {
     if (this.glassesLocked || !this.active) return

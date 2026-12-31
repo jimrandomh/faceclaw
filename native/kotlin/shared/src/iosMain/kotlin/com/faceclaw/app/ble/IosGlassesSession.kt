@@ -309,6 +309,9 @@ class IosGlassesSession internal constructor(
 
     fun removeSurface(id: String) = core.removeSurface(id)
 
+    /** See SurfaceCompositor.isSurfaceCurrent. */
+    fun isSurfaceCurrent(surfaceId: String, fingerprint: String): Boolean = core.isSurfaceCurrent(surfaceId, fingerprint)
+
     fun submitShellScene(bytes: NSData, paintMs: Int, frameId: Int) = core.submitShellScene(IosByteReader(bytes), paintMs, frameId)
 
     fun setUnderlayDim(belowZOrder: Int, factor256: Int) = core.setUnderlayDim(belowZOrder, factor256)

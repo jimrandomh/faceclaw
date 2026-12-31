@@ -76,7 +76,7 @@ test('iOS installed apps launch, recover missing packages, and close before unin
 });
 
 test('iOS launch failures on a zeroed package fall back to the store page; other failures still report', async () => {
-  const calls = [], failures = [], app = { packageId: 'test.app', name: 'Test' };
+  const calls = [], failures = [], alerts = [], app = { packageId: 'test.app', name: 'Test' };
   let zeroed = true;
   const modules = {
     "../ui/input-monitor": load("app/ui/input-monitor.ts", {}),
@@ -86,17 +86,24 @@ test('iOS launch failures on a zeroed package fall back to the store page; other
     '../apps/evenhub/updates': { isInstalledPackagePresent: () => true },
     '../apps/evenhub': { openEvenHubStoreForPackage: (_ctx, value) => calls.push(['reinstall', value.packageId]) },
     '../apps/evenhub/manager': { launchInstalledPackage: async () => { calls.push(['launch']); throw new Error('Could not read the EHPK manifest.'); } },
+    '../ui/shell/shell': { shell: { showProblem: (title, text) => alerts.push([title, text]) } },
   };
-  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => modules[id] ?? {} });
+  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { Error, require: id => modules[id] ?? {} });
   const host = Object.create(IosPreviewController.prototype);
   host.buildAppContext = app => app; host.fail = error => failures.push(error.message); host.requestShellRender = () => {};
   await host.launchApp('installed');
   assert.deepEqual(calls, [['launch'], ['discard', 'test.app'], ['reinstall', 'test.app']]);
   assert.deepEqual(failures, []);
+  assert.deepEqual(alerts, []);
   calls.length = 0; zeroed = false;
   await host.launchApp('installed');
   assert.deepEqual(calls, [['launch'], ['discard', 'test.app']]);
   assert.deepEqual(failures, ['Could not read the EHPK manifest.']);
+  assert.deepEqual(alerts, [['Could not open Test', 'Could not read the EHPK manifest.']], 'the glasses say so too');
+  host.glassesLocked = true;
+  await host.launchApp('installed');
+  assert.equal(failures.length, 2);
+  assert.equal(alerts.length, 1, 'nothing shows over the lock notice');
 });
 
 test('iOS settings prompts honor password input and report cancellation', async () => {
@@ -108,6 +115,29 @@ test('iOS settings prompts honor password input and report cancellation', async 
   const accepted = await host.editSetting({ editorTitle: 'Password', inputKind: 'password', get: () => '', set: value => writes.push(value) });
   assert.equal(prompts[0].inputType, 'password');
   assert.equal(accepted, false); assert.deepEqual(writes, []);
+});
+
+test('a text setting picked on the glasses with the phone away is asked for once the app opens, then leaves the glasses', async () => {
+  const prompts = [], writes = [], closed = [];
+  const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', { require: id => id === '@nativescript/core' ? {
+    Dialogs: { prompt: async options => { prompts.push(options.title); return { result: true, text: 'typed' }; } },
+  } : {} });
+  const host = Object.create(IosPreviewController.prototype);
+  host.active = false; host.waitingEdit = null; host.logBluetooth = () => {};
+  host.textEditorHost = { closeTextEditor: () => closed.push(prompts.length) > 0, requestRender() {} };
+  const setting = title => ({ editorTitle: title, get: () => '', set: value => writes.push([title, value]) });
+  const dropped = host.editSettingFromGlasses(setting('First')), edit = host.editSettingFromGlasses(setting('API key'));
+  await dropped;
+  assert.deepEqual(prompts, [], 'nothing can be shown yet');
+  host.active = true; host.settleWaitingEdit(true);
+  await edit;
+  assert.deepEqual(prompts, ['API key'], 'only the latest one asked for');
+  assert.deepEqual(writes, [['API key', 'typed']]);
+  assert.equal(closed.at(-1), 1, 'the glasses editor closes after the phone is done');
+  host.active = false;
+  const cancelled = host.editSettingFromGlasses(setting('Cancelled'));
+  host.settleWaitingEdit(false); await cancelled;
+  assert.equal(prompts.length, 1, 'backing out on the glasses drops it');
 });
 
 test('iOS host forwards hands-free capture mode to the voice bridge', async () => {
@@ -134,11 +164,11 @@ test('iOS phone battery distinguishes unknown, charging, full and unplugged read
   device.batteryLevel = 0; device.batteryState = 1;
   assert.deepEqual({ ...api.readPhoneBatteryState() }, { battery: 0, charging: false });
 });
-test('settings changes propagate between iOS worker isolates once, including after a getter read', () => {
+test('settings changes propagate between iOS worker isolates once, including after a getter read', async () => {
   const store = new Map(), ticks = new Set(), tasks = [];
   const ApplicationSettings = { getString: (k, d) => store.get(k) ?? d, getBoolean: (k, d) => store.get(k) ?? d,
     setString: (k, v) => store.set(k, v), setBoolean: (k, v) => store.set(k, v), hasKey: k => store.has(k) };
-  const context = { require: () => ({ ApplicationSettings }), setTimeout: fn => tasks.push(fn),
+  const context = { require: () => ({ ApplicationSettings }), NSThread: { isMainThread: true }, setTimeout: fn => tasks.push(fn),
     setInterval: fn => { ticks.add(fn); return fn; }, clearInterval: fn => ticks.delete(fn) };
   const main = load('app/native/settings-store.ios.ts', context), worker = load('app/native/settings-store.ios.ts', context);
   const seenMain = [], seenWorker = [];
@@ -146,6 +176,7 @@ test('settings changes propagate between iOS worker isolates once, including aft
   const offWorker = worker.onSettingsStoreChanged(k => seenWorker.push(k));
   main.getStringSetting('terminal.connections', '[]'); worker.getStringSetting('terminal.connections', '[]');
   main.setStringSetting('terminal.connections', '["test"]');
+  await null; // the worker isolate's next turn
   assert.equal(worker.getStringSetting('terminal.connections', '[]'), '["test"]');
   const flush = () => { for (const tick of ticks) tick(); while (tasks.length) tasks.shift()(); };
   flush(); flush();
@@ -268,7 +299,7 @@ test('iOS configures an in-process surface before submitting constructor-trigger
   controller.communicator = null;
   controller.previewTarget = {
     async configureSurface(id) { surfaces.add(id); }, async setSurfaceVisible() {},
-    async removeSurface(id) { surfaces.delete(id); },
+    async removeSurface(id) { surfaces.delete(id); }, isSurfaceCurrent: () => false,
     async submitSurfaceFrame(id, pixels) { assert.ok(surfaces.has(id), `unconfigured ${id}`); submitted.push([...pixels]); },
   };
   let plumbing, early;

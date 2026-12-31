@@ -17,6 +17,24 @@
 * Prevent a brief flash of the Glanceboard before it fades in when waking a G2
 * EvenHub apps: Persian/Farsi, Arabic and Hebrew text in installed fonts is drawn joined, right to left and right-aligned (needs a font with the Arabic Presentation Forms, such as Vazirmatn or Noto Sans Arabic)
 * Navigate: Fix "Couldn't get a GPS fix" unless another app had just used the phone's GPS. It now starts from the phone's Wi-Fi/cell position and keeps waiting for GPS instead of giving up after 10 seconds (Android)
+* Menus keep up better with fast swiping: each swipe sends one picture instead of two, and a repaint that changes nothing is no longer sent
+* iOS: Draw each frame much faster, most of all with a menu open, and don't wait for the last picture to arrive before drawing the next input. Fix short pauses while sending to the glasses, and look up settings less often
+* Saving a timer, a chat or the forecast no longer repaints the whole display
+* The status bar's clock changes on the minute
+* Alerts on the glasses grow to fit their text
+* Assistant: Scroll back through a reply that is longer than its box
+* Terminal: Fix sessions staying blank on hosts with tmux 3.2 (such as Ubuntu 22.04)
+* Terminal: Say so when text can't be sent because the session isn't connected
+* Calendar: Tap an event to read its whole title and location
+* Weather: Keep the last forecast on screen when an update fails
+* EvenHub store: Tap to retry a list that failed to load, and say "Launching..." rather than "Installing..." while an installed app opens
+* Nightscout: The setup hint names the right gesture
+* iOS: The voice dialog says "Listening..." only once the microphone's audio arrives
+* iOS: Say on the glasses when an app couldn't be opened
+* iOS: A text setting picked on the glasses is asked for once the phone app opens
+* Apple Watch: Fix turning the crown getting the app killed. Each click of the crown now moves one item, and Settings > Watch has the crown direction setting
+* Watch: Add Settings > Watch > Crown steps through icons, which makes the crown visit every icon of a grid instead of moving by rows (off by default)
+* Apple Watch: Swipes are sent before the finger lifts, and taps vibrate as it lifts. Turn off "Double tap for back" in the watch app's settings to have taps act 0.3 seconds sooner
 
 ## 0.9.1 - 2026-11-21
 

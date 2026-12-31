@@ -89,9 +89,7 @@ The watch shows the case level under the charging line.
 `protocol` is reserved for incompatible revisions of this format (nothing
 checks it yet). `crownClockwiseNext` mirrors the
 on-glasses Settings > Watch toggle; when false (the default), clockwise crown
-rotation sends previous/up, and when true it sends next/down. Only Wear OS reads
-it, and the toggle only appears on Android; on Apple Watch, clockwise is always
-previous/up.
+rotation sends previous/up, and when true it sends next/down.
 
 `vibrateOnInput` and `soundEffects` mirror the Settings > Watch toggles that appear
 on iOS, and only the Apple Watch app reads them. Wear OS keeps its vibration setting

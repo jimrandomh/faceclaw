@@ -2,6 +2,7 @@ import { runWithFrame, spanCurrent } from "../../native/frame-timings";
 import { encodeShellScene } from "../../graphics/shell-scene";
 import { GrayImage } from "../../graphics/image";
 import { singlePlane, type Plane } from "../../graphics/plane";
+import { truncateText, wrapText } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { EvenAIStatus, EventSourceType, OsEventTypeList, WatchGestureType } from "../../g2/events";
 import { acceptInput } from "../input-monitor";
@@ -409,7 +410,16 @@ function alertW(): number {
   return screenWidth() - 2 * ALERT_X;
 }
 const ALERT_Y = 96;
-const ALERT_H = 96;
+const ALERT_MIN_H = 96;
+/** Kept free under an alert that grows with its text. */
+const ALERT_MARGIN_BOTTOM = 32;
+const ALERT_TEXT_X = 16;
+const ALERT_TITLE_Y = 12;
+/** Between the title's line and the text. */
+const ALERT_TEXT_GAP = 10;
+const ALERT_PADDING_BOTTOM = 12;
+/** Whose popup showAlert's is. */
+const ALERT_DEFAULT_TITLE = "Assistant";
 
 /**
  * A brief text popup on the shell surface (the assistant's show_alert tool and
@@ -419,7 +429,7 @@ const ALERT_H = 96;
 class ShellAlertLayer implements Layer {
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly text: string, private readonly onDismiss: () => void) {
+  constructor(private readonly title: string, private readonly text: string, private readonly onDismiss: () => void) {
     this.timer = setTimeout(() => {
       this.timer = null;
       this.onDismiss();
@@ -431,17 +441,20 @@ class ShellAlertLayer implements Layer {
     const font = getDefaultSmallFont();
     // Positioned within the min-height window band, like the other shell overlays.
     const alertY = minWindowTop() + ALERT_Y;
-    image.fillRect(ALERT_X, alertY, alertW(), ALERT_H, 1);
-    image.drawRect(ALERT_X, alertY, alertW(), ALERT_H, 90);
-    image.drawText(font, ALERT_X + 16, alertY + 12, "Assistant", 200);
-    image.drawTextWrapped({
-      font,
-      x: ALERT_X + 16,
-      y: alertY + 18 + font.lineHeight + 4,
-      width: alertW() - 32,
-      text: this.text,
-      value: 235,
-    });
+    const textX = ALERT_X + ALERT_TEXT_X;
+    const textY = alertY + ALERT_TITLE_Y + font.lineHeight + ALERT_TEXT_GAP;
+    const textWidth = alertW() - 2 * ALERT_TEXT_X;
+    const maxLines = Math.floor((screenHeight() - ALERT_MARGIN_BOTTOM - ALERT_PADDING_BOTTOM - textY) / font.lineHeight);
+    const wrapped = wrapText(font, this.text, textWidth);
+    const lines = wrapped.slice(0, maxLines);
+    if (lines.length < wrapped.length) {
+      lines[maxLines - 1] = truncateText(font, wrapped.slice(maxLines - 1).join(" "), textWidth);
+    }
+    const height = Math.max(ALERT_MIN_H, textY + lines.length * font.lineHeight + ALERT_PADDING_BOTTOM - alertY);
+    image.fillRect(ALERT_X, alertY, alertW(), height, 1);
+    image.drawRect(ALERT_X, alertY, alertW(), height, 90);
+    image.drawText(font, textX, alertY + ALERT_TITLE_Y, truncateText(font, this.title, textWidth), 200);
+    lines.forEach((line, index) => image.drawText(font, textX, textY + index * font.lineHeight, line, 235));
     return image;
   }
 
@@ -1240,8 +1253,13 @@ class Shell {
         this.shellPressReleasedEarly = true;
         return { shell: true, window: false };
       }
-      if (this.activeVoiceLayer || !this.stack.isAtBase() || this.focus !== "window") {
+      if (this.activeVoiceLayer) {
         return { shell: true, window: false };
+      }
+      if (!this.stack.isAtBase() || this.focus !== "window") {
+        // The glasses also report the finger lifting after a swipe. Nothing changed, and a repaint
+        // would send the menu's resting picture, which its slide on the glasses ends on anyway.
+        return { shell: false, window: false };
       }
       const window = this.foregroundWindow();
       if (!window) {
@@ -2147,6 +2165,16 @@ class Shell {
   showAlert(text: string): void {
     if (this.silent) return;
     if (!this.screenOn) this.wake("sidebar");
+    this.pushAlert(ALERT_DEFAULT_TITLE, text);
+  }
+
+  /** Say on the lenses that something went wrong, under a title of its own. */
+  showProblem(title: string, text: string): void {
+    if (!this.screenOn) this.wake("sidebar");
+    this.pushAlert(title, text);
+  }
+
+  private pushAlert(title: string, text: string): void {
     for (const listener of Array.from(this.alertListeners)) {
       try {
         listener(text);
@@ -2154,7 +2182,7 @@ class Shell {
         console.warn("alert listener failed", error);
       }
     }
-    const layer = new ShellAlertLayer(text, () => {
+    const layer = new ShellAlertLayer(title, text, () => {
       this.stack.popIfTop((top) => top === layer);
       this.config.requestShellRender();
     });
