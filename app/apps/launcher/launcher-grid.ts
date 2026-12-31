@@ -47,8 +47,9 @@ export class LauncherGrid<T extends ArrangeableCell> extends IconGrid<T> {
 
   /** What is being moved, and the folder it would go into; null while nothing is. */
   get carried(): { cell: T; into: T | null } | null {
-    const cell = this.find(this.carry?.key);
-    return cell ? { cell, into: this.find(this.carry?.into?.key) } : null;
+    if (!this.carry) return null;
+    const cell = this.find(this.carry.key);
+    return cell ? { cell, into: this.find(this.carry.into?.key) } : null;
   }
 
   selectKey(key: string): void {

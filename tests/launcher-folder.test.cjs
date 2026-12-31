@@ -94,7 +94,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
   if (order) settings.set('launcher.order', JSON.stringify(order));
   const listeners = [];
-  const state = { replayable: true, launched: [], yielded: 0, voice: 0, renders: 0, stack: null, focused: true };
+  const state = { replayable: true, launched: [], yielded: 0, voice: 0, renders: 0, stack: null, focused: true, appReads: 0 };
   const store = {
     getStringSetting: (key, fallback) => settings.get(key) ?? fallback,
     setStringSetting: (key, value) => { settings.set(key, value); for (const listener of [...listeners]) listener(); },
@@ -137,7 +137,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
   const folderStore = load('app/apps/launcher/launcher-folders.ts');
   const apps = Array.from({ length: 12 }, (_, i) => ({ appId: `app${String(i).padStart(2, '0')}`, label: `App${String(i).padStart(2, '0')}`, icon: 'box' }));
   createLauncherWindow({
-    actions: {}, apps: () => apps, launchApp: async (appId) => { state.launched.push(appId); }, uninstallApp: async () => {},
+    actions: {}, apps: () => { state.appReads++; return apps; }, launchApp: async (appId) => { state.launched.push(appId); }, uninstallApp: async () => {},
     submitFrame: async () => {}, setSurfaceVisible: () => {},
   });
   const stack = state.stack;
@@ -691,6 +691,13 @@ test('a move ends as soon as input goes elsewhere, but not under something the s
   await a.step('click');
   await moves('App03');
   assert.deepEqual(a.stored('launcher.order'), ['folder:Box']);
+});
+
+test('a grid at rest is not sorted again to see that nothing is moved', () => {
+  const l = launcher();
+  l.state.appReads = 0;
+  assert.equal(l.stack.layers[0].grid.carried, null);
+  assert.equal(l.state.appReads, 0);
 });
 
 test('a moved app and those it passes slide: first frame the grid as it was, last frame the grid as it is', async () => {
