@@ -11,8 +11,9 @@ final class AirGestures {
     }
     var onGesture: (AirGesture) -> Void = { _ in }
     private(set) var isRunning = false
-    private let motion = CMMotionManager()
     private let worker = Worker()
+    /** The other hand is at the watch until then (system uptime). */
+    private var touchedUntil: TimeInterval = 0
 
     /** The fastest watchOS gives an app live. */
     private static let sampleInterval: TimeInterval = 0.01
@@ -21,14 +22,18 @@ final class AirGestures {
     /** watchOS may hold readings back for a while; a move found this late (s) would only surprise. */
     private static let latest: TimeInterval = 1
 
-    static let isAvailable = CMMotionManager().isDeviceMotionAvailable
+    /** Apple asks for no more than one per app. */
+    private static let motion = CMMotionManager()
+
+    static var isAvailable: Bool { motion.isDeviceMotionAvailable }
 
     func start() {
-        guard !isRunning, motion.isDeviceMotionAvailable else { return }
+        guard !isRunning, Self.isAvailable else { return }
         isRunning = true
         worker.begin(handSide: Self.handSide, palmUpSide: Self.palmUpSide, isInUse: isInUse)
-        motion.deviceMotionUpdateInterval = Self.sampleInterval
-        motion.startDeviceMotionUpdates(to: worker.queue) { [worker, weak self] data, _ in
+        worker.ignoreEverything(until: touchedUntil)
+        Self.motion.deviceMotionUpdateInterval = Self.sampleInterval
+        Self.motion.startDeviceMotionUpdates(to: worker.queue) { [worker, weak self] data, _ in
             guard let data, let gesture = worker.process(MotionSample(data)) else { return }
             let age = ProcessInfo.processInfo.systemUptime - data.timestamp
             Task { @MainActor in
@@ -42,13 +47,13 @@ final class AirGestures {
     func stop() {
         guard isRunning else { return }
         isRunning = false
-        motion.stopDeviceMotionUpdates()
+        Self.motion.stopDeviceMotionUpdates()
     }
 
     /** The other hand is on the watch: whatever this one does meanwhile isn't a gesture. */
     func watchTouched() {
-        guard isRunning else { return }
-        worker.ignoreEverything(until: ProcessInfo.processInfo.systemUptime + Self.touchTime)
+        touchedUntil = ProcessInfo.processInfo.systemUptime + Self.touchTime
+        if isRunning { worker.ignoreEverything(until: touchedUntil) }
     }
 
     /** Which way the hand is, going by how the watch says it's worn; see AirGestureRecognizer. */

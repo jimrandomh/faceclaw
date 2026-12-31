@@ -153,7 +153,11 @@ struct RemoteScreen: View {
 
     /** On the pad itself, so that whether the hand counts is never a question. */
     private var handSwitch: some View {
-        Button { hand.toggle() } label: {
+        Button {
+            hand.watchTouched()
+            hand.toggle()
+            Haptics(prefs: prefs).click()
+        } label: {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(hand.isOn ? .black : .gray)
