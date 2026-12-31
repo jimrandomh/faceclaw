@@ -112,6 +112,14 @@ test('brackets and closing punctuation go with the text they belong to', () => {
   assert.equal(shown('the word (شهر) is'), `the word (${reversed('شهر')}) is`);
 });
 
+test('both spellings of an angle bracket pair up', () => {
+  const order = (text) => visualOrder(bidiLevels(Array.from(text, (char) => char.codePointAt(0))));
+  const expected = order('a \u3008\u0633\u3009 b \u3008\u0633 a\u3009 \u0633');
+  assert.deepEqual(order('a \u2329\u0633\u232a b \u2329\u0633 a\u232a \u0633'), expected);
+  assert.deepEqual(order('a \u2329\u0633\u3009 b \u3008\u0633 a\u232a \u0633'), expected);
+  assert.equal(shown('\u0633\u2329\u0634'), plain('\u0634\u232a\u0633'));
+});
+
 test('characters stand where ICU and FriBidi both put them', () => {
   // Random lines of letters, digits, brackets, separators and isolates, with the order both libraries give.
   const lines = [
