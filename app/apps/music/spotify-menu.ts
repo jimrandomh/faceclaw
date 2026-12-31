@@ -8,12 +8,11 @@ import { submenuItem, TextPageLayer, type MenuItem } from "../../ui/menu";
 import { WindowMenuLayer } from "../../ui/window-menu";
 import { TextViewerLayer } from "../files/text-viewer";
 
-const SETUP_INTRO = global.isIOS
-  ? "Faceclaw controls Spotify through Spotify's Web API, which needs a Spotify developer app of your own. Creating one is free; Spotify requires its owner to have Premium, and controlling playback needs Premium too."
-  : "Faceclaw already shows and controls Spotify on this phone, like any music app. Signing in to Spotify's Web API is optional and adds browsing your Spotify library, playing from Spotify by voice, shuffle / repeat / like, and Spotify playing on your other devices. It needs a Spotify developer app of your own: creating one is free, Spotify requires its owner to have Premium, and controlling playback through it needs Premium too.";
+const SETUP_INTRO = "Faceclaw controls Spotify through Spotify's Web API, which needs a Spotify developer app of your own. Creating one is free; Spotify requires its owner to have Premium, and controlling playback needs Premium too.";
+/** For the Music app on Android, which controls Spotify's media session without it. */
+const OPTIONAL_SETUP_INTRO = "Faceclaw already shows and controls Spotify on this phone, like any music app. Signing in to Spotify's Web API is optional and adds browsing your Spotify library, playing from Spotify by voice, shuffle / repeat / like, and Spotify playing on your other devices. It needs a Spotify developer app of your own: creating one is free, Spotify requires its owner to have Premium, and controlling playback through it needs Premium too.";
 
-const SETUP_HELP = [
-  SETUP_INTRO,
+const SETUP_STEPS = [
   "",
   `1. On a computer, open ${SPOTIFY_DASHBOARD_URL.replace("https://", "")} and sign in with your Spotify account.`,
   "2. Create an app. Any name and description will do.",
@@ -27,10 +26,13 @@ const SETUP_HELP = [
   "Others can sign in with your client ID once you add their Spotify email under User Management in the dashboard (up to five people).",
 ].join("\n");
 
-/** The Spotify row of the Music and Spotify apps' menus: sign in, sign out, client ID, setup help. */
-export function spotifyMenuItem(service: SpotifyService, label = "Spotify"): MenuItem {
-  return submenuItem(label, (ctx) => ctx.stack.push(new SpotifyMenuLayer(service)), {
-    description: global.isIOS
+/**
+ * The Spotify row of the Music and Spotify apps' menus: sign in, sign out, client ID, setup help.
+ * `needed`: the app shows nothing of Spotify without signing in.
+ */
+export function spotifyMenuItem(service: SpotifyService, label = "Spotify", needed = Boolean(global.isIOS)): MenuItem {
+  return submenuItem(label, (ctx) => ctx.stack.push(new SpotifyMenuLayer(service, needed)), {
+    description: needed
       ? "Sign in to Spotify to show and control it from the glasses."
       : "Optional: sign in to Spotify to browse its library and play from it by voice.",
   });
@@ -44,7 +46,7 @@ export function spotifyMenuItem(service: SpotifyService, label = "Spotify"): Men
 export class SpotifyMenuLayer extends WindowMenuLayer {
   private unsubscribe: (() => void) | null = null;
 
-  constructor(private readonly service: SpotifyService) {
+  constructor(private readonly service: SpotifyService, private readonly needed: boolean) {
     super("Spotify", []);
   }
 
@@ -70,7 +72,7 @@ export class SpotifyMenuLayer extends WindowMenuLayer {
     const status = service.signInStatus();
     const help: MenuItem = {
       label: "Setup help",
-      onSelect: (ctx) => ctx.stack.push(new TextViewerLayer(SETUP_HELP, "Spotify setup")),
+      onSelect: (ctx) => ctx.stack.push(new TextViewerLayer(`${this.needed ? SETUP_INTRO : OPTIONAL_SETUP_INTRO}\n${SETUP_STEPS}`, "Spotify setup")),
     };
     if (account) {
       return [

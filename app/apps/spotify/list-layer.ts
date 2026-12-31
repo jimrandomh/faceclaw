@@ -153,8 +153,10 @@ export class SpotifyListLayer implements Layer {
   /** Give the menu the source's rows, keeping the selected row selected wherever it has moved to. */
   private syncRows(): SpotifyRow[] | null {
     const rows = this.source.rows();
-    const selected = this.menu.selectedItem;
-    const index = selected && rows ? rows.findIndex((row) => row.key === selected.key) : -1;
+    const { selectedItem: selected, selectedIndex: current } = this.menu;
+    // A list may have the same song twice: the row it is on comes first.
+    const stays = selected && current !== null && rows?.[current]?.key === selected.key;
+    const index = stays ? current : selected && rows ? rows.findIndex((row) => row.key === selected.key) : -1;
     this.menu.setItems(rows ?? [], index >= 0 ? index : undefined);
     return rows;
   }

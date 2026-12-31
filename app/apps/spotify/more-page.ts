@@ -46,7 +46,7 @@ export function openMorePage(ctx: LayerContext, service: SpotifyService, host: M
       ...(modes?.canShuffle ? [switching("shuffle", "Shuffle", "shuffle", modes.shuffle ? "On" : "Off")] : []),
       ...(modes?.canRepeat ? [switching("repeat", "Repeat", modes.repeat === "track" ? "repeat-1" : "repeat", REPEAT_LABELS[modes.repeat])] : []),
       ...(playing ? [opening("This song", "music", host.song, { subtitle: playing.name })] : []),
-      opening("Account", "settings", (rowCtx) => rowCtx.stack.push(new SpotifyMenuLayer(service))),
+      opening("Account", "settings", (rowCtx) => rowCtx.stack.push(new SpotifyMenuLayer(service, true))),
     ];
   };
   ctx.stack.push(new SpotifyListLayer({ title: "More", empty: "", rows, error: () => "", load: () => {} },
