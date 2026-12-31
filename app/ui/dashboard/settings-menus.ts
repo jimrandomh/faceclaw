@@ -90,6 +90,7 @@ import {
   voiceProviderSetting,
   screenTimeoutSetting,
   wakeWordActionSetting,
+  watchBluetoothLinkSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
   watchCrownStepsIconsSetting,
@@ -256,6 +257,7 @@ function settingsSections(): SettingsSection[] {
           ...watchAppInstallMenuItems(),
           toggleSettingMenuItem(watchRemoteEnabledSetting),
           ...(global.isIOS ? [
+            toggleSettingMenuItem(watchBluetoothLinkSetting),
             toggleSettingMenuItem(watchVibrateOnInputSetting),
             toggleSettingMenuItem(watchSoundEffectsSetting),
           ] : []),

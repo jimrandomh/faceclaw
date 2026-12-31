@@ -34,6 +34,7 @@ import { WEAR_PATHS, wearBridge, type WearMessage } from "../native/wear-bridge"
 import {
   glassesModelName,
   onAnySettingChanged,
+  watchBluetoothLinkSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
   watchMirrorAssistantSetting,
@@ -267,14 +268,16 @@ export class WearRemote {
 
   private publishNow(force: boolean): void {
     if (!this.active) return;
+    const { phase, glassesWorn } = this.host.getState();
     try {
+      wearBridge.setDirectLink(watchBluetoothLinkSetting.get() && watchRemoteEnabledSetting.get()
+        && phase === "connected" && glassesWorn !== false);
       wearBridge.publishState(this.buildState(), force);
     } catch (error) {
       this.host.appendLog(`watch: state publish failed: ${formatError(error)}`);
     }
     // The indicator is only ever drawn while the glasses are connected, so
     // a still-unknown level is worth asking for as soon as they are.
-    const phase = this.host.getState().phase;
     if (phase === "connected" || phase === "charging") this.pollWatchBattery(true);
   }
 

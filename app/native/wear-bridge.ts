@@ -136,6 +136,9 @@ class WearBridge {
     this.getJava()?.sendToWatch(path, JSON.stringify(payload));
   }
 
+  /** Only an Apple Watch has a second way to send its input. */
+  setDirectLink(_offered: boolean): void {}
+
   /** Acknowledge a watch message; `seq` echoes the watch's sequence number. */
   sendAck(nodeId: string, seq: number, ok: boolean, message = ""): void {
     this.getJava()?.sendAck(nodeId, seq, ok, true, message);

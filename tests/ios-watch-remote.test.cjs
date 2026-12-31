@@ -89,7 +89,7 @@ test('a phone that cannot use WatchConnectivity turns the bridge into a no-op', 
 });
 
 /** A WearRemote over a fake bridge and shell. */
-function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_000_000 } = {}) {
+function loadRemote({ phase = 'disconnected', preview = false, directLink = false, now = 1_800_000_000_000 } = {}) {
   const bridge = {
     messageListener: null, connectionListener: null, sent: [],
     isAvailable: () => true,
@@ -98,6 +98,8 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
     publishState() {},
     sendEvent() {},
     sendToWatch() {},
+    directLink: null,
+    setDirectLink(offered) { this.directLink = offered; },
     sendAck(_node, seq, ok, message) { this.sent.push({ seq, ok, message }); },
   };
   const levels = { watch: null, watchCharging: null };
@@ -127,6 +129,7 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
       '../ui/dashboard-settings': {
         glassesModelName: () => 'G1',
         onAnySettingChanged() {}, watchCanUnlockSetting: setting(true), watchCrownClockwiseNextSetting: setting(false),
+        watchBluetoothLinkSetting: setting(directLink),
         watchMirrorAssistantSetting: setting(true), watchRemoteEnabledSetting: setting(true),
         watchVibrateOnInputSetting: setting(true), watchSoundEffectsSetting: setting(false),
       },
@@ -145,7 +148,7 @@ function loadRemote({ phase = 'disconnected', preview = false, now = 1_800_000_0
     appendLog() {},
   });
   const deliver = (pathName, payload) => bridge.messageListener({ path: pathName, payload, nodeId: 'apple-watch' });
-  return { remote, bridge, shell, levels, inputs, intervals, clock, deliver };
+  return { remote, bridge, shell, levels, inputs, intervals, clock, deliver, state };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -224,4 +227,20 @@ test('the mirrored state says when gestures are landing on the preview', () => {
   assert.equal(state.preview, true);
   assert.equal(state.connected, false);
   assert.equal(loadRemote({ phase: 'connected' }).remote.buildState().connected, true);
+});
+
+test('the direct link is offered while the glasses are in use, once it is turned on', () => {
+  const { remote, bridge, state } = loadRemote({ phase: 'connected', directLink: true });
+  const offered = () => { remote.publishNow(false); return bridge.directLink; };
+  assert.equal(offered(), true);
+  state.glassesWorn = false;
+  assert.equal(offered(), false, 'glasses taken off');
+  state.glassesWorn = true;
+  assert.equal(offered(), true);
+  state.phase = 'disconnected';
+  assert.equal(offered(), false, 'glasses gone');
+
+  const off = loadRemote({ phase: 'connected' });
+  off.remote.publishNow(false);
+  assert.equal(off.bridge.directLink, false, 'off by default');
 });

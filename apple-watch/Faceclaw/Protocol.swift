@@ -34,6 +34,8 @@ enum WireKey {
     static let eventAt = "eventAt"
     /** Application context, watch -> phone: the battery report, as JSON. */
     static let battery = "battery"
+    /** Phone -> watch, beside each state while the direct link is offered: the key that protects input sent over PhoneRadio, in base64. */
+    static let radioKey = "radioKey"
 }
 
 /** Ring-style gestures, as the phone's synthetic ring input understands them. */
