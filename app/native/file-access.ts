@@ -10,6 +10,7 @@ import { copyToJavaByteBuffer } from "./java-direct-buffer";
 declare const android: any;
 declare const java: any;
 declare const global: any;
+declare const console: { warn(message: string): void };
 
 const MAX_TEXT_FILE_BYTES = 2_000_000;
 const MAX_TEXT_CHARS = 500_000;

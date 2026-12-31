@@ -11,6 +11,7 @@ function harness() {
   // Stands in for cloud-stt-provider: any provider but "onboard" is a keyed cloud one.
   const provider = {
     usesCloudStt: voice => voice.provider !== 'onboard',
+    transcriptionFor: ({ provider, language = '' }) => ({ provider, language }),
     createCloudSttClient(voice, options, continuous) {
       if (voice.provider === 'onboard') return null;
       const client = { options, continuous, pcm: [], started: false, finished: 0, stopped: false,
@@ -315,6 +316,17 @@ test('a cloud provider keeps continuous capture even where SpeechAnalyzer is sup
   const h = harness(); h.analyzerSupported(true);
   const start = h.bridge.startGlassesCapture(h.session, h.cloud, () => {}, false, true); h.release(); await start;
   assert.equal(h.clouds.length, 1); assert.equal(h.analyzers.length, 0);
+});
+
+test('the bridge tells what the running capture transcribes with, until it listens no more', async () => {
+  const h = harness();
+  assert.equal(h.bridge.transcription, null);
+  const start = h.bridge.startGlassesCapture(h.session, { ...h.cloud, language: 'ja' }, () => {}, false, true); h.release(); await start;
+  // Push-to-talk set to another provider joins it, which changes nothing.
+  await h.bridge.startGlassesCapture(h.session, h.onboard, () => {});
+  assert.deepEqual({ ...h.bridge.transcription }, { provider: 'soniox', language: 'ja' });
+  void h.bridge.stopContinuousCapture();
+  assert.equal(h.bridge.transcription, null);
 });
 
 test('push-to-talk after Transcribe closed starts its own capture instead of joining the finalizing one', async () => {

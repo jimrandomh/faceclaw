@@ -1,4 +1,6 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
+import { keepDirection } from "../../graphics/rtl-text";
+import { lineLeft } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { lineStep } from "../../ui/metrics";
 import { GESTURE_DOUBLE_CLICK, GESTURE_SCROLL, type InputEvent } from "../../ui/gestures";
@@ -63,12 +65,9 @@ export class CaptionsLayer implements Layer {
     for (let index = firstRow; index < Math.min(rows.length, firstRow + visibleRows); index++) {
       const row = rows[index]!;
       const y = bodyTop + (index - firstRow) * step;
-      if (row.prefix) {
-        image.drawText(font, rowX, y, row.prefix, row.prefixValue);
-        image.drawText(font, rowX + font.measureText(row.prefix), y, row.text, row.value);
-      } else {
-        image.drawText(font, rowX + row.indent, y, row.text, row.value);
-      }
+      if (row.prefix) image.drawText(font, rowX, y, row.prefix, row.prefixValue);
+      const textX = rowX + (row.prefix ? font.measureText(row.prefix) : row.indent);
+      image.drawText(font, lineLeft(font, row.text, textX, width - padding.right - textX), y, row.text, row.value);
     }
 
     image.drawText(
@@ -146,5 +145,5 @@ function wrapWords(font: UiFont, text: string, maxWidth: number): string[] {
     }
   }
   if (line) lines.push(line);
-  return lines.length ? lines : [""];
+  return lines.length ? keepDirection(text, lines) : [""];
 }

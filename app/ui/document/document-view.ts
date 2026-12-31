@@ -9,7 +9,10 @@
  */
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
-import { wrapText } from "../../graphics/textwrap";
+import { containsRtl } from "../../graphics/bidi";
+import { rtlPartPositions } from "../../graphics/arabic-font";
+import { keepDirection } from "../../graphics/rtl-text";
+import { lineLeft, wrapText } from "../../graphics/textwrap";
 import { clamp } from "../../util/numeric-util";
 import { drawListScrollbar, drawSelectionHighlight } from "../menu";
 import {
@@ -23,6 +26,8 @@ const INDENT_STEP = 18;
 const MARKER_GUTTER = 16;
 const RIGHT_PAD = 10;
 const CODE_INSET = 6;
+/** What keepDirection puts before a line. */
+const DIRECTION_MARK = /^[\u200e\u200f]/;
 
 /**
  * The size of the region a DocumentView scrolls in. padTop and padBottom are
@@ -265,14 +270,16 @@ export class DocumentView {
       wrapped.forEach((text, index) => {
         let start = cursor;
         if (text.length > 0) {
-          const found = plainText.indexOf(text, cursor);
-          start = found >= 0 ? found : cursor;
+          // Wrapping may have put a direction mark before the line.
+          const written = plainText.includes(text) ? text : text.replace(DIRECTION_MARK, "");
+          const found = plainText.indexOf(written, cursor);
+          start = (found >= 0 ? found : cursor) - (text.length - written.length);
           cursor = start + text.length;
         }
         this.lines.push({
           ...base,
           firstOfNode: index === 0,
-          segments: segmentLine(font, text, start, spans, textX),
+          segments: segmentLine(font, text, start, spans, textX, textWidth),
         });
       });
     }
@@ -367,6 +374,7 @@ function segmentLine(
   start: number,
   spans: readonly InlineSpan[],
   textX: number,
+  textWidth: number,
 ): Segment[] {
   if (text.length === 0) return [];
   const end = start + text.length;
@@ -381,7 +389,16 @@ function segmentLine(
     x += font.measureText(piece);
     cursor = spanEnd;
   }
-  return segments;
+  return containsRtl(text) ? orderSegments(font, text, segments, textX, textWidth) : segments;
+}
+
+/** The segments of a line with right-to-left text, where that puts them. */
+function orderSegments(font: UiFont, line: string, segments: readonly Segment[], textX: number, textWidth: number): Segment[] {
+  const pieces = segments.map(({ text }) => text);
+  const lefts = rtlPartPositions(font, pieces);
+  const lineX = lineLeft(font, line, textX, textWidth);
+  const drawn = keepDirection(line, pieces);
+  return segments.map((segment, index) => ({ ...segment, text: drawn[index]!, x: Math.round(lineX + lefts[index]!) }));
 }
 
 function nextSpanStart(spans: readonly InlineSpan[], cursor: number, end: number): number {

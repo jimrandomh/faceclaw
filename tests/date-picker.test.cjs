@@ -14,11 +14,11 @@ function load(file, modules = {}) {
   return context.exports;
 }
 
-const textwrap = load('app/graphics/textwrap.ts');
+const textwrap = require('../.test-build/app/graphics/textwrap.js');
 const graphics = require('../.test-build/app/graphics/image.js');
 const plane = load('app/graphics/plane.ts', { './image': graphics });
 const gestures = load('app/ui/gestures.ts');
-const { BdfFont } = load('app/graphics/bdffont.ts');
+const { BdfFont } = require('./helpers/bdf-font.cjs');
 const font = (name) => BdfFont.parse(fs.readFileSync(path.join(__dirname, `../app/fonts/terminus/${name}.bdf`), 'utf8'));
 const fonts = { getDefaultSmallFont: () => font('ter-u12n'), getDefaultMediumFont: () => font('ter-u16n') };
 const layers = load('app/ui/layers.ts', {

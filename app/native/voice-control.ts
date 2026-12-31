@@ -2,7 +2,7 @@ import { Utils } from "@nativescript/core";
 
 import { CaptureRestartBackoff } from "./capture-restart";
 import { type CloudSttTranscriptEvent, CloudSttClient, toJavaBytes } from "./cloud-stt";
-import { createCloudSttClient, transcriptionKey } from "./cloud-stt-provider";
+import { createCloudSttClient, transcriptionFor, transcriptionKey, type Transcription } from "./cloud-stt-provider";
 import { newRecordingPath } from "./mic-recording";
 import { SpeechPauseDetector } from "./speech-pause";
 import { toUint8Array } from "../util/array-util";
@@ -128,6 +128,8 @@ export type VoiceEventSource = {
   onMicLevel(listener: (level: number) => void): () => void;
   readonly recording: boolean;
   readonly recordingFailed: boolean;
+  /** What the running capture really transcribes with, whoever asked for it; null when none runs. */
+  readonly transcription: Transcription | null;
 };
 
 /** Who currently wants the mic running. */
@@ -174,6 +176,9 @@ export class FaceclawVoiceControlBridge {
   private captureEndpointing = false;
   // Non-null while a cloud provider owns the transcript; Java only decodes PCM.
   private cloudClient: CloudSttClient | null = null;
+  // What the running cloud client has heard, for a continuous holder, of a
+  // sentence it hasn't settled yet.
+  private unsettledText = "";
   // What the running STT stream captures from and transcribes with
   // (streamKey); a holder asking for something else restarts the stream
   // rather than sharing it.
@@ -547,12 +552,21 @@ export class FaceclawVoiceControlBridge {
     // process's lifetime.
     const micLive = this.micIsLive();
     this.suspendedHolders.delete(holder);
+    const moves = micLive && holder === "continuous" && this.captureHolders.has(holder);
     this.captureHolders.add(holder);
     if (micLive && this.streamProvider === streamKey(options)) {
       // Mic already running; the new holder just shares the existing stream
       // (transcripts are already broadcast to its listeners).
       this.syncRecordingEnabled();
       return;
+    }
+    // A window that was listening moves to another language or provider: its
+    // sentence in progress ends here, as the client that heard it is dropped.
+    // Not with "my voice only", whose verdict on it hasn't come.
+    const unsettled = moves && !this.verificationActive ? this.unsettledText : "";
+    if (unsettled) {
+      this.teardownCapture();
+      this.emitTranscript(unsettled, true);
     }
     this.startStream(options);
   }
@@ -640,6 +654,7 @@ export class FaceclawVoiceControlBridge {
   /** Stop the controller's capture as this bridge's own doing (not a capture that died). */
   private stopNative(): void {
     this.liveCaptureId = 0;
+    this.unsettledText = "";
     if (global.isAndroid) this.controller?.stop();
     this.started = false;
   }
@@ -784,6 +799,11 @@ export class FaceclawVoiceControlBridge {
     return this.suspendedHolders.size > 0 || this.suspendedRaw;
   }
 
+  /** See VoiceEventSource. */
+  get transcription(): Transcription | null {
+    return this.captureHolders.size > 0 && this.streamOptions ? transcriptionFor(this.streamOptions) : null;
+  }
+
   /** Whether `holder` holds the mic, including across a session outage. */
   holdsCapture(holder: CaptureHolder): boolean {
     return this.captureHolders.has(holder) || this.suspendedHolders.has(holder);
@@ -903,6 +923,8 @@ export class FaceclawVoiceControlBridge {
   }
 
   private emitTranscript(text: string, isFinal: boolean, metadata?: CloudSttTranscriptEvent): void {
+    // Only a cloud client's words come with metadata, and none after it is stopped.
+    if (metadata) this.unsettledText = !isFinal && this.captureHolders.has("continuous") ? text : "";
     // "My voice only": a rejected session's final transcript is emptied so
     // nothing downstream (assistant, dictation) acts on another speaker's
     // words. The verification verdict is posted before the final, and cloud

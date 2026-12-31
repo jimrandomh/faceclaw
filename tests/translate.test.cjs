@@ -19,16 +19,18 @@ function settingsHarness({ main = 'onboard', setUp = [] } = {}) {
   }
   const labels = { elevenlabs: 'ElevenLabs', whisper: 'OpenAI (Whisper)', soniox: 'Soniox', 'whisper-server': 'Whisper server' };
   const available = new Set(setUp);
-  return loader({}, {
-    '../../ui/dashboard-settings': {
-      ConfigSettingEnum: Setting,
-      ConfigSettingBoolean: Setting,
-      isVoiceProviderSetUp: provider => available.has(provider),
-      voiceProviderSetting: {
-        get: () => main,
-        displayValue: provider => labels[provider] ?? provider,
-      },
+  const dashboardSettings = {
+    ConfigSettingEnum: Setting,
+    ConfigSettingBoolean: Setting,
+    isVoiceProviderSetUp: provider => available.has(provider),
+    voiceProviderSetting: {
+      get: () => main,
+      displayValue: provider => labels[provider] ?? provider,
     },
+  };
+  return loader({}, {
+    '../../ui/dashboard-settings': dashboardSettings,
+    '../ui/dashboard-settings': dashboardSettings,
   })('app/apps/translate/translate-settings.ts');
 }
 

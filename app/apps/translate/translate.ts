@@ -1,4 +1,5 @@
 import { GrayImage } from "../../graphics/image";
+import { lineLeft } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { lineStep } from "../../ui/metrics";
 import { MicLevelMeter, paintListeningHeader, RECORDING_FAILED_NOTICE } from "../../ui/listening-header";
@@ -101,7 +102,8 @@ export class TranslateLayer implements Layer {
     const firstLine = this.scroll.layout(lines.length, layout.pageLines);
     for (let index = firstLine; index < Math.min(lines.length, firstLine + layout.drawnLines); index++) {
       const y = bodyTop + (index - firstLine) * step;
-      image.drawText(font, layout.textX, y, lines[index]!.text, lines[index]!.gray);
+      const { text, gray } = lines[index]!;
+      image.drawText(font, lineLeft(font, text, layout.textX, maxWidth), y, text, gray);
     }
 
     if (lines.length > layout.pageLines) {

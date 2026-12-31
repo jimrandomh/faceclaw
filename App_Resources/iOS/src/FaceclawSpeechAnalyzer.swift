@@ -3,8 +3,9 @@ import CoreMedia
 import Foundation
 import Speech
 
-/// Long-form on-device transcription with SpeechAnalyzer and SpeechTranscriber
-/// (iOS 26+), for continuous capture (Transcribe, Teleprompter, Calculator):
+/// Long-form on-device transcription with SpeechAnalyzer (iOS 26+) and its
+/// SpeechTranscriber, or DictationTranscriber for the languages only that one
+/// knows, for continuous capture (Transcribe, Teleprompter, Calculator):
 /// FaceclawSpeech's SFSpeechRecognizer only handles short dictations. It takes
 /// the same 16 kHz mono PCM16LE the cloud providers get (see
 /// app/native/speech-analyzer-stt.ios.ts) and reports JSON events on the main
@@ -40,6 +41,18 @@ public class FaceclawSpeechAnalyzer: NSObject {
     public static func isSupported() -> Bool {
         if #available(iOS 26.0, *) { return SpeechTranscriber.isAvailable }
         return false
+    }
+
+    /// The languages this device can transcribe (ISO 639 codes, two letters where there are), once loadLanguages has asked.
+    public private(set) static var languages: [String] = []
+
+    /// Ask the system which languages it can transcribe; `languages` has them from the completion on.
+    public static func loadLanguages(completion: @escaping () -> Void) {
+        guard #available(iOS 26.0, *), isSupported() else { return completion() }
+        Task { @MainActor in
+            languages = await AnalyzerEngine.languages()
+            completion()
+        }
     }
 
     /// `language` is a locale identifier ("en", "en-US"), or "" for the device's preferred language.
@@ -83,6 +96,24 @@ public class FaceclawSpeechAnalyzer: NSObject {
 @MainActor
 private final class AnalyzerEngine {
     private static let sampleRate = 16000.0
+    /// The two kinds of transcriber.
+    private enum Transcriber {
+        case speech(SpeechTranscriber)
+        case dictation(DictationTranscriber)
+
+        var module: any SpeechModule {
+            switch self {
+            case .speech(let transcriber): return transcriber
+            case .dictation(let transcriber): return transcriber
+            }
+        }
+    }
+    /// What their results have in common.
+    private struct Heard {
+        let text: AttributedString
+        let range: CMTimeRange
+        let isFinal: Bool
+    }
     private let emit: ([String: Any]) -> Void
     private let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: AnalyzerEngine.sampleRate, channels: 1, interleaved: true)!
     private var analyzer: SpeechAnalyzer?
@@ -107,28 +138,62 @@ private final class AnalyzerEngine {
         if !closed { emit(event) }
     }
 
+    static func languages() async -> [String] {
+        let locales = await SpeechTranscriber.supportedLocales + DictationTranscriber.supportedLocales
+        return Set(locales.compactMap { $0.language.languageCode?.identifier(.alpha2) }).sorted()
+    }
+
+    private static func identifier(for language: String) -> String {
+        let preferred = Locale.preferredLanguages
+        if language.isEmpty { return preferred.first ?? "en-US" }
+        let asked = Locale.Language(identifier: language)
+        if asked.region != nil { return language }
+        // A bare "en" would give whichever English the system lists first.
+        return preferred.first { Locale.Language(identifier: $0).languageCode == asked.languageCode } ?? asked.maximalIdentifier
+    }
+
+    /// The transcriber for a locale, with the locale it goes by, or nil when this device has none.
+    private static func transcriber(for asked: Locale) async -> (Transcriber, Locale)? {
+        if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: asked) {
+            return (.speech(SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                              reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])), locale)
+        }
+        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: asked) {
+            return (.dictation(DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
+                                                    reportingOptions: [.volatileResults, .frequentFinalization],
+                                                    attributeOptions: [.audioTimeRange])), locale)
+        }
+        return nil
+    }
+
+    /// Keep the locale's model installed between sessions (best effort). An app
+    /// may hold only a few, so the ones of languages used before make room.
+    private static func reserve(_ locale: Locale) async {
+        var reserved = await AssetInventory.reservedLocales
+        if reserved.contains(locale) { return }
+        while reserved.count >= AssetInventory.maximumReservedLocales, let old = reserved.popLast() {
+            await AssetInventory.release(reservedLocale: old)
+        }
+        _ = try? await AssetInventory.reserve(locale: locale)
+    }
+
     private func prepare(language: String) async {
         send(["kind": "status", "message": "Preparing on-device transcription…"])
-        let identifier = language.isEmpty ? (Locale.preferredLanguages.first ?? "en-US") : language
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier)) else {
+        let identifier = Self.identifier(for: language)
+        guard let (transcriber, locale) = await Self.transcriber(for: Locale(identifier: identifier)) else {
             fail("On-device transcription doesn't support \(identifier). Choose a cloud or Whisper server transcription provider (Settings > Voice).")
             return
         }
         if closed { return }
-        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                                            reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
         do {
-            // Keep the model installed between sessions (best effort).
-            if !(await AssetInventory.reservedLocales).contains(locale) {
-                _ = try? await AssetInventory.reserve(locale: locale)
-            }
+            await Self.reserve(locale)
             if closed { return }
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module]) {
                 if closed { return }
                 try await download(request)
             }
             if closed { return }
-            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber.module]) else {
                 fail("On-device transcription has no usable audio format.")
                 return
             }
@@ -141,7 +206,7 @@ private final class AnalyzerEngine {
                 self.converter = converter
             }
             analyzerFormat = format
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let analyzer = SpeechAnalyzer(modules: [transcriber.module])
             let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
             self.analyzer = analyzer
             self.input = input
@@ -230,11 +295,13 @@ private final class AnalyzerEngine {
         analyzer = nil
     }
 
-    private func collect(_ transcriber: SpeechTranscriber) async {
+    private func collect(_ transcriber: Transcriber) async {
         do {
-            for try await result in transcriber.results {
-                if closed { return }
-                send(event(for: result))
+            switch transcriber {
+            case .speech(let transcriber):
+                try await report(transcriber.results) { Heard(text: $0.text, range: $0.range, isFinal: $0.isFinal) }
+            case .dictation(let transcriber):
+                try await report(transcriber.results) { Heard(text: $0.text, range: $0.range, isFinal: $0.isFinal) }
             }
             send(["kind": "finished"])
         } catch {
@@ -242,7 +309,14 @@ private final class AnalyzerEngine {
         }
     }
 
-    private func event(for result: SpeechTranscriber.Result) -> [String: Any] {
+    private func report<Results: AsyncSequence>(_ results: Results, as heard: (Results.Element) -> Heard) async throws {
+        for try await result in results {
+            if closed { return }
+            send(event(for: heard(result)))
+        }
+    }
+
+    private func event(for result: Heard) -> [String: Any] {
         let text = result.text
         var speechEnd: Double?
         for run in text.runs {
