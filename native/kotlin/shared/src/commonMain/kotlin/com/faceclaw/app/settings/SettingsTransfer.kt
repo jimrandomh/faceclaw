@@ -58,7 +58,7 @@ object SettingsTransfer {
     private val platformLocalKeys = setOf(
         "notifications.sources", // Android package names vs iOS bundle identifiers
         "music.apps", "music.lastApp", // Android media-browser packages
-        "files.bookmarks", "teleprompter.recents", // paths in this phone's storage
+        "files.bookmarks", "teleprompter.recents", "teleprompter.places", // paths in this phone's storage
         "evenhub.installedApps.v1", // packages unpacked into this phone's storage
         "integrations.evenhub.terminalId", "integrations.evenhub.openUdid", // per-phone EvenHub device IDs
     )

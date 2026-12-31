@@ -61,6 +61,7 @@ import {
 import * as frameTimings from "../../native/frame-timings";
 import { getActiveDisplay } from "../../native/active-display";
 import { GESTURE_DOUBLE_CLICK, type InputEvent } from "../../ui/gestures";
+import { sshPasswordSecretId } from "./ssh-password";
 import type { KeyEvent } from "../../g2/keyboard/keys";
 import { encodeTerminalKey, terminalScrollbackKey } from "./terminal-keys";
 import { G2MirrorClient, type G2MirrorSession, type G2MirrorState } from "../../native/g2mirror-client";
@@ -786,10 +787,6 @@ function clientOptionsFor(connection: TerminalConnection): ClientRecipe | null {
       return new TmuxClient({ openChannel, label, cols, rows, stateKey: role === "control" ? connectionId : "" });
     },
   };
-}
-
-function sshPasswordSecretId(connectionId: string): string {
-  return `terminal.password.${connectionId}`;
 }
 
 /** Failures that retrying can't fix: the user has to verify a key or supply credentials. */
