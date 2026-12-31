@@ -284,3 +284,18 @@ test('a saved address is the one led to, however near its namesake', async (t) =
   h.maps.findRoutes = (from, destination, mode) => { to.push(destination); return findRoutes(from, destination, mode); };
   await h.tool('start_route', { query: 'home' }); assert.equal(JSON.stringify(to), '[[-118.243,34.054]]');
 });
+
+test('stopping while a route is looked up calls it off', async (t) => {
+  const h = await app(); t.after(h.close);
+  await h.fix(START);
+  for (const step of ['searchPlaces', 'findRoutes']) {
+    const real = h.maps[step]; let answer;
+    h.maps[step] = (...args) => new Promise((resolve) => { answer = () => resolve(real(...args)); });
+    await h.ask('start_route', { query: 'museum', profile: 'walking' });
+    assert.equal((await h.tool('stop_route')).content, 'Navigation stopped.', step);
+    answer(); await flush(); assert.match(await h.status(), /not active/, step);
+    assert.equal((await h.tool('stop_route')).content, 'Navigation was not active.', step);
+    h.maps[step] = real;
+  }
+  assert.equal((await h.tool('start_route', { query: 'museum', profile: 'walking' })).ok, true);
+});
