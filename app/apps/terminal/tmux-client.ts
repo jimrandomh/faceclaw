@@ -567,6 +567,11 @@ export class TmuxClient {
     // Already gone is as good as ended.
     if (this.phase === "connected" && !this.rows.has(paneId)) return;
     await this.runOnHost("Ending the session", () => endCommand(paneId), /^FACECLAW-ENDED()$/);
+    // Not left to the next listing, which may have a new session by the same
+    // id: tmux ends with its last session, and then counts from %0 again.
+    this.rows.delete(paneId);
+    this.sessions = this.sessions.filter((session) => session.socket !== paneId);
+    this.emitState();
   }
 
   /** Run a command on the host; resolves to what `done` captures from the line that says it worked. */
