@@ -1,8 +1,8 @@
 /** Places and routes from Mapbox, with the token from Settings (Android; iOS uses Apple Maps, see maps-service.ios.ts). */
-import { fetchRoute, geocodeForward, isMapboxConfigured, type Route as MapboxRoute, type RouteProfile } from "../../native/mapbox";
+import { fetchRoute, geocodeForward, isMapboxConfigured, MapboxError, type MapboxErrorReason, type Route as MapboxRoute, type RouteProfile } from "../../native/mapbox";
 import { feedText } from "./feed-text";
 import { cumulativeMeters, haversineMeters, snapToLine } from "./geo";
-import { NavigateError } from "./navigate-error";
+import { NavigateError, type NavigateErrorCode } from "./navigate-error";
 import type { Maneuver, Place, Point, TravelMode, Route, Turn } from "./route-types";
 
 const PROFILES: Record<TravelMode, RouteProfile> = { walk: "walking", bike: "cycling", drive: "driving" };
@@ -12,10 +12,20 @@ export function mapsProblem(): NavigateError | null {
   return isMapboxConfigured() ? null : new NavigateError("needs-token");
 }
 
+const ERROR_CODES: Record<Exclude<MapboxErrorReason, "failed">, NavigateErrorCode> = {
+  "no-token": "needs-token", "bad-token": "bad-token", offline: "offline", busy: "busy", "no-route": "no-route",
+};
+
+/** Anything unexpected stays as it is, so the log says what it was. */
+function rethrow(error: unknown): never {
+  if (error instanceof MapboxError && error.reason !== "failed") throw new NavigateError(ERROR_CODES[error.reason]);
+  throw error;
+}
+
 const at = ([longitude, latitude]: Point) => ({ longitude, latitude });
 
 export async function searchPlaces(query: string, near: Point): Promise<Place[]> {
-  const found = await geocodeForward(query, at(near), SEARCH_LIMIT);
+  const found = await geocodeForward(query, at(near), SEARCH_LIMIT).catch(rethrow);
   return found.map((place) => ({
     name: feedText(place.name),
     address: feedText(place.placeFormatted),
@@ -26,11 +36,11 @@ export async function searchPlaces(query: string, near: Point): Promise<Place[]>
 }
 
 export async function findRoutes(from: Point, to: Point, mode: TravelMode): Promise<Route[]> {
-  return [fromMapbox(await fetchRoute(at(from), at(to), PROFILES[mode]))];
+  return [fromMapbox(await fetchRoute(at(from), at(to), PROFILES[mode]).catch(rethrow))];
 }
 
 export async function roadSeconds(from: Point, to: Point, mode: TravelMode): Promise<number> {
-  return (await fetchRoute(at(from), at(to), PROFILES[mode])).durationSec;
+  return (await fetchRoute(at(from), at(to), PROFILES[mode]).catch(rethrow)).durationSec;
 }
 
 const MODIFIERS: Record<string, Turn> = {

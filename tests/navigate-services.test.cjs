@@ -43,3 +43,32 @@ test('distances and times follow the settings and stay short', () => {
   assert.equal([9, 120, 940, 990, 12_400].map(formatDistance).join(), '10 m,100 m,950 m,1.0 km,12 km');
   assert.equal([5, 1500, 3600, 5400].map(formatDuration).join(), '1 min,25 min,1 h,1 h 30');
 });
+
+/** The real Mapbox client and service, on top of a network that answers as told. */
+function mapbox(answer, token = 'pk.test') {
+  const load = loader({ Math, setTimeout, clearTimeout, encodeURIComponent, Promise }, {
+    '../graphics/image': {}, './image-bytes': {}, '../../graphics/image': {},
+    './settings-store': { getStringSetting: () => token }, '../util/http': { fetchWithUserAgent: async () => answer() },
+  });
+  const { toNavigateError } = load(APP + 'navigate-error.ts');
+  return { ...load(APP + 'maps-service.ts'), codeOf: (error) => toNavigateError(error).code };
+}
+
+test('what goes wrong with Mapbox is said for what it is', async () => {
+  const reply = (status, body) => () => ({ ok: status < 400, status, json: async () => body });
+  const [a, b] = [[-122.4, 37.77], [-122.5, 37.7]];
+  const cases = [
+    [() => { throw new TypeError('Network request failed'); }, 'offline'],
+    [reply(401, { message: 'Not Authorized - Invalid Token' }), 'bad-token'], [reply(403, { message: 'Forbidden' }), 'bad-token'],
+    [reply(429, {}), 'busy'], [reply(500, {}), 'failed'],
+    [reply(200, { code: 'NoRoute', routes: [] }), 'no-route'], [reply(200, { code: 'NoSegment', routes: [] }), 'no-route'], [reply(200, { code: 'Ok', routes: [] }), 'no-route'],
+    [reply(422, { code: 'InvalidInput', message: 'Route exceeds maximum distance limitation' }), 'no-route'],
+  ];
+  for (const [answer, code] of cases) {
+    const maps = mapbox(answer);
+    await assert.rejects(maps.findRoutes(a, b, 'walk'), (error) => { assert.equal(maps.codeOf(error), code); return true; });
+  }
+  await assert.rejects(mapbox(cases[0][0]).searchPlaces('museum', a), (error) => error.code === 'offline');
+  await assert.rejects(mapbox(cases[1][0]).roadSeconds(a, b, 'drive'), (error) => error.code === 'bad-token');
+  await assert.rejects(mapbox(cases[0][0], '').searchPlaces('museum', a), (error) => error.code === 'needs-token');
+});
