@@ -17,6 +17,9 @@ static void Answer(void (^completion)(NSString *), NSDictionary *result) {
     completion(data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{\"error\":\"failed\"}");
 }
 
+/** Undocumented: what MapKit adds when the directions server answered that there is no way. */
+static NSString *const kDirectionsProblemKey = @"MKErrorDirectionsErrorInfoKey";
+
 /** Error codes shared with NavigateErrorCode in app/apps/navigate/navigate-error.ts. */
 static NSString *ErrorCode(NSError *error) {
     if ([error.domain isEqualToString:NSURLErrorDomain]) return @"offline";
@@ -25,7 +28,8 @@ static NSString *ErrorCode(NSError *error) {
             case MKErrorPlacemarkNotFound: return @"not-found";
             case MKErrorDirectionsNotFound: return @"no-route";
             case MKErrorLoadingThrottled: return @"busy";
-            case MKErrorServerFailure: return @"offline";
+            // Also what a place without a way there comes as; only then the server says why.
+            case MKErrorServerFailure: return error.userInfo[kDirectionsProblemKey] ? @"no-route" : @"offline";
             default: break;
         }
     }
