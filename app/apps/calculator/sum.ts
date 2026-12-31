@@ -183,20 +183,26 @@ type Arithmetic<Value> = {
   raise(base: Value, exponent: Value): Value;
   squareRoot(a: Value): Value;
   hundredth(a: Value): Value;
+  /** `a` and a share of it more, or less when the share is negative: a × (1 + share). */
+  grow(a: Value, share: Value): Value;
   number(digits: string): Value;
   answer(value: Fraction): Value;
 };
 
 const FRACTIONS: Arithmetic<Fraction> = {
   add, subtract: (a, b) => add(a, negate(b)), multiply, divide, negate, raise, squareRoot,
-  hundredth: (a) => multiply(a, HUNDREDTH), number: parseDecimal, answer: (value) => value,
+  hundredth: (a) => multiply(a, HUNDREDTH), grow: (a, share) => multiply(a, add(ONE, share)), number: parseDecimal, answer: (value) => value,
 };
 
-/** The notation of the maths engine (math/), which has no percentages, and doesn't take "sqrt(9)" alone for a problem. */
+/**
+ * The notation of the maths engine (math/), which has no percentages, and
+ * doesn't take "sqrt(9)" alone for a problem. Every operand is written once,
+ * or a row of percentages would double the text with each.
+ */
 const ENGINE_NOTATION: Arithmetic<string> = {
   add: (a, b) => `(${a}+${b})`, subtract: (a, b) => `(${a}-${b})`, multiply: (a, b) => `(${a}*${b})`, divide: (a, b) => `(${a}/${b})`,
   negate: (a) => `(-${a})`, raise: (base, exponent) => `(${base}^${exponent})`, squareRoot: (a) => `(${a}^(1/2))`,
-  hundredth: (a) => `(${a}/100)`, number: (digits) => digits, answer: ({ n, d }) => `(${n}/${d})`,
+  hundredth: (a) => `(${a}/100)`, grow: (a, share) => `(${a}*(1+${share}))`, number: (digits) => digits, answer: ({ n, d }) => `(${n}/${d})`,
 };
 
 /** `isPercent`: nothing but a percentage, which + and − take of what stands before them. */
@@ -226,8 +232,10 @@ function workOut<Value>(sum: SumText, answers: readonly Fraction[], arithmetic: 
       const isMinus = peek() === MINUS;
       if (!take(PLUS) && !take(MINUS)) return left.value;
       const right = product();
-      const amount = right.isPercent && !left.isPercent ? arithmetic.multiply(left.value, right.value) : right.value;
-      left = { value: arithmetic[isMinus ? "subtract" : "add"](left.value, amount), isPercent: left.isPercent && right.isPercent };
+      const changed = right.isPercent && !left.isPercent
+        ? arithmetic.grow(left.value, isMinus ? arithmetic.negate(right.value) : right.value)
+        : arithmetic[isMinus ? "subtract" : "add"](left.value, right.value);
+      left = { value: changed, isPercent: left.isPercent && right.isPercent };
     }
   }
 

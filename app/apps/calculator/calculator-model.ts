@@ -58,7 +58,7 @@ export const HISTORY_KEY = "calculator.history";
 const MAX_HISTORY = 30;
 /** Answers with more digits than this aren't kept for the next time. */
 const MAX_STORED_DIGITS = 400;
-/** More than fits any display; a stuck key stops here. */
+/** More than fits any display; a stuck key stops here, and something said that is longer is no sum. */
 const MAX_SUM_LENGTH = 60;
 /** Digits an answer in another unit is rounded to. */
 const UNIT_DIGITS = 7;
@@ -245,11 +245,12 @@ export class CalculatorModel {
         return this.spokenReply(answer.reading);
       }
     }
+    const reading = answer?.reading ?? null;
     if (isCurrent) {
-      this.reply = { heard, text: answer?.text ?? NOT_UNDERSTOOD };
+      this.reply = { heard, text: answer && reading !== null ? answer.text : NOT_UNDERSTOOD };
       this.onChanged();
     }
-    return { ok: answer !== null, text: answer?.reading ?? NOT_UNDERSTOOD };
+    return { ok: reading !== null, text: reading ?? NOT_UNDERSTOOD };
   }
 
   // -------------------------------------------------------------------------
@@ -269,7 +270,7 @@ export class CalculatorModel {
   }
 
   /** The sum with its answer; `reading` of an answer that came without a sum. */
-  private spokenReply(reading = ""): { ok: boolean; text: string } {
+  private spokenReply(reading: string | null = null): { ok: boolean; text: string } {
     const answer = this.answer;
     if (answer?.kind !== "number") return { ok: false, text: answer?.text ?? NOT_UNDERSTOOD };
     const result = numberLine(answer.number) + answer.unit;
@@ -352,7 +353,7 @@ export class CalculatorModel {
     const spoken = readSpokenSum(text);
     if (!spoken) return false;
     const before = { sum: this.sum, answers: [...this.answers], isDone: this.isDone, asked: this.asked };
-    if (!this.placeSpoken(spoken, standsAlone) || this.result() === "unreadable") {
+    if (!this.placeSpoken(spoken, standsAlone) || this.sum.length > MAX_SUM_LENGTH || this.result() === "unreadable") {
       Object.assign(this, before);
       return false;
     }

@@ -10,10 +10,10 @@ import { readSpokenSum } from "./spoken-sum";
 
 /**
  * What a question comes to: the answer in one line, and with how the question
- * was understood. `isSum` when it is a number or a sum, to be worked out and
- * gone on from; anything else is only words.
+ * was understood (null for a sum that is still to be worked out). `isSum` when
+ * it is a number or a sum, to be gone on from; anything else is only words.
  */
-export type QuestionAnswer = { text: string; reading: string; isSum: boolean };
+export type QuestionAnswer = { text: string; reading: string | null; isSum: boolean };
 
 const DECIMAL = /^[-−]?\d[\d,]*(?:\.\d+)?$/;
 const FRACTION = /^([-−]?\d+)\/(\d+)$/;
@@ -58,6 +58,6 @@ export function questionAnswerer(reword: (question: string) => Promise<string | 
     if (local !== null) return local;
     const notation = notationIn(await reword(question));
     if (notation === null) return null;
-    return readSpokenSum(notation) ? { text: notation, reading: notation, isSum: true } : answerLocally(notation, usesDegrees());
+    return readSpokenSum(notation) ? { text: notation, reading: null, isSum: true } : answerLocally(notation, usesDegrees());
   };
 }

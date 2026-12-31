@@ -36,7 +36,7 @@ test('a model only puts the question as a sum, and is asked last', async () => {
   const answer = questionAnswerer(async (question) => { asked.push(question); return '```\n1000 * 1.05^3\n```'; }, () => false);
   assert.equal((await answer('is 91 prime')).text, '91 is not prime');
   assert.deepEqual(asked, []);
-  assert.deepEqual(await answer('a thousand at five percent for three years'), { text: '1000 * 1.05^3', reading: '1000 * 1.05^3', isSum: true });
+  assert.deepEqual(await answer('a thousand at five percent for three years'), { text: '1000 * 1.05^3', reading: null, isSum: true });
   assert.equal((await questionAnswerer(async () => '3x = 12', () => false)('what times three is a dozen')).text, 'x = 4');
   for (const reply of [null, '', 'none', 'None.', 'I am sorry, I cannot help with that.', `The answer is 5 ${'because '.repeat(30)}`]) {
     assert.equal(notationIn(reply), null, String(reply));
@@ -183,7 +183,7 @@ test('a question it cannot read leaves the sum alone', async () => {
 });
 
 test('a late answer never lands on another sum', async () => {
-  const waiting = [], SUM = { text: '1000 * 1.05^3', reading: '1000 * 1.05^3', isSum: true };
+  const waiting = [], SUM = { text: '1000 * 1.05^3', reading: null, isSum: true };
   const { calculator, press, display } = model({ answer: () => new Promise((resolve) => waiting.push(resolve)) });
   let renders = 0;
   calculator.onChanged = () => { renders++; };
@@ -217,6 +217,18 @@ test('an answer in words is never taken for a sum', async () => {
   await calculator.say('sine of 30');
   await calculator.say('times 4');
   assert.deepEqual(display(), ['0.5 × 4 =', '2'], 'a number can be gone on from');
+});
+
+test('a sum longer than the calculator holds is refused, however it comes', async () => {
+  const long = Array.from({ length: 40 }, () => '9').join(' + ');
+  const { calculator, press, display } = model({ answer: async () => ({ text: long, reading: null, isSum: true }) });
+  press('45×');
+  assert.deepEqual(await calculator.say(long), { ok: false, text: "Didn't understand" });
+  assert.deepEqual(await calculator.say('forty nines'), { ok: false, text: "Didn't understand" }, 'from a model');
+  assert.deepEqual(press('<'), ['45 ×', '45'], 'the sum there is unharmed');
+  press('C');
+  for (let i = 0; i < 40; i++) await calculator.say(i % 2 ? 'nine' : 'plus nine plus');
+  assert.ok(calculator.sum.length <= 60, 'nor does it grow bit by bit');
 });
 
 test('an answer that fails to come says so', async () => {
@@ -489,6 +501,35 @@ test('the engine only gets sums it reads the same way', () => {
     void calculator.say(text);
     assert.equal(engine(calculator.problem), answer, text);
   }
+});
+
+test('a sum for the engine is as long as the sum, and comes to the same', () => {
+  const { env } = model();
+  const { engineSum, evaluateSum, fraction } = env.load('apps/calculator/sum');
+  const { MathSession, parseCommand } = env.load('apps/calculator/math/session');
+  const lengths = [5, 10, 15, 20].map((count) => engineSum('9' + '+9%'.repeat(count), []).length);
+  assert.deepEqual([lengths[1] - lengths[0], lengths[2] - lengths[1], lengths[3] - lengths[2]], Array(3).fill(lengths[1] - lengths[0]));
+  assert.ok(lengths[3] < 500, String(lengths[3]));
+
+  let seed = 5, compared = 0;
+  const random = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const make = (depth) => {
+    if (depth === 0 || random(4) === 0) return `${1 + random(200)}${random(3) ? '' : '%'}`;
+    const inner = `${make(depth - 1)}${'+−×÷'[random(4)]}${make(depth - 1)}`;
+    return random(2) ? `(${inner})` : inner;
+  };
+  for (let i = 0; i < 1500; i++) {
+    const sum = make(3);
+    let value;
+    try { value = evaluateSum(sum); } catch { continue; } // Divided by zero.
+    if (!sum.includes('%')) continue;
+    const headline = new MathSession(false).execute(parseCommand(engineSum(sum, []))).headline;
+    const exact = /^(-?\d+)(?:\/(\d+))?$/.exec(headline);
+    if (exact) assert.deepEqual(fraction(BigInt(exact[1]), BigInt(exact[2] ?? 1)), value, sum);
+    else assert.ok(Math.abs(Number(headline) - Number(value.n) / Number(value.d)) <= 1e-5 * Math.max(1, Math.abs(Number(headline))), `${sum}: ${headline}`);
+    compared++;
+  }
+  assert.ok(compared > 400, String(compared));
 });
 
 test('a touch on the phone presses what is there', async () => {
