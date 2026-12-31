@@ -562,6 +562,24 @@ test('renaming a folder to the name it has keeps its place, and the case of its 
   assert.deepEqual(a.stored('launcher.folders'), { app03: 'Work', app05: 'Work' }, 'the name of another folder still means that one');
 });
 
+test('while an app in an open folder is moved, a touch anywhere is left to be the click that puts it down', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  a.goTo('Box');
+  await a.step('click');
+  const panel = panelRect(a.paint(50000));
+  a.goTo('App04');
+  await a.pick('Move');
+  await a.step('scroll-up');
+  a.paint(51000);
+  for (const [x, y] of [[panel.x - 5, panel.y + 10], [panel.x + 40, panel.y + panel.height - 40]]) {
+    assert.equal(await a.stack.hitTest(x, y), false);
+    assert.equal(a.stack.isAtBase(), false, 'the folder stays open');
+    assert.equal(a.grid().carried.cell.label, 'App04');
+  }
+  await a.step('click');
+  assert.deepEqual(a.labels(), ['App04', 'App03']);
+});
+
 test('a folder name can be spoken or typed, and only while one is asked for', async () => {
   const a = arranger('ring', { folders: { app03: 'Box' } });
   assert.equal(a.state.window.receiveTextInput, undefined);

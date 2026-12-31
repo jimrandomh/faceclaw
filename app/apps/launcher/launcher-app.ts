@@ -598,8 +598,13 @@ class LauncherFolderLayer implements Layer {
     await this.grid.handleInput(event, ctx);
   }
 
-  /** A touch on the phone's mirror: on the panel it opens the app under it, off the panel it closes the folder. */
+  /**
+   * A touch on the phone's mirror: on the panel it opens the app under it, off
+   * the panel it closes the folder. While an app is moved, it is the click that
+   * puts it down, wherever it lands (see LauncherGrid.hitTest).
+   */
   async hitTest(x: number, y: number, ctx: LayerContext): Promise<boolean> {
+    if (this.grid.carried) return false;
     const panel = this.panel;
     if (panel && (x < panel.x || y < panel.y || x >= panel.x + panel.width || y >= panel.y + panel.height)) {
       this.host.closeFolder(ctx.stack, true);
