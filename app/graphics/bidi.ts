@@ -64,7 +64,9 @@ function bidiClass(codePoint: number): number {
 const MIRROR_PAIRS = "()[]{}<>«»‹›≤≥≪≫⁅⁆⁽⁾₍₎⟦⟧⟨⟩⟪⟫⦃⦄⦅⦆〈〉《》「」『』【】〔〕〖〗（）［］｛｝＜＞";
 /** Pairs of the above that are brackets to rule N0; the others only mirror. */
 const NOT_BRACKETS = "<>«»‹›≤≥≪≫＜＞";
-const mirrors = new Map<number, number>();
+/** The older code points of 〈 and 〉, which pair up with the newer ones too. */
+const OLD_ANGLE_BRACKETS = new Map([[0x2329, 0x3008], [0x232a, 0x3009]]);
+const mirrors = new Map<number, number>([[0x2329, 0x232a], [0x232a, 0x2329]]);
 const openers = new Set<number>();
 const closers = new Map<number, number>();
 {
@@ -270,7 +272,8 @@ function resolveSequence(codePoints: readonly number[], types: Uint8Array, level
   const open: { closes: number; at: number }[] = [];
   for (let i = 0; i < count; i++) {
     if (type[i] !== ON) continue;
-    const codePoint = codePoints[sequence[i]!]!;
+    const bracket = codePoints[sequence[i]!]!;
+    const codePoint = OLD_ANGLE_BRACKETS.get(bracket) ?? bracket;
     if (openers.has(codePoint)) {
       if (open.length === MAX_OPEN_BRACKETS) break;
       open.push({ closes: codePoint, at: i });
