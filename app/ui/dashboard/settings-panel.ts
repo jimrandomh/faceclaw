@@ -302,6 +302,7 @@ export class SettingsPanelLayer implements Layer {
       await this.rightMenu.handleInput(scroll);
       return;
     }
+    if (event.type === "swipe-right" && event.tilted) return;
     switch (event.type) {
       case "click":
       case "swipe-right": {

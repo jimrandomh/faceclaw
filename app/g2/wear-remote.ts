@@ -64,7 +64,9 @@ export type WearRemoteInputKind =
   | "swipe-left"
   | "swipe-right"
   | "swipe-up"
-  | "swipe-down";
+  | "swipe-down"
+  /** A swipe-right that must not select (see Shell.tiltInput). */
+  | "tilt-right";
 
 const INPUT_KINDS: readonly WearRemoteInputKind[] = [
   "click",
@@ -80,6 +82,7 @@ const INPUT_KINDS: readonly WearRemoteInputKind[] = [
   "swipe-right",
   "swipe-up",
   "swipe-down",
+  "tilt-right",
 ];
 
 /** The hand tilted in the air: the shell says what that means where it is (see Shell.tiltInput). */

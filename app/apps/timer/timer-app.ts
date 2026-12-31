@@ -365,7 +365,7 @@ export class TimersLayer implements Layer {
         return;
       case "swipe-right":
         if (ringing) this.ringButton = 1;
-        else this.activateRow(row);
+        else if (!event.tilted) this.activateRow(row);
         return;
       case "click":
         this.activateRow(row);
@@ -457,6 +457,7 @@ export class TimersLayer implements Layer {
   }
 
   private handleDialInput(event: InputEvent, mode: Extract<Mode, { kind: "dial" }>): void {
+    if (event.type === "swipe-right" && event.tilted) return;
     switch (event.type) {
       case "scroll-up":
       case "swipe-up":

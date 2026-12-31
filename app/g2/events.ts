@@ -48,6 +48,7 @@ export const WatchGestureType = {
   SWIPE_RIGHT: 1,
   SWIPE_UP: 2,
   SWIPE_DOWN: 3,
+  TILT_RIGHT: 4,
 } as const;
 
 export const WatchGestureTypeName: Record<number, string> = {
@@ -55,6 +56,7 @@ export const WatchGestureTypeName: Record<number, string> = {
   1: "SWIPE_RIGHT",
   2: "SWIPE_UP",
   3: "SWIPE_DOWN",
+  4: "TILT_RIGHT",
 };
 
 export const OsEventTypeList = {

@@ -688,7 +688,8 @@ export class IosPreviewController {
       if (!shell.isScreenOn() && (kind === 'scroll-up' || kind === 'scroll-down')) return
       // A real hold releases when the finger lifts; a discrete long-press releases at once.
       const type = kind === 'long-press-start' ? 'long-press' : kind
-      await this.receiveInput(makeInputEvent({ type, source: 'watch' } as InputEventPayload))
+      await this.receiveInput(makeInputEvent(kind === 'tilt-right'
+        ? { type: 'swipe-right', source: 'watch', tilted: true } : { type, source: 'watch' } as InputEventPayload))
       if (kind === 'long-press') await this.receiveInput(makeInputEvent({ type: 'long-press-release', source: 'watch' }))
       console.log(`[ios-preview] apple-watch ${kind}: ${shell.describeInputTarget()}`)
     })

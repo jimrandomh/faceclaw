@@ -3337,7 +3337,8 @@ class DashboardController {
       | "swipe-left"
       | "swipe-right"
       | "swipe-up"
-      | "swipe-down",
+      | "swipe-down"
+      | "tilt-right",
     origin: SyntheticInputOrigin = "ring",
   ): RawInputEvent {
     const frameId = frameTimings.startFrame(`input:synthetic:${kind}`);
@@ -3350,6 +3351,7 @@ class DashboardController {
       case "swipe-right":
       case "swipe-up":
       case "swipe-down":
+      case "tilt-right":
         // Watch-only directional input; see WatchGestureType.
         return {
           kind: "watch-gesture",
@@ -3359,6 +3361,7 @@ class DashboardController {
             "swipe-right": WatchGestureType.SWIPE_RIGHT,
             "swipe-up": WatchGestureType.SWIPE_UP,
             "swipe-down": WatchGestureType.SWIPE_DOWN,
+            "tilt-right": WatchGestureType.TILT_RIGHT,
           }[kind],
           eventSource: 0,
           systemExitReasonCode: 0,

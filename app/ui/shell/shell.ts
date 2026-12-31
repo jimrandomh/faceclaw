@@ -1398,9 +1398,11 @@ class Shell {
    * What the hand tilted that way in the air stands for now, or null for
    * nothing. As a watch's swipe, with two exceptions, since tilts also happen
    * by accident: up and down go through the app switcher wherever it lies
-   * (never into a window), and right does nothing where it would be a click.
+   * (never into a window), and right never selects: nothing here where it
+   * would be a click, and otherwise a "tilt-right" that layers can tell from
+   * a swipe (see `tilted` in gestures.ts).
    */
-  tiltInput(way: "left" | "right" | "up" | "down"): "swipe-left" | "swipe-right" | "swipe-up" | "swipe-down" | "scroll-up" | "scroll-down" | null {
+  tiltInput(way: "left" | "right" | "up" | "down"): "swipe-left" | "swipe-right" | "tilt-right" | "swipe-up" | "swipe-down" | "scroll-up" | "scroll-down" | null {
     const isOverlay = !this.stack.isAtBase();
     if (!isOverlay && this.focus === "sidebar") {
       return way === "up" ? "scroll-up" : way === "down" ? "scroll-down" : `swipe-${way}`;
@@ -1408,7 +1410,7 @@ class Shell {
     if (way !== "right") return `swipe-${way}`;
     const window = this.foregroundWindow();
     const isDirectional = isOverlay ? this.stack.acceptsDirectional() : window?.takesDirections?.() ?? window?.acceptsDirectional;
-    return isDirectional ? "swipe-right" : null;
+    return isDirectional ? "tilt-right" : null;
   }
 
   /** Whether the most recent input came from the watch (see lastInputEvent). */
@@ -2283,6 +2285,8 @@ function rawInputEventToPayload(event: RawInputEvent): InputEventPayload {
       return { type: "swipe-left", source: "watch" };
     } else if (event.eventType === WatchGestureType.SWIPE_RIGHT) {
       return { type: "swipe-right", source: "watch" };
+    } else if (event.eventType === WatchGestureType.TILT_RIGHT) {
+      return { type: "swipe-right", source: "watch", tilted: true };
     } else if (event.eventType === WatchGestureType.SWIPE_UP) {
       return { type: "swipe-up", source: "watch" };
     } else if (event.eventType === WatchGestureType.SWIPE_DOWN) {
