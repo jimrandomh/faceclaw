@@ -1504,6 +1504,15 @@ export const terminalAutoReconnectSetting = new ConfigSettingBoolean({
     "While at least one Terminal window is open, automatically reconnect to the g2mirror server when the connection drops, retrying with backoff until it succeeds.",
 });
 
+export const terminalAnswerPromptsSetting = new ConfigSettingBoolean({
+  id: "terminal-answer-prompts",
+  label: "Answer prompts",
+  storageKey: "terminal.answerPrompts",
+  defaultValue: false,
+  description:
+    "While a program in a session waits for one of several choices (such as a coding agent asking for permission), scrolling moves between them and a click picks the highlighted one, instead of scrolling back.",
+});
+
 export const terminalWakeOnBellSetting = new ConfigSettingBoolean({
   id: "terminal-wake-on-bell",
   label: "Wake glasses on terminal bell",
