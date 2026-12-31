@@ -49,6 +49,10 @@ const HEART_POINT_MS = 10 * 60_000;
 /** Sleep from this hour of the evening on belongs to the next day, as in Apple's Health app. */
 const SLEEP_DAY_START_HOUR = 18;
 const HOURS_PER_DAY = 24;
+/** Sleep further apart than this is a night and a nap; awake for less, or awake and told so, is one night. */
+const NAP_GAP_MS = 3 * 3_600_000;
+/** A source with sleep stages tells the night only if it saw at least this share of it. */
+const MOST_OF_NIGHT = 0.5;
 const PERCENT = 100;
 
 /** HKCategoryValueSleepAnalysis. */
@@ -146,7 +150,7 @@ function healthUnits(units: AppleHealthRead["units"]): HealthUnits {
 
 type SleepSample = { startMs: number; endMs: number; value: number };
 
-/** The night that ends on each day, from whichever device or app tells most about it. */
+/** The longest sleep that ends on each day, from whichever device or app tells most about it. */
 function sleepNights(rows: NonNullable<AppleHealthRead["sleep"]>, keys: readonly string[]): (SleepNight | null)[] {
   const days = new Map<string, Map<number, SleepSample[]>>(keys.map((key) => [key, new Map()]));
   for (const [startMs, endMs, value, source] of rows) {
@@ -158,10 +162,26 @@ function sleepNights(rows: NonNullable<AppleHealthRead["sleep"]>, keys: readonly
     day.set(source, samples);
   }
   return keys.map((key) => {
-    const nights = [...days.get(key)!.values()].map(sleepNight);
-    const rank = (night: SleepNight) => night.segments.length ? 2 : night.inBedOnly ? 0 : 1;
-    return nights.sort((a, b) => rank(b) - rank(a) || b.asleepMs - a.asleepMs)[0] ?? null;
+    const all = [...days.get(key)!.values()].flatMap(sessions).map(sleepNight).filter((night) => night.asleepMs > 0);
+    const [longest] = [...all].sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs));
+    if (!longest) return null;
+    const nights = all.filter((night) => night.startMs < longest.endMs && night.endMs > longest.startMs);
+    const asleep = Math.max(...nights.map((night) => (night.inBedOnly ? 0 : night.asleepMs)));
+    const rank = (night: SleepNight) => night.inBedOnly ? 0 : night.segments.length && night.asleepMs >= asleep * MOST_OF_NIGHT ? 2 : 1;
+    return nights.sort((a, b) => rank(b) - rank(a) || b.asleepMs - a.asleepMs)[0]!;
   });
+}
+
+/** One source's samples of a day, parted where nothing was recorded for long. */
+function sessions(samples: SleepSample[]): SleepSample[][] {
+  const parts: SleepSample[][] = [];
+  let endMs = Number.NEGATIVE_INFINITY;
+  for (const sample of [...samples].sort((a, b) => a.startMs - b.startMs)) {
+    if (sample.startMs - endMs > NAP_GAP_MS) parts.push([]);
+    parts[parts.length - 1]!.push(sample);
+    endMs = Math.max(endMs, sample.endMs);
+  }
+  return parts;
 }
 
 /** The calendar day a moment of sleep counts for. */
@@ -171,7 +191,7 @@ function sleepDayKey(ms: number): string {
   return dayKey(date.getTime());
 }
 
-/** One source's samples of one night. */
+/** One source's samples of one sleep. */
 function sleepNight(samples: SleepSample[]): SleepNight {
   const ofKind = (kept: (value: number) => boolean) => merged(samples.filter((sample) => kept(sample.value)));
   const asleep = ofKind((value) => value === SLEEP.asleep || (STAGE_OF[value] !== undefined && value !== SLEEP.awake));

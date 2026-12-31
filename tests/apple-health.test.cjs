@@ -79,11 +79,23 @@ test('a night over midnight belongs to the morning, from the source that tells s
   assert.equal(night.inBedOnly, false);
 });
 
-test('overlapping samples count once, naps join the day, and evening sleep is tomorrow\'s', () => {
+test('the night is the long sleep, told by the source with stages only if it saw most of it', () => {
+  const today = startOfDay(AFTERNOON);
+  const nightOf = (...sleep) => { const { asleepMs, startMs, endMs, segments, inBedOnly } = last(appleHealthSnapshot({ readAtMs: AFTERNOON, sleep }, AFTERNOON).sleep); return [asleepMs / HOUR, (startMs - today) / HOUR, (endMs - today) / HOUR, segments.length, inBedOnly]; };
+  const app = [today - HOUR, today + 6.5 * HOUR, Sleep.Asleep, 0];
+  assert.deepEqual(nightOf(app, [today + 14 * HOUR, today + 14.5 * HOUR, Sleep.Core, 1]), [7.5, -1, 6.5, 0, false], 'an afternoon nap with stages');
+  assert.deepEqual(nightOf(app, [today, today + 0.5 * HOUR, Sleep.Core, 1]), [7.5, -1, 6.5, 0, false], 'a watch worn for half an hour');
+  assert.deepEqual(nightOf(app, [today, today + 6 * HOUR, Sleep.Core, 1]), [6, 0, 6, 1, false], 'a watch worn at night');
+  assert.deepEqual(nightOf([today - HOUR, today + 7 * HOUR, Sleep.InBed, 0], [today, today + 3 * HOUR, Sleep.Core, 1]), [3, 0, 3, 1, false], 'asleep says more than in bed');
+  assert.deepEqual(nightOf([today - HOUR, today + 7 * HOUR, Sleep.InBed, 0], [today + 14 * HOUR, today + 15 * HOUR, Sleep.Core, 1]), [8, -1, 7, 0, true], 'but a nap says nothing of the night');
+  assert.deepEqual(nightOf([today - HOUR, today + 2 * HOUR, Sleep.Core, 1], [today + 2 * HOUR, today + 5.5 * HOUR, Sleep.Awake, 1], [today + 5.5 * HOUR, today + 8 * HOUR, Sleep.Core, 1]), [5.5, -1, 8, 3, false], 'long awake is still one night');
+});
+
+test('overlapping samples count once, a nap is not the night, and evening sleep is tomorrow\'s', () => {
   const today = startOfDay(AFTERNOON);
   const sleepOf = (sleep, now = AFTERNOON) => appleHealthSnapshot({ readAtMs: now, sleep }, now).sleep;
   const twice = sleepOf([[today, today + 4 * HOUR, Sleep.Asleep, 0], [today + 2 * HOUR, today + 6 * HOUR, Sleep.Asleep, 0], [today + 14 * HOUR, today + 15 * HOUR, Sleep.Asleep, 0]]);
-  assert.equal(last(twice).asleepMs, 7 * HOUR);
+  assert.deepEqual([last(twice).asleepMs, last(twice).startMs, last(twice).endMs], [6 * HOUR, today, today + 6 * HOUR], 'the nap leaves the night as it was');
   assert.equal(last(twice).segments.length, 0, 'no stages told');
   const evening = sleepOf([[today + 20 * HOUR, today + 21 * HOUR, Sleep.Asleep, 0]], today + 22 * HOUR);
   assert.equal(last(evening), null);
