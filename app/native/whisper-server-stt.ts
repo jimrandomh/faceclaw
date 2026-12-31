@@ -236,7 +236,7 @@ export class WhisperServerSttClient implements CloudSttClient {
         return;
       }
       // Keep the capture alive and keep whatever the interim pass heard.
-      this.options.onStatus(`Whisper server request failed: ${describeError(error)}`);
+      this.options.onStatus(`Whisper server request failed: ${describeError(error)}`, true);
       this.finalize(segment, segment.text, segment.paragraphBreakAfter, segment.required);
     }
   }
