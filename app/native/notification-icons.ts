@@ -356,6 +356,16 @@ export function dismissNotification(notificationKey: string): boolean {
   );
 }
 
+/** Android removes these from the phone itself, so they don't come back (the iOS module has to see to that). */
+export function dismissNotifications(notificationKeys: readonly string[]): boolean {
+  return notificationKeys.map(dismissNotification).some(Boolean);
+}
+
+/** Dismiss everything that can be; ongoing notifications stay, as on the phone. */
+export function dismissAllNotifications(): boolean {
+  return dismissNotifications(readActiveNotifications(ALL_NOTIFICATIONS).map((notification) => notification.key));
+}
+
 export function onAndroidNotificationPosted(listener: (notificationKey: string) => void): () => void {
   return addNotificationListener(notificationPostedListeners, listener);
 }

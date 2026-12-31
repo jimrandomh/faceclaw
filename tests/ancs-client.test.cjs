@@ -69,7 +69,7 @@ test('actions use supplied labels; local Dismiss never sends negative action',t=
  x.metadata(7,{positive:'Accept',negative:'Decline'})
  const n=x.client.read()[0];assert.deepEqual(n.actions.map(a=>a.title),['Accept','Decline'])
  assert.equal(x.client.action(n.key,0),true);assert.deepEqual(x.sent.at(-1).slice(8),[2,...le(7),0]);x.feed(3,[])
- const count=x.sent.length;assert.equal(x.client.dismiss(n.key),true);assert.equal(x.sent.length,count)
+ const count=x.sent.length;assert.equal(x.client.dismiss([n.key]).length,1);assert.equal(x.sent.length,count)
 })
 test('does not start next CP transaction before previous write response',t=>{
  const x=setup(t);x.source(1);x.source(2);x.details(1);assert.equal(x.sent.length,2)
