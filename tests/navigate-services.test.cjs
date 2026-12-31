@@ -90,3 +90,31 @@ test('Mapbox ramps, exits and forks are said, with the number and the sign', () 
     ['straight', 'US 101 South'], ['straight', 'US 101 South'], ['straight', 'Keep straight at the fork'],
     ['slight-right', 'Exit 432 · Cesar Chavez Street'], ['slight-right', 'Exit 433A · Potrero Avenue'], ['right', ''], ['arrive', '']]));
 });
+
+/** Meters from a point to the nearest part of a line. */
+const offLine = (line, at) => {
+  const { snapToLine, cumulativeMeters } = loader({ Math })(APP + 'geo.ts');
+  return snapToLine(line, cumulativeMeters(line), at).crossTrackMeters;
+};
+
+test('the street map keeps up with the wearer and draws the route on its road', async () => {
+  let nowMs = 100_000; const asked = [];
+  const { StreetMap } = loader({ Math, Date: { now: () => nowMs }, Uint32Array }, {
+    '../../graphics/image': {}, '../../native/mapbox': { isMapboxConfigured: () => true,
+      fetchStaticMapGray: async (options) => { asked.push(options); return { width: options.width, height: options.height, pixels: new Uint8Array(4) }; } },
+  })(APP + 'street-map.ts');
+  const map = new StreetMap(() => {});
+  // 60 km of winding road, a point every 20 m.
+  const winding = Array.from({ length: 3001 }, (_, i) => point([150 * Math.sin(i / 12), i * 20]));
+  const show = async (north) => {
+    map.show({ center: point([150 * Math.sin(north / 240), north]), bearingDeg: 0, mode: 'drive', zoom: 0, width: 476, height: 164, path: winding });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  await show(30_000); assert.equal(asked.length, 1);
+  const { routePath } = asked[0];
+  assert.ok(routePath.length <= 200, `${routePath.length} points`);
+  for (let i = 1440; i <= 1560; i++) assert.ok(offLine(routePath, winding[i]) < 8, `point ${i}: ${offLine(routePath, winding[i])} m`);
+  await show(30_050); assert.equal(asked.length, 1, 'not for every step');
+  nowMs += 5_001; await show(30_050); assert.equal(asked.length, 2, 'moved, and five seconds old');
+  nowMs += 60_000; await show(30_055); assert.equal(asked.length, 2, 'standing still costs nothing');
+});
