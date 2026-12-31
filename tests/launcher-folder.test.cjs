@@ -595,6 +595,26 @@ test('every menu that arranges the launcher is one that tap-then-hold does not o
   await open('App00', 'Move to folder', 'New folder', 'Travel');
 });
 
+test('undo and Sort A to Z keep the same app or folder selected, in the top grid and in an open folder', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  a.goTo('App00');
+  await a.pick('Move');
+  await a.step('scroll-down', 'scroll-down', 'click');
+  await a.pick('Undo');
+  assert.equal(a.selected(), 'App00');
+  a.goTo('Box');
+  await a.pick('Move');
+  await a.step('scroll-down', 'scroll-down', 'click');
+  await a.step('click');
+  a.goTo('App03');
+  await a.pick('Undo');
+  assert.equal(a.selected(), 'App03');
+  await a.step('double-click', 'double-click');
+  assert.equal(a.selected(), 'Box', 'where the folder was closed');
+  await a.pick('Sort A to Z');
+  assert.equal(a.selected(), 'Box');
+});
+
 test('a folder name can be spoken or typed, and only while one is asked for', async () => {
   const a = arranger('ring', { folders: { app03: 'Box' } });
   assert.equal(a.state.window.receiveTextInput, undefined);

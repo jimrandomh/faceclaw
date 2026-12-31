@@ -312,9 +312,17 @@ class LauncherGridLayer implements Layer {
       ...(entry ? [actionItem("Move", () => grid.pickUp(entry.key))] : []),
       ...(entry?.kind === "app" ? this.appItems(entry) : []),
       ...(entry?.kind === "folder" ? this.folderItems(entry.name) : []),
-      ...(canUndo() ? [actionItem("Undo", undo)] : []),
-      ...(getOrder().length ? [actionItem("Sort A to Z", () => change(clearOrder))] : []),
+      ...(canUndo() ? [actionItem("Undo", () => this.keepSelected(undo))] : []),
+      ...(getOrder().length ? [actionItem("Sort A to Z", () => this.keepSelected(() => change(clearOrder)))] : []),
     ];
+  }
+
+  /** Rearrange the grids with the selection staying on its app or folder, not on its place. */
+  private keepSelected(rearrange: () => void): void {
+    const grids = [this.grid, this.folder?.grid];
+    const keys = grids.map((grid) => grid?.selectedItem?.key);
+    rearrange();
+    keys.forEach((key, index) => { if (key) grids[index]!.selectKey(key); });
   }
 
   private folderItems(name: string): MenuItem[] {
