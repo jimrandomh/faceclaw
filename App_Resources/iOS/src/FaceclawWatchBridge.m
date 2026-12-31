@@ -32,8 +32,8 @@ static NSString *const kEmbeddedWatchDirectory = @"Watch";
 /** State requests kept for a JS handler that isn't registered yet. */
 static const NSUInteger kPendingLimit = 16;
 static const NSTimeInterval kPendingMaxAge = 30;
-/** Inputs remembered to recognize the second copy of each, one by either way. */
-static const NSUInteger kSeenLimit = 64;
+/** Inputs whose second copy hasn't come yet that are remembered: more than anyone makes while WatchConnectivity catches up. */
+static const NSUInteger kSeenLimit = 1024;
 
 static long long NowMs(void) {
     return (long long)(NSDate.date.timeIntervalSince1970 * 1000);
@@ -68,6 +68,7 @@ static double ReadNumber(NSString *json, NSString *key) {
 /** The direct link for input, from when it's first offered. */
 @property(nonatomic, strong, nullable) FaceclawWatchRadio *radio;
 @property(nonatomic) BOOL offersDirectLink;
+/** The `id` of each input that has come one way so far. */
 @property(nonatomic, strong) NSMutableOrderedSet<NSNumber *> *seen;
 /** Latest context waiting for sendQueue; nil when none is queued. Guarded by @synchronized(self). */
 @property(nonatomic, copy, nullable) NSDictionary *queuedContext;
@@ -274,7 +275,10 @@ static double ReadNumber(NSString *json, NSString *key) {
     NSNumber *copyId = @(ReadNumber(json, @"id"));
     if (copyId.doubleValue > 0) {
         [self.radio heardElsewhere:copyId.unsignedLongLongValue];
-        if ([self.seen containsObject:copyId]) return;
+        if ([self.seen containsObject:copyId]) {
+            [self.seen removeObject:copyId];
+            return;
+        }
         [self.seen addObject:copyId];
         if (self.seen.count > kSeenLimit) [self.seen removeObjectAtIndex:0];
     }

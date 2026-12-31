@@ -80,6 +80,17 @@ int main(void) {
         [bridge setDirectLink:YES];
         Check(isListening && isFindable, @"offered while the watch app is open");
 
+        const int backlog = 100;
+        for (int i = 1; i <= backlog; i++) byRadio(kInput, Input(i));
+        for (int i = 1; i <= backlog; i++) byWatchConnectivity(Input(i));
+        Settle();
+        Check(acted.count == backlog, [NSString stringWithFormat:@"%d late copies are no inputs of their own: %lu", backlog, (unsigned long)acted.count]);
+        [acted removeAllObjects];
+        for (int i = backlog + 1; i <= 2 * backlog; i++) byWatchConnectivity(Input(i));
+        for (int i = backlog + 1; i <= 2 * backlog; i++) byRadio(kInput, Input(i));
+        Settle();
+        Check(acted.count == backlog, [NSString stringWithFormat:@"nor the other way round: %lu", (unsigned long)acted.count]);
+        [acted removeAllObjects];
         for (int i = 0; i < 2; i++) byWatchConnectivity(@"{}");
         Settle();
         Check(acted.count == 2, @"an input without an id always counts");
