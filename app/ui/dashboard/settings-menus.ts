@@ -28,6 +28,7 @@ import { drawRightValueMenuItem, menuHeadingItem, openModalMenu, submenuItem, ty
 import { shell } from "../shell/shell";
 import {
   anthropicApiKeySetting,
+  armTapsSleepSetting,
   appSwitcherPositionSetting,
   statusBarPositionSetting,
   statusBarVisibilitySetting,
@@ -150,7 +151,7 @@ function settingsSections(): SettingsSection[] {
       ],
     },
     {
-      // What a long press does while the display is on, then, under Wake,
+      // What a long press and a triple tap do while the display is on, then, under Wake,
       // what a double-tap, a press and hold and a short-then-long do while
       // it is off. Also opened from the Glanceboard app's settings (deep
       // link by label). Each Listen until only shows while its gesture
@@ -354,7 +355,8 @@ function voiceRows(): () => MenuItem[] {
 
 /**
  * The Gestures rows, as a function of the current settings: the long press
- * (and its Listen until, while it starts voice input), then the Wake group:
+ * (and its Listen until, while it starts voice input), the triple tap, then
+ * the Wake group:
  * one row per wake gesture, and their Listen until while one of them starts
  * voice input. The same array while the rows shown stay the same, so the
  * panel's menu sees a stable list between paints.
@@ -362,6 +364,7 @@ function voiceRows(): () => MenuItem[] {
 function gestureRows(): () => MenuItem[] {
   const longPress = enumSettingMenuItem(longPressActionSetting);
   const longPressListenUntil = enumSettingMenuItem(longPressListenUntilSetting);
+  const armTapsSleep = toggleSettingMenuItem(armTapsSleepSetting);
   const wake = [menuHeadingItem(WAKE_GESTURES_GROUP), ...WAKE_GESTURES.map((gesture) => enumSettingMenuItem(wakeGestureSettings[gesture]))];
   const wakeListenUntil = enumSettingMenuItem(wakeListenUntilSetting);
   const variants = new Map<string, MenuItem[]>();
@@ -371,7 +374,7 @@ function gestureRows(): () => MenuItem[] {
     const key = `${longPressVoice}|${wakeVoice}`;
     let rows = variants.get(key);
     if (!rows) {
-      rows = [longPress, ...(longPressVoice ? [longPressListenUntil] : []), ...wake, ...(wakeVoice ? [wakeListenUntil] : [])];
+      rows = [longPress, ...(longPressVoice ? [longPressListenUntil] : []), armTapsSleep, ...wake, ...(wakeVoice ? [wakeListenUntil] : [])];
       variants.set(key, rows);
     }
     return rows;
