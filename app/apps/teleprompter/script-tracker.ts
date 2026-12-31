@@ -118,7 +118,7 @@ const FORWARD_DISTANCE_COST = 0.02;
 const BACKWARD_DISTANCE_COST = 0.1;
 
 export type TrackerOptions = {
-  /** Script words before the current position that stay in play (repeats, backtracking). */
+  /** Script words before the current position that stay in play (repeats, backtracking): no fewer than ahead, to come back from a wrong jump. */
   back?: number;
   /** Script words after the current position that stay in play (skipping ahead). */
   ahead?: number;
@@ -126,7 +126,7 @@ export type TrackerOptions = {
   tailWords?: number;
 };
 
-const DEFAULT_OPTIONS: Required<TrackerOptions> = { back: 60, ahead: 160, tailWords: 10 };
+const DEFAULT_OPTIONS: Required<TrackerOptions> = { back: 160, ahead: 160, tailWords: 10 };
 /** Words of a finished utterance the next one is aligned together with, so its first words already count. */
 const CONTEXT_WORDS = 6;
 

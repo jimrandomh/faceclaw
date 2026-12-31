@@ -35,7 +35,9 @@ function saveRecentFiles(files: RecentFile[]): void {
 
 /** Put a file at the top of the list. */
 export function addRecentFile(path: string, name: string): void {
-  saveRecentFiles([{ path, name, openedMs: Date.now(), position: 0 }, ...getRecentFiles().filter((file) => file.path !== path)]);
+  const files = getRecentFiles();
+  const position = files.find((file) => file.path === path)?.position ?? 0;
+  saveRecentFiles([{ path, name, openedMs: Date.now(), position }, ...files.filter((file) => file.path !== path)]);
 }
 
 export function removeRecentFile(path: string): void {

@@ -13,7 +13,7 @@ const listening = { status: 'Listening...', listening: true };
 async function reading(t, { text = TEXT, settings = {}, files, ...rest } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_800_000_000_000 });
   const contents = files ?? { [PATH]: text };
-  const recents = Object.keys(contents).map((file, i) => ({ path: file, name: file.slice(1), openedMs: 100 - i }));
+  const recents = Object.keys(contents).map((file, i) => ({ path: file, name: file.slice(file.lastIndexOf('/') + 1), openedMs: 100 - i }));
   const app = teleprompter({ ...rest, settings: { 'teleprompter.recents': JSON.stringify(recents), ...settings }, native: {
     'native/file-access': { appFilesDirPath: () => '/none', readBinaryFile: () => null, writeBinaryFile: () => true, deletePathRecursively() {}, readTextFile: (file) => contents[file] ?? null },
   } });
@@ -99,13 +99,52 @@ test('up and down go a line back and forward, past blank lines, listening or not
   assert.equal(app.shown().footer[0], 'Paused');
 });
 
-test('at the end it stops listening, and a tap starts over', async (t) => {
+test('up gets past lines without a word to say, and past a long address', async (t) => {
+  const address = `https://example.com/${'abcdefghij'.repeat(12)}`;
+  const app = await reading(t, { text: `First line\n---\nSecond line\n* * *\n\n…\nThird line\n${address}\nLast line\n---` });
+  const seen = [];
+  for (let i = 0; i < 4; i++) { await app.send('scroll-down'); seen.push(app.shown().current); }
+  assert.deepEqual([seen[0], seen[1], seen[3]], ['Second', 'Third', 'Last']);
+  assert.ok(address.startsWith(seen[2].split(' ')[0]) && seen[2], seen[2]);
+  await app.send('scroll-down');
+  assert.equal(app.shown().current, 'Last', 'there is no line to go to below it');
+  const back = [];
+  for (let i = 0; i < 4; i++) { await app.send('scroll-up'); back.push(app.shown().current); }
+  assert.deepEqual([back[0], back[1], back[2], back[3]], [seen[2], 'Third', 'Second', 'First']);
+});
+
+test('taken to the end by mistake, it goes on listening and comes back', async (t) => {
+  const words = Array.from({ length: 520 }, (_, i) => `q${(i + 36).toString(36)}`);
+  // From within the words it used to look back over, and from farther away.
+  for (const from of [468, 400]) {
+    await t.test(`from word ${from}`, async (t) => {
+      const app = await reading(t, { text: `${words.join(' ')} Thank you very much indeed everybody.`,
+        settings: { 'teleprompter.places': JSON.stringify([{ key: `file:${PATH}`, position: from, words: 526 }]) } });
+      app.voice.status(listening);
+      app.voice.say('thank you very much indeed everybody', true);
+      assert.deepEqual(app.shown().footer, ['End, still listening']);
+      assert.deepEqual(app.captures, ['start']);
+      assert.equal(app.place().position, from, 'not kept as finished yet');
+      app.tick(30_000);
+      app.voice.say(words.slice(from, from + 8).join(' '), true);
+      assert.equal(app.shown().current, words[from + 8]);
+      app.tick(120_000);
+      assert.equal(app.shown().footer[0], 'Listening', 'back in the script it goes on');
+    });
+  }
+});
+
+test('at the end it stops listening after a while, and a tap starts over', async (t) => {
   const app = await reading(t);
   app.voice.status(listening);
   await app.send('scroll-down', 'scroll-down', 'scroll-down');
   app.voice.say('mike november oscar papa');
+  assert.deepEqual(app.shown().footer, ['End, still listening']);
+  assert.deepEqual(app.captures, ['start']);
+  app.tick(60_000);
   assert.deepEqual(app.shown().footer, ['End']);
   assert.deepEqual(app.captures, ['start', 'stop']);
+  assert.equal(app.place().position, 16);
   await app.send('click');
   assert.equal(app.shown().current, 'Alpha');
   assert.equal(app.captures.at(-1), 'start');
@@ -150,6 +189,22 @@ test('leaving for another app pauses, and the script is still there', async (t) 
   app.shell.focusWindow('teleprompter');
   assert.equal(app.top(), app.reader);
   assert.equal(app.shown().footer[0], 'Paused');
+});
+
+test('the display going off pauses, reading along or by itself, and with the menu open too', async (t) => {
+  for (const [mode, open] of [['voice', false], ['scroll', false], ['voice', true]]) {
+    await t.test(`${mode}${open ? ', menu open' : ''}`, async (t) => {
+      const app = await reading(t, { settings: { 'teleprompter.mode': mode } });
+      if (open) await app.send('short-then-long-press');
+      app.app.window.setScreenOn(false);
+      app.tick(600_000);
+      if (mode === 'voice') assert.equal(app.captures.at(-1), 'stop');
+      app.app.window.setScreenOn(true);
+      if (open) await app.send('double-click');
+      assert.equal(app.shown().footer[0], 'Paused');
+      assert.match(app.shown().current, /^Alpha/);
+    });
+  }
 });
 
 test('by itself it goes a line at a time, at the speed shown, which up and down change', async (t) => {
@@ -213,18 +268,34 @@ test('the menu changes how it moves and its size, and restarts', async (t) => {
   assert.ok(menu(app).includes('Smaller text'));
 });
 
-test('without a voice to follow it offers to scroll instead, this once', async (t) => {
+test('without a voice to follow it offers to scroll instead, this once, and says what is wrong', async (t) => {
   const app = await reading(t);
-  app.voice.status({ status: 'Needs iOS 26', notListening: 'failed' });
-  assert.equal(app.shown().footer[0], 'Needs iOS 26');
+  const reason = 'Allow Microphone access for Faceclaw in iPhone Settings.';
+  app.voice.status({ status: reason });
+  assert.equal(app.shown().footer[0], reason);
   app.tick(15_000);
-  assert.equal(app.captures.at(-1), 'stop');
-  assert.equal(app.shown().footer[0], "Can't hear you. Tap to scroll");
+  assert.match(app.shown().footer[0], /^Allow Microphone access for Faceclaw .* Tap to scroll$/);
   await app.send('click');
+  assert.equal(app.captures.at(-1), 'stop');
   assert.match(app.shown().footer[0], /words\/min/);
   await app.send('click');
   assert.equal(app.shown().footer[0], 'Paused');
   assert.equal(app.values.get('teleprompter.mode'), undefined, 'next time it listens again');
+});
+
+test('a microphone that comes back is followed again, however long it was gone', async (t) => {
+  const app = await reading(t);
+  app.voice.status(listening);
+  app.voice.status({ status: 'Waiting for the glasses...' });
+  app.tick(16_000);
+  assert.equal(app.shown().footer[0], 'Waiting for the glasses... Tap to scroll');
+  assert.deepEqual(app.captures, ['start'], 'still asked for');
+  app.voice.status(listening);
+  assert.equal(app.shown().footer[0], 'Listening');
+  app.voice.say('alpha bravo');
+  assert.equal(app.shown().current, 'charlie');
+  await app.send('click');
+  assert.equal(app.shown().footer[0], 'Paused');
 });
 
 test('a silent speaker is waited for as long as the microphone works', async (t) => {
@@ -249,6 +320,28 @@ test('a very long script opens and moves', async (t) => {
   await app.send('scroll-down', 'scroll-down');
   app.voice.say('word and another thing');
   assert.match(app.shown().footer.at(-1), /^\d+ min$/);
+});
+
+test('moving by hand is kept on pausing or leaving, not line by line', async (t) => {
+  const app = await reading(t, { text: Array.from({ length: 12 }, (_, i) => `line${i} two`).join('\n') });
+  await app.send('scroll-down', 'scroll-down', 'scroll-down');
+  assert.equal(app.place(), undefined);
+  await app.send('double-click');
+  assert.equal(app.place().position, 6);
+});
+
+test('opening a script puts it at the top of the list', async (t) => {
+  const app = await reading(t, { files: { '/a.txt': 'one', '/b.txt': 'two', '/c.txt': 'three' } });
+  await app.send('double-click');
+  await app.send('scroll-down', 'scroll-down', 'click', 'double-click');
+  assert.deepEqual(app.rows().slice(0, 3), ['c', 'a', 'b']);
+  assert.equal(app.home.selectedItem.label, 'c');
+});
+
+test('files that would look the same show their folders', async (t) => {
+  const app = await reading(t, { files: { '/work/speech.txt': 'one', '/work/speech.md': 'two', '/home/speech.md': 'three', '/home/other.md': 'four' } });
+  await app.send('double-click');
+  assert.deepEqual(app.rows().slice(0, 4).sort(), ['home/speech.md', 'other', 'work/speech.md', 'work/speech.txt']);
 });
 
 test('a file that is gone leaves the list, and says so', async (t) => {
@@ -278,6 +371,11 @@ test('a place kept by the version before this one still counts, until there is a
   const recents = JSON.stringify([{ path: PATH, name: 'talk.txt', openedMs: 1, position: 8 }]);
   const app = await reading(t, { settings: { 'teleprompter.recents': recents } });
   assert.equal(app.shown().current, 'India');
+  await app.send('double-click', 'click');
+  assert.equal(app.shown().current, 'India', 'opened again without moving');
+  const { addRecentFile, getRecentFiles } = app.load('apps/teleprompter/recent-files');
+  addRecentFile(PATH, 'talk.txt');
+  assert.equal(getRecentFiles()[0].position, 8, 'picked again among the files');
   await app.send('scroll-up', 'double-click', 'click');
   assert.equal(app.shown().current, 'Echo');
 });
