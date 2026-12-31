@@ -363,6 +363,7 @@ test('the watch pad names what the next gesture lands on, and reads "Display off
   assert.deepEqual(pad(), { label: 'Display off', asleep: true, detail: '' });
   // A dropped link outranks the screen state: nothing reaches the glasses.
   f.bridge.emitState('retrying', 'Reconnecting'); await f.render();
+  await f.render(); // The mirror may still have been showing the frame before.
   assert.deepEqual(pad(), { label: 'Glasses disconnected', asleep: false, detail: '' });
 });
 
