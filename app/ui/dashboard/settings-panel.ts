@@ -1,6 +1,6 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
-import { wrapText } from "../../graphics/textwrap";
+import { clampLines, wrapText } from "../../graphics/textwrap";
 import { InputEvent } from "../gestures";
 import { Layer, LayerContext, PaintBelow } from "../layers";
 import { isMenuItemDisabled, MenuItem, MenuLayer, openModalMenu } from "../menu";
@@ -47,8 +47,11 @@ const RIGHT_ROW_OVERHANG = 2;
 const ROW_GAP = 2;
 /** Horizontal inset of row text (and custom row content) from its selection box. */
 const ROW_TEXT_X = 10;
-const MAX_DESCRIPTION_LINES = 3;
-/** Rows a section's list keeps beside its detail while focus is in it (see detailCrowdsList). */
+/** Lines of help text there is always room for, however short the window. */
+const MIN_DESCRIPTION_LINES = 3;
+/** Padding above and below the help text in its band. */
+const DESCRIPTION_PADDING = 10;
+/** Rows a section's list keeps beside its detail or help text while focus is in it. */
 const MIN_LIST_ROWS = 3;
 // A throwaway menu to satisfy MenuItem.onSelect's second parameter; the
 // settings items never use it (they act via ctx only).
@@ -191,7 +194,7 @@ export class SettingsPanelLayer implements Layer {
       // that band, so the selected row always stays clear of it. Under a
       // detail, and above that band, the list ends short of the window's
       // edge, where it needs no padding of its own.
-      const description = this.descriptionHeight(font, rightW);
+      const description = this.descriptionHeight(font, rightW, listBottom - top);
       const fromEdge = rightTop === top;
       const listTop = fromEdge ? 0 : rightTop;
       const listEnd = description ? listBottom - description : height;
@@ -229,21 +232,27 @@ export class SettingsPanelLayer implements Layer {
     const used = section.renderDetail({ image: scratch, ...pane, ctx });
     if (typeof used !== "number") return false;
     const rows = Math.min(MIN_LIST_ROWS, section.items.length);
-    const room = pane.height - used - this.descriptionHeight(font, pane.width);
+    const room = pane.height - used - this.descriptionHeight(font, pane.width, pane.height);
     return room < rows * (listRowHeight(font) + ROW_GAP);
   }
 
-  /** The selected item's wrapped help text, or [] when none applies. */
-  private descriptionLines(font: UiFont, rightW: number): string[] {
+  /**
+   * The selected item's wrapped help text, or [] when none applies. It takes
+   * what it needs of the pane as long as MIN_LIST_ROWS rows stay above it.
+   */
+  private descriptionLines(font: UiFont, rightW: number, paneHeight: number): string[] {
     if (this.focus !== "right") return [];
     const item = this.rightMenu.selectedItem;
     if (!item?.description) return [];
-    return wrapText(font, item.description, rightW - 4).slice(0, MAX_DESCRIPTION_LINES);
+    const width = rightW - 4;
+    const room = paneHeight - DESCRIPTION_PADDING - MIN_LIST_ROWS * (listRowHeight(font) + ROW_GAP);
+    const maxLines = Math.max(MIN_DESCRIPTION_LINES, Math.floor(room / lineStep(font)));
+    return clampLines(font, wrapText(font, item.description, width), maxLines, width);
   }
 
-  private descriptionHeight(font: UiFont, rightW: number): number {
-    const lines = this.descriptionLines(font, rightW);
-    return lines.length ? lines.length * lineStep(font) + 10 : 0;
+  private descriptionHeight(font: UiFont, rightW: number, paneHeight: number): number {
+    const lines = this.descriptionLines(font, rightW, paneHeight);
+    return lines.length ? lines.length * lineStep(font) + DESCRIPTION_PADDING : 0;
   }
 
   /**
@@ -254,14 +263,14 @@ export class SettingsPanelLayer implements Layer {
    */
   paintDescriptionOverlay(image: GrayImage, ctx: LayerContext): void {
     const font = getDefaultSmallFont();
-    const { bottom: listBottom, rightX, rightW } = panelColumns(ctx.stack.getBaseSize());
+    const { top: paneTop, bottom: listBottom, rightX, rightW } = panelColumns(ctx.stack.getBaseSize());
     // The overlay paints before the panel under it, so this is the frame's
     // first look at the rows: without it, a row that came or went by itself
     // (no input) would leave the previous selection's text here.
     this.syncItems();
-    const lines = this.descriptionLines(font, rightW);
+    const lines = this.descriptionLines(font, rightW, listBottom - paneTop);
     if (!lines.length) return;
-    const top = listBottom - (lines.length * lineStep(font) + 10);
+    const top = listBottom - (lines.length * lineStep(font) + DESCRIPTION_PADDING);
     // 1 is opaque black in the plane model (0 is transparent).
     image.fillRect(rightX - 2, top, rightW + 4, listBottom - top, 1);
     image.drawLine(rightX, top, rightX + rightW, top, 40);
