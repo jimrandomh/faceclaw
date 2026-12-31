@@ -29,6 +29,8 @@ function harness() {
     global: { isAndroid: true },
     com: { faceclaw: { app: { FaceclawVoiceController: FakeController, FaceclawVoiceControllerListener: function (impl) { return impl; } } } },
     Date: FakeDate,
+    // NativeScript's way to make a Java array.
+    Array: class extends Array { static create() { return []; } },
     setTimeout(callback, ms) { const id = ++timerId; timers.set(id, { callback, ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
   }, {
@@ -111,6 +113,90 @@ test('the bridge tells what the running capture transcribes with, until nobody h
   assert.deepEqual({ ...bridge.transcription }, { provider: 'onboard', language: '' });
   bridge.stopContinuousCapture();
   assert.equal(bridge.transcription, null);
+});
+
+test('moving a cloud capture to another language keeps the sentence in progress', () => {
+  const h = harness();
+  const bridge = new h.FaceclawVoiceControlBridge();
+  const heard = [];
+  bridge.onTranscript(({ text, isFinal }) => heard.push([text, isFinal]));
+  bridge.startContinuousCapture(h.options({ provider: 'soniox', language: 'es' }));
+  h.clients[0].callbacks.onTranscript({ text: 'Buenos', isFinal: false });
+  h.clients[0].callbacks.onTranscript({ text: 'Buenos días', isFinal: false });
+  bridge.retargetContinuousCapture(h.options({ provider: 'soniox', language: 'fr' }));
+  assert.deepEqual(heard.at(-1), ['Buenos días', true]);
+  // Nothing in progress: nothing to keep, and nothing twice.
+  h.clients[1].callbacks.onTranscript({ text: 'Bonjour', isFinal: true });
+  bridge.retargetContinuousCapture(h.options({ provider: 'soniox', language: 'es' }));
+  assert.equal(heard.length, 4);
+  h.clients[2].callbacks.onTranscript({ text: 'Hola', isFinal: false });
+  bridge.stopContinuousCapture();
+  assert.equal(heard.length, 5, 'closing the window settles nothing');
+});
+
+/** A bridge that heard half a sentence in Spanish; the finals it gave are collected. */
+function halfway(extra) {
+  const h = harness();
+  const bridge = new h.FaceclawVoiceControlBridge(), finals = [];
+  bridge.onTranscript(({ text, isFinal }) => { if (isFinal) finals.push(text); });
+  const spanish = h.options({ provider: 'soniox', language: 'es', ...extra }), french = h.options({ provider: 'soniox', language: 'fr', ...extra });
+  const say = (text) => h.clients.at(-1).callbacks.onTranscript({ text, isFinal: false });
+  return { h, bridge, finals, spanish, french, say };
+}
+
+test('a sentence nobody finished is not handed to the next capture', () => {
+  const ends = {
+    'the window closed': ({ bridge }) => bridge.stopContinuousCapture(),
+    'it ended as an utterance': ({ bridge }) => bridge.finishContinuousCapture(),
+    'everything was stopped': ({ bridge }) => bridge.stop(),
+    'the session ended': ({ bridge }) => bridge.handleSessionEnded(),
+    'the provider gave up': ({ h }) => h.clients[0].callbacks.onError('Soniox: invalid request'),
+    'the glasses dropped the mic': ({ h }) => h.controllers[0].die(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    for (const next of ['startPushToTalk', 'startContinuousCapture', 'resumeCapture']) {
+      const c = halfway();
+      c.bridge.startContinuousCapture(c.spanish);
+      c.say('Buenos días');
+      end(c);
+      // The client that ended may still say something.
+      c.say('Buenos días a');
+      c.bridge[next](c.french);
+      c.bridge.retargetContinuousCapture(c.spanish);
+      assert.deepEqual(c.finals, [], `${name}, then ${next}`);
+    }
+  }
+});
+
+test('a push-to-talk press that replaces a running capture is not given its sentence', () => {
+  const c = halfway();
+  c.bridge.startContinuousCapture(c.spanish);
+  c.say('Buenos días');
+  c.bridge.startPushToTalk(c.french);
+  assert.deepEqual(c.finals, []);
+});
+
+test('what push-to-talk alone heard is not settled for a window that opens', () => {
+  const c = halfway();
+  c.bridge.startPushToTalk(c.spanish);
+  c.say('Buenos días');
+  c.bridge.startContinuousCapture(c.french);
+  assert.deepEqual(c.finals, []);
+  // Nor when the window shares the stream first and moves it then.
+  const shared = halfway();
+  shared.bridge.startPushToTalk(shared.spanish);
+  shared.say('Buenos días');
+  shared.bridge.startContinuousCapture(shared.spanish);
+  shared.bridge.retargetContinuousCapture(shared.french);
+  assert.deepEqual(shared.finals, []);
+});
+
+test('with "my voice only" a sentence without a verdict is not settled', () => {
+  const c = halfway({ speakerVerification: { speakerModelPath: '', wearerEmbedding: [], threshold: 0.5 } });
+  c.bridge.startContinuousCapture(c.spanish);
+  c.say('Buenos días');
+  c.bridge.retargetContinuousCapture(c.french);
+  assert.deepEqual(c.finals, []);
 });
 
 test('nothing to capture from yet puts the restart off instead of starting on stale options', () => {

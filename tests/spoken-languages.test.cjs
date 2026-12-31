@@ -12,8 +12,10 @@ function transcribe(options) {
   opened.push(h);
   return h;
 }
-/** Settings tell their listeners one turn of the event loop later. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+// Settings tell their listeners one turn of the event loop later, and the apps wait until nothing changes any more.
+test.beforeEach(({ mock }) => mock.timers.enable({ apis: ['setTimeout'] }));
+const typing = ({ mock }) => { mock.timers.tick(300); mock.timers.tick(0); };
+const settle = ({ mock }) => { mock.timers.tick(1); mock.timers.tick(1000); };
 const KEY = { elevenlabs: 'voice.elevenLabsApiKey', openai: 'voice.openAiApiKey', soniox: 'voice.sonioxApiKey' };
 
 test('every language has a two-letter code, an English name and its own', () => {
@@ -63,6 +65,21 @@ test('a language chosen while listening moves the capture over, starts a line, a
   assert.equal(again.captures.at(-1), 'default');
 });
 
+test('the phone is asked for its languages when the app opens, not when the list does', () => {
+  let asked = 0;
+  transcribe({ native: { 'native/phone-languages': { phoneSpeechLanguages: () => { asked++; return []; } } } });
+  assert.ok(asked > 0);
+});
+
+test('a key typed letter by letter moves the capture once, when it is there', async (t) => {
+  const h = transcribe({ settings: { 'transcribe.language': 'fa' } });
+  assert.deepEqual(h.captures, ['stop']);
+  for (const key of ['s', 'sk', 'sk-1']) { h.set(KEY.openai, key); typing(t); }
+  assert.deepEqual(h.captures, ['stop'], 'still typing');
+  settle(t);
+  assert.deepEqual(h.captures, ['stop', 'whisper:fa']);
+});
+
 test('anything but plain listening stays in the header', async () => {
   const h = transcribe({ settings: { 'transcribe.language': 'es' } });
   h.say({ status: 'Downloading on-device speech model… 40%' });
@@ -83,9 +100,9 @@ test('the header goes by the capture that runs, not by the one asked for', () =>
   }
 });
 
-test('a provider or key that goes away moves the capture at once, and ends it when nothing is left', async () => {
+test('a provider or key that goes away moves the capture, and ends it when nothing is left', async (t) => {
   const h = transcribe({ settings: { [KEY.openai]: 'k', [KEY.soniox]: 'k', 'voice.provider': 'whisper', 'transcribe.language': 'fa' } });
-  const change = async (key, value) => { h.set(key, value); await settle(); return h.captures.at(-1); };
+  const change = async (key, value) => { h.set(key, value); settle(t); return h.captures.at(-1); };
   assert.deepEqual(h.captures, ['whisper:fa']);
   assert.equal(await change('voice.provider', 'soniox'), 'soniox:fa');
   assert.equal(await change(KEY.soniox, ''), 'whisper:fa');
@@ -94,19 +111,19 @@ test('a provider or key that goes away moves the capture at once, and ends it wh
   assert.equal(h.captures.length, 4);
 });
 
-test('Default follows Settings > Voice too, and a setting that has nothing to do with it interrupts nothing', async () => {
+test('Default follows Settings > Voice too, and a setting that has nothing to do with it interrupts nothing', async (t) => {
   const h = transcribe({ settings: { [KEY.openai]: 'k', 'voice.provider': 'whisper' } });
   h.set('display.brightness', '3');
   h.set(KEY.soniox, 'k');
   h.set('transcribe.mics', '1');
-  await settle();
+  settle(t);
   assert.deepEqual(h.captures, ['default']);
   h.set(KEY.openai, '');
-  await settle();
+  settle(t);
   assert.deepEqual(h.captures, ['default', 'default'], 'asked for again, now without the key');
 });
 
-test('a language nothing here knows: the app says what it takes, and starts once that is there', async () => {
+test('a language nothing here knows: the app says what it takes, and starts once that is there', async (t) => {
   const h = transcribe();
   h.hear('Hello.');
   await h.choose('Language', 'فارسی');
@@ -115,7 +132,7 @@ test('a language nothing here knows: the app says what it takes, and starts once
   assert.equal(status, 'Farsi');
   assert.match(text.replace(/\n/g, ' '), /Hello\. .*can't transcribe Farsi by itself.*OpenAI/);
   h.set(KEY.openai, 'k');
-  await settle();
+  settle(t);
   assert.equal(h.captures.at(-1), 'whisper:fa');
   assert.doesNotMatch(h.screen().text, /can't/);
 
@@ -123,7 +140,7 @@ test('a language nothing here knows: the app says what it takes, and starts once
   h.app.window.close();
   opened.pop();
   h.set(KEY.soniox, 'k');
-  await settle();
+  settle(t);
   assert.deepEqual(h.captures.slice(count), ['stop'], 'nothing starts after closing');
 });
 
@@ -133,8 +150,9 @@ test('the list: Default, the language in use and English, then all by their own 
   await h.rows().find(({ label }) => label === 'Language').onSelect({ stack: h.app.stack, actions: {} });
   const labels = h.rows().map(({ label }) => label);
   assert.deepEqual(labels.slice(0, 4), ['Default', 'Español', 'English', 'Afrikaans']);
-  assert.equal(labels.length, 64);
-  assert.equal(new Set(labels).size, 64);
+  assert.equal(labels.length, 54);
+  assert.equal(new Set(labels).size, 54);
+  assert.ok(!labels.some((label) => /[\u0900-\u0eff]/.test(label)), 'none in a script the glasses cannot draw');
   assert.equal(h.app.stack.layers.at(-1).selectedIndex, 1);
   const { GrayImage } = h.load('graphics/image');
   const shade = (label) => {

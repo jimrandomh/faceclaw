@@ -10,8 +10,10 @@ const ADVANCE_UNITS = 64;
 const isMark = (codePoint) => codePoint >= 0x064b && codePoint <= 0x0655;
 const rendered = [];
 const FONT_FILES = path.resolve(__dirname, '../app/fonts');
+/** One installed font has the joined letters; one file can't be read. */
+const readBinaryFile = (file) => file.endsWith('Missing.ttf') ? null
+  : new Uint8Array(fs.readFileSync(path.join(FONT_FILES, file.endsWith('Arabic.ttf') ? 'vazirmatn/Vazirmatn-Regular.ttf' : 'ttf/Roboto-Light.ttf')));
 const fontRenderer = {
-  readFile: (file) => new Uint8Array(fs.readFileSync(path.join(FONT_FILES, file.endsWith('Arabic.ttf') ? 'vazirmatn/Vazirmatn-Regular.ttf' : 'ttf/Roboto-Light.ttf'))),
   getFontMetrics: (_file, size) => `${size} ${Math.round(size / 4)} 0`,
   measureTextExact: (_file, text, size) => ([...text].length * size) / 2,
   renderGlyphCell: (file, size, codePoint) => {
@@ -32,7 +34,7 @@ const core = { File: { exists: () => false }, knownFolders: { documents: () => (
 }) }) } };
 const EVENHUB_ADVANCE = 10;
 const load = appLoader({
-  'native/font-renderer': { fontRenderer }, '@nativescript/core': core,
+  'native/font-renderer': { fontRenderer }, 'native/file-access': { readBinaryFile }, '@nativescript/core': core,
   'native/lvgl-font': { lvglMetrics: () => [27, 22], lvglGlyph: () => new Uint8Array() },
   '@evenrealities/pretext': { getTextWidth: (text) => [...text].length * EVENHUB_ADVANCE },
   'graphics/ui-fonts': { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font },
@@ -84,6 +86,15 @@ test('vowel marks stay with their letter and do not break the join', () => {
   assert.deepEqual(visualLine('لَا').map(({ codePoint, marks, length }) => [codePoint, marks, length]), [[0xfefb, [0x064e], 3]]);
 });
 
+test('Quranic marks stay with their letter too', () => {
+  // A small high sukun (U+06E1) between seen and meem: seen is medial, meem final.
+  assert.equal(forms('بِسۡمِ'), 'fe91 feb4 fee2');
+  const marks = [[0x0610, 0x061a], [0x064b, 0x065f], [0x0670, 0x0670], [0x06d6, 0x06dc], [0x06df, 0x06e4], [0x06e7, 0x06e8], [0x06ea, 0x06ed]];
+  for (const [first, last] of marks) for (let mark = first; mark <= last; mark++) {
+    assert.equal(forms(`ب${String.fromCodePoint(mark)}ب`), 'fe91 fe90', mark.toString(16));
+  }
+});
+
 test('Farsi runs from right to left, numbers inside it from left to right', () => {
   assert.equal(shown('کتاب خوب!'), `!${reversed('کتاب خوب')}`);
   assert.equal(shown('ساعت ۱۰:۳۰ شد'), `${reversed('شد')} ۱۰:۳۰ ${reversed('ساعت')}`);
@@ -99,6 +110,14 @@ test('brackets and closing punctuation go with the text they belong to', () => {
   assert.equal(shown('من (در شهر) بودم.'), `.${reversed('بودم')} (${reversed('در شهر')}) ${reversed('من')}`);
   assert.equal(shown('نسخه (beta) شد'), `${reversed('شد')} (beta) ${reversed('نسخه')}`);
   assert.equal(shown('the word (شهر) is'), `the word (${reversed('شهر')}) is`);
+});
+
+test('both spellings of an angle bracket pair up', () => {
+  const order = (text) => visualOrder(bidiLevels(Array.from(text, (char) => char.codePointAt(0))));
+  const expected = order('a \u3008\u0633\u3009 b \u3008\u0633 a\u3009 \u0633');
+  assert.deepEqual(order('a \u2329\u0633\u232a b \u2329\u0633 a\u232a \u0633'), expected);
+  assert.deepEqual(order('a \u2329\u0633\u3009 b \u3008\u0633 a\u232a \u0633'), expected);
+  assert.equal(shown('\u0633\u2329\u0634'), plain('\u0634\u232a\u0633'));
 });
 
 test('characters stand where ICU and FriBidi both put them', () => {
@@ -140,6 +159,45 @@ test('an installed font with the joined forms draws the words with its own lette
   const own = TtfFont.load('/fonts/Noto Sans Arabic.ttf', 16);
   own.drawText(new GrayImage(300, 30), 0, 0, 'سلام', 200);
   assert.ok(rendered.length > 0 && rendered.every(({ file }) => file === '/fonts/Noto Sans Arabic.ttf'));
+});
+
+test('a font file that cannot be read borrows the letters too', () => {
+  rendered.length = 0;
+  TtfFont.load('/fonts/Missing.ttf', 16).drawText(new GrayImage(300, 30), 0, 0, 'سلام', 200);
+  assert.ok(rendered.length > 0 && rendered.every(({ file }) => file === '/app/fonts/vazirmatn/Vazirmatn-Regular.ttf'));
+});
+
+/** `count` different words of four letters. */
+const manyWords = (count) => Array.from({ length: count }, (_, i) => [i % 11, Math.floor(i / 11) % 11, Math.floor(i / 121), 3]
+  .map((letter) => 'بتسشصضعغفقک'[letter]).join(''));
+
+test('a screen full of different words is put together once', () => {
+  const words = manyWords(600);
+  const draw = () => words.map((word) => {
+    const image = new GrayImage(100, 30);
+    font.drawText(image, 0, 0, word, 200);
+    return glyphs(image)[0].glyph;
+  });
+  const first = draw();
+  assert.equal(new Set(first).size, words.length);
+  draw().forEach((glyph, i) => assert.equal(glyph, first[i]));
+});
+
+test('wrapping a long transcript again only measures what is new', () => {
+  const { measureRtlText } = load('graphics/arabic-font');
+  let measured = 0;
+  const counting = { arabic: null, advance: () => { measured++; return 8; } };
+  const transcript = Array.from({ length: 3 }, () => manyWords(607).join(' ')).join(' ');
+  const wrap = (text) => {
+    measured = 0;
+    return wrapTranscribeText((line) => measureRtlText(counting, line), text, 500);
+  };
+  const lines = wrap(transcript);
+  assert.ok(measured > transcript.length);
+  assert.deepEqual(wrap(transcript), lines);
+  assert.equal(measured, 0);
+  wrap(`${transcript} سلام`);
+  assert.ok(measured > 0 && measured < 100, `${measured}`);
 });
 
 test('each line of a text with line breaks is laid out by itself', () => {

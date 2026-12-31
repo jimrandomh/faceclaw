@@ -51,7 +51,7 @@ import { flattenPlanesWithDraws, planesFingerprint, type Plane } from '../graphi
 import { prepareFrameDraws } from '../graphics/glyph-wire'
 import { G2_LENS_WIDTH, G2_LENS_HEIGHT } from '../graphics/image'
 import { makeInputEvent, type InputEvent, type InputEventPayload } from '../ui/gestures'
-import { noopLayerActions, type ContinuousCaptureOptions, type LayerActions } from '../ui/layers'
+import { noopLayerActions, type ContinuousCaptureOptions, type LayerActions, type TranscriptionChoice } from '../ui/layers'
 import { TextViewerLayer } from '../apps/files/text-viewer'
 import { shell, rawInputEventToInputEvent, type ShellWindow } from '../ui/shell/shell'
 import { appViewportRect, isOnSwitcherEdge, sidebarStripVisible, windowEdges, type ScreenRect } from '../ui/shell/geometry'
@@ -166,6 +166,8 @@ export class IosPreviewController {
   // recording, a provider and language). They share one capture, which runs
   // while any of them wants it.
   private readonly continuousClients = new Map<string, ContinuousCaptureOptions>()
+  /** The providers and languages those windows asked for, the last to ask at the end. */
+  private readonly transcriptionChoices = new Map<string, TranscriptionChoice>()
   // transcriptionKey of the running continuous capture (provider and
   // language); one that no longer matches what its windows need is drained
   // and restarted.
@@ -1235,6 +1237,8 @@ export class IosPreviewController {
    */
   private startContinuousVoiceCapture(client: string, options: ContinuousCaptureOptions = {}): void {
     this.continuousClients.set(client, options)
+    this.transcriptionChoices.delete(client)
+    if (options.transcription) this.transcriptionChoices.set(client, options.transcription)
     if (!iosVoiceInput.supportsContinuous(this.voiceProvider())) {
       // Also ends a capture still running on a provider that is no longer set up.
       this.stopContinuousVoiceCapture(client)
@@ -1248,6 +1252,7 @@ export class IosPreviewController {
   }
   private stopContinuousVoiceCapture(client: string): void {
     if (!this.continuousClients.delete(client)) return
+    this.transcriptionChoices.delete(client)
     this.syncContinuousRecording()
     // The window that needed its own provider may be the one that left.
     if (this.continuousClients.size > 0) { this.syncContinuousCapture(); return }
@@ -1369,11 +1374,11 @@ export class IosPreviewController {
   /**
    * The transcription provider setting and the keys the cloud ones need. A
    * window that needs its own provider and language (Translate) sets them for
-   * every capture while it is open; otherwise only Whisper server is told a
+   * every capture while it is open, the last one to ask if there are several; otherwise only Whisper server is told a
    * language (its own setting).
    */
   private voiceProvider(): VoiceProviderSelection {
-    const choice = [...this.continuousClients.values()].find(options => options.transcription)?.transcription
+    const choice = [...this.transcriptionChoices.values()].pop()
     const provider = choice?.provider ?? voiceProviderSetting.get()
     return { provider, language: choice ? choice.language : provider === 'whisper-server' ? whisperServerLanguageSetting.get() : '',
       elevenLabsApiKey: elevenLabsApiKeySetting.get(), openAiApiKey: openAiApiKeySetting.get(), sonioxApiKey: sonioxApiKeySetting.get(),

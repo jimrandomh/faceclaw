@@ -1,6 +1,6 @@
 import { ConfigSettingEnum, glassesTypeSetting } from "../../ui/dashboard-settings";
 import { type MicCount } from "../../ui/layers";
-import { SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
+import { READABLE_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
 import { micControlSupported } from "../microphones/mic-control";
 
 /** What the Transcription Provider does by itself: cloud ones detect the language, on-device ones have their own. */
@@ -12,7 +12,7 @@ export const transcribeLanguageSetting = new ConfigSettingEnum<TranscribeLanguag
   label: "Language",
   storageKey: "transcribe.language",
   defaultValue: DEFAULT_LANGUAGE,
-  values: [DEFAULT_LANGUAGE, ...SPOKEN_LANGUAGE_CODES],
+  values: [DEFAULT_LANGUAGE, ...READABLE_LANGUAGE_CODES],
   formatValue: (value) => (value === DEFAULT_LANGUAGE ? "Default" : SPOKEN_LANGUAGES[value].name),
 });
 

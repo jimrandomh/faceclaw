@@ -116,7 +116,7 @@ test('iOS host forwards hands-free capture mode to the voice bridge', async () =
     ? { iosVoiceInput: { startGlassesCapture: (_session, _voice, _log, endpointing) => captures.push(endpointing) } }
     : id === '../ui/dashboard-settings' ? voiceSettings : {} });
   const host = Object.create(IosPreviewController.prototype);
-  host.communicator = {}; host.state = { phase: 'connected' }; host.continuousClients = new Map();
+  host.communicator = {}; host.state = { phase: 'connected' }; host.continuousClients = new Map(); host.transcriptionChoices = new Map();
   await host.startVoiceCapture(true);
   await host.startVoiceCapture();
   assert.deepEqual(captures, [true, false]);
@@ -355,7 +355,7 @@ test('iOS preview voice uses the phone microphone, while connected capture stays
   });
   const host = Object.create(IosPreviewController.prototype);
   host.active = true; host.glassesLocked = false; host.communicator = null; host.state = { phase: 'disconnected' };
-  host.continuousClients = new Map();
+  host.continuousClients = new Map(); host.transcriptionChoices = new Map();
   assert.equal(await host.prepareVoiceCapture(), true);
   await host.startVoiceCapture(true);
   assert.deepEqual(calls, [['prepare', true, true, 'onboard'], ['prepare', true, true, 'onboard'], ['phone', 'onboard', true]]);
@@ -402,7 +402,7 @@ test('iOS continuous capture is shared by windows and restarts after a disconnec
   });
   const host = Object.create(IosPreviewController.prototype);
   Object.assign(host, { active: true, glassesLocked: false, communicator: {}, state: { phase: 'connected' }, sessionConnected: true,
-    continuousClients: new Map(), continuousPending: false, continuousCaptureToken: 0, displayReady: Promise.resolve(),
+    continuousClients: new Map(), transcriptionChoices: new Map(), continuousPending: false, continuousCaptureToken: 0, displayReady: Promise.resolve(),
     continuousRetryTimer: null, continuousRetryBackoff: new captureRestart.CaptureRestartBackoff(),
     glance: { dismiss() {} }, onError: message => calls.push(['error', message]), logBluetooth() {}, fail() {}, requestShellRender() {},
     syncRuntime() {}, flushBluetoothLog() {} });
@@ -437,6 +437,17 @@ test('iOS continuous capture is shared by windows and restarts after a disconnec
   assert.deepEqual(providers.slice(-2), ['whisper-server:en', 'soniox:']);
   calls.length = 0; host.startContinuousVoiceCapture('translate', { transcription: { provider: 'soniox', language: 'ja' } }); drained(); await settle();
   assert.deepEqual(calls, [['stop'], ['glasses', true]]);
+  assert.equal(providers.at(-1), 'soniox:ja');
+  // Transcribe asks for a language too: whoever asked last is heard, and the recording keeps its name.
+  host.startContinuousVoiceCapture('transcribe', { recordAs: 'transcribe-1', transcription: { provider: 'soniox', language: 'es' } }); drained(); await settle();
+  assert.equal(providers.at(-1), 'soniox:es');
+  host.startContinuousVoiceCapture('translate', { recordAs: 'translate-1', transcription: { provider: 'soniox', language: 'fr' } }); drained(); await settle();
+  assert.equal(providers.at(-1), 'soniox:fr');
+  assert.equal(bridge.recording, 'transcribe-1');
+  host.stopContinuousVoiceCapture('translate'); drained(); await settle();
+  assert.equal(providers.at(-1), 'soniox:es');
+  host.startContinuousVoiceCapture('translate', { transcription: { provider: 'soniox', language: 'ja' } }); drained(); await settle();
+  host.startContinuousVoiceCapture('transcribe', { recordAs: 'transcribe-1' }); drained(); await settle();
   assert.equal(providers.at(-1), 'soniox:ja');
   calls.length = 0; host.stopContinuousVoiceCapture('translate'); drained(); await settle();
   assert.deepEqual(calls, [['stop'], ['glasses', true]]);

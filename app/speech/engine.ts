@@ -1,6 +1,6 @@
 import type { Transcription } from "../native/cloud-stt-provider";
 import { phoneSpeechLanguages } from "../native/phone-languages";
-import { isVoiceProviderSetUp, voiceProviderSetting, whisperServerLanguageSetting, type VoiceProvider } from "../ui/dashboard-settings";
+import { isVoiceProviderSetUp, onAnySettingChanged, voiceProviderSetting, whisperServerLanguageSetting, type VoiceProvider } from "../ui/dashboard-settings";
 import type { TranscriptionChoice } from "../ui/layers";
 import { joinLanguages, SPOKEN_LANGUAGES, type SpokenLanguage } from "./languages";
 
@@ -68,4 +68,20 @@ export function cannotHear(...languages: SpokenLanguage[]): string {
   return (names.length ? `This phone can't transcribe ${names.join(" or ")} by itself.\n\nAdd`
     : "This phone can't tell by itself which language is spoken.\n\nChoose it in the app menu, or add") +
     " an ElevenLabs, OpenAI or Soniox key in Settings > API Keys, or your own Whisper server in Settings > Voice.";
+}
+
+/** Long enough to type the next letter of an API key. */
+const SETTINGS_SETTLE_MS = 1000;
+
+/** Calls back when settings have changed and then stay as they are, so that a key being typed isn't tried letter by letter. */
+export function onSettingsSettled(listener: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribe = onAnySettingChanged(() => {
+    clearTimeout(timer);
+    timer = setTimeout(listener, SETTINGS_SETTLE_MS);
+  });
+  return () => {
+    unsubscribe();
+    clearTimeout(timer);
+  };
 }

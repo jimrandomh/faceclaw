@@ -118,7 +118,8 @@ Faceclaw allows users to transcribe audio (for use with the voice assistant,
 the Transcribe app, typing into Terminal, and other apps). The default setting
 is that this is done using an on-device model running on your phone. If an
 on-device model is selected, audio never leaves your device, and is not stored
-after it is processed.
+after it is processed. The Transcribe and Translate apps can be an exception,
+as described below.
 
 Users can also provide their own API key for a third-party transcription
 service such as OpenAI Whisper, ElevenLabs, or Soniox, which may offer better
@@ -134,11 +135,15 @@ policies:
   Soniox: https://soniox.com/policies/privacy-policy
 
 The Transcribe app can be told which language to expect. If the on-device
-model doesn't know the language you choose there, Transcribe uses a
-third-party service (or Whisper server) you have set up instead, and shows its
-name while it does. On iPhones, which languages the on-device model knows is
-up to Apple; its model for a language is downloaded from Apple the first time
-it is used, and audio is not sent.
+model doesn't know the language you choose there, the audio goes to a
+third-party service (or Whisper server) you have set up instead, even though
+an on-device model is selected, and Transcribe shows its name. Everything that
+listens while Transcribe is open shares its microphone, so this then also
+covers push-to-talk, the voice assistant, Calculator and Teleprompter. Without
+such a service, nothing is transcribed. Translate always listens through such a
+service, with the same effect while it is open. On iPhones, which languages the
+on-device model knows is up to Apple; its model for a language is downloaded
+from Apple the first time it is used, and audio is not sent.
 
 Translate listens the same way when it is told which languages are spoken; set
 to any language, it always uses a third-party service (or Whisper server). The

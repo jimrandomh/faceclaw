@@ -1,8 +1,9 @@
 import { imageFromAsciiArt, type GrayImage } from "../../graphics/image";
+import { phoneSpeechLanguages } from "../../native/phone-languages";
 import { voiceControlBridge } from "../../native/voice-control";
-import { cannotHear, chooseEngine, defaultEngine } from "../../speech/engine";
+import { cannotHear, chooseEngine, defaultEngine, onSettingsSettled } from "../../speech/engine";
 import { languageMenuItem } from "../../speech/language-menu";
-import { enumSettingMenuItem, onAnySettingChanged, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
+import { enumSettingMenuItem, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
 import { type ContinuousCaptureOptions } from "../../ui/layers";
 import { withRecordingIcon } from "../../ui/listening-header";
 import { TimePickerLayer } from "./time-picker";
@@ -142,8 +143,10 @@ export function createTranscribeAppWindow(options: TranscribeAppOptions): InProc
     app.requestRender();
   });
   // The provider or a key may be another now, or the phone has said which languages it knows.
-  const unsubscribeSettings = onAnySettingChanged(() => { if (syncCapture()) app.requestRender(); });
+  const unsubscribeSettings = onSettingsSettled(() => { if (syncCapture()) app.requestRender(); });
   syncCapture();
+  // Asked now, the phone has answered by the time the list of languages opens.
+  phoneSpeechLanguages();
   return app;
 }
 
