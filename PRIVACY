@@ -180,11 +180,37 @@ they give it.
 ## Location
 
 Faceclaw has a builtin Navigate app, which provides turn-by-turn directions.
-Using the Navigate app requires providing an API key for Mapbox. While the
-Navigate app is active, the user's exact location and selected destination are
-transmitted to Mapbox, and are subject to Mapbox's privacy policy.
+
+On Android, using the Navigate app requires providing an API key for Mapbox.
+While the Navigate app is active, the user's exact location, searches and
+selected destination are transmitted to Mapbox, and are subject to Mapbox's
+privacy policy.
+
+On iOS, the Navigate app uses Apple Maps, through the maps built into iOS. What
+is searched for, together with the user's location, and the start and
+destination of each route are transmitted to Apple, and are subject to Apple's
+privacy policy. If a Mapbox API key is provided anyway, the street map in the
+Navigate app comes from Mapbox, which is then sent the location being shown and
+the route drawn on it.
 
   Mapbox: https://www.mapbox.com/legal/privacy
+  Apple: https://www.apple.com/legal/privacy/
+
+Trips by public transport come from Transitous, a service run by volunteers.
+When Transit is picked in the Navigate app (or asked for by voice), the start,
+the destination and the time of the trip are transmitted to Transitous. During
+the trip, Faceclaw by itself asks once a minute about the ride that is next or
+under way, to learn about delays, which transmits the ride's ID. If a ride is
+missed or cancelled, it also looks for a new trip by itself, which transmits the
+user's current location: at most once a minute, less often each time, and no more
+than 6 times until the user boards a ride or asks again.
+Transitous keeps those requests and the IP address they came from in log files
+for up to 2 days, and they are subject to its privacy policy.
+
+  Transitous: https://transitous.org/privacy/
+
+On either platform, the phone's location is only followed while the Navigate app
+needs it: during a route, or while a map or a choice of routes is open.
 
 The Weather app will retrieve the user's coarse location, and will use it to
 query a third-party weather information provider: the US National Weather

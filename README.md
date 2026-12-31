@@ -86,7 +86,7 @@ import it into the new version (see [config transfer](scripts/config-transfer.md
    can also be tunnelled over SSH instead of a VPN.
  * **Media player controls** including playlist and media library navigation,
    compatible with most Android media players.
- * **Turn-by-turn directions** (requires a Mapbox API token).
+ * **Turn-by-turn directions** on foot, by bike, by car or by public transport (from Apple Maps on iOS; requires a Mapbox API token on Android).
  * **Nightscout**, an app for viewing blood-glucose data (requires a cloud
    server and API token).
  * **Power management**: the glasses go to sleep properly when the screen is

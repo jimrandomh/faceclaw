@@ -53,6 +53,10 @@ class FaceclawLocationTracker(context: Context) : LocationListener {
          */
         private const val MIN_NETWORK_INTERVAL_MS = 5L * 1000L
 
+        /** Why there is no location. Kept in step with LocationErrorCode in app/native/location-types.ts. */
+        private const val ERROR_DENIED = "denied"
+        private const val ERROR_FAILED = "failed"
+
         /** Marks that GPS has produced no fix since tracking started. */
         private const val NEVER = Long.MIN_VALUE
 
@@ -111,18 +115,18 @@ class FaceclawLocationTracker(context: Context) : LocationListener {
         }
         val manager = locationManager
         if (manager == null) {
-            deliverError("Android location service is unavailable.")
+            deliverError("Android location service is unavailable.", ERROR_FAILED)
             return
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
             PackageManager.PERMISSION_GRANTED) {
-            deliverError("Precise location permission is required for navigation.")
+            deliverError("Precise location permission is required for navigation.", ERROR_DENIED)
             return
         }
 
         val providers = enabledSourceProviders()
         if (providers.isEmpty()) {
-            deliverError("Turn on Location on your phone, then retry.")
+            deliverError("Turn on Location on your phone, then retry.", ERROR_DENIED)
             return
         }
 
@@ -143,20 +147,20 @@ class FaceclawLocationTracker(context: Context) : LocationListener {
                 deliverLocation(cached)
             }
         } catch (error: SecurityException) {
-            abandonStart("Precise location permission is required for navigation.")
+            abandonStart("Precise location permission is required for navigation.", ERROR_DENIED)
         } catch (error: Throwable) {
-            abandonStart("Unable to start location updates.")
+            abandonStart("Unable to start location updates.", ERROR_FAILED)
         }
     }
 
     /** Undo a start that failed part-way: one provider may already be registered. */
-    private fun abandonStart(message: String) {
+    private fun abandonStart(message: String, code: String) {
         running = false
         try {
             locationManager!!.removeUpdates(this)
         } catch (ignored: Throwable) {
         }
-        deliverError(message)
+        deliverError(message, code)
     }
 
     /**
@@ -214,7 +218,7 @@ class FaceclawLocationTracker(context: Context) : LocationListener {
         // Losing one source leaves the other usable: the network provider
         // goes away with the phone's Location Accuracy setting alone.
         if (enabledSourceProviders().isEmpty()) {
-            deliverError("Location was turned off on the phone.")
+            deliverError("Location was turned off on the phone.", ERROR_DENIED)
         }
     }
 
@@ -242,8 +246,8 @@ class FaceclawLocationTracker(context: Context) : LocationListener {
             System.currentTimeMillis() - ageMs(location))
     }
 
-    private fun deliverError(message: String) {
+    private fun deliverError(message: String, code: String) {
         val current = listener
-        current?.onError(message)
+        current?.onError(message, code)
     }
 }

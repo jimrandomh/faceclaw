@@ -30,7 +30,21 @@ export type TrackedLocation = {
   timestampMs: number;
 };
 
+/**
+ * What the wearer is doing, which sets how hard GPS works. Kept in step with
+ * FaceclawLocation.m; Android ignores it.
+ */
+export type TrackingActivity = "walk" | "bike" | "drive" | "ride";
+
+/**
+ * Why a stream failed: the phone's Settings forbid it, or anything else. Kept
+ * in step with FaceclawLocation.m and FaceclawLocationTracker.kt.
+ */
+export type LocationErrorCode = "denied" | "failed";
+
 export type LocationTrackerCallbacks = {
   onLocation: (location: TrackedLocation) => void;
-  onError: (message: string) => void;
+  onError: (message: string, code?: LocationErrorCode) => void;
+  /** The stream only starts once the phone app is opened (iOS, with While Using permission, behind the lock screen). */
+  onWaitingForPhone?: () => void;
 };

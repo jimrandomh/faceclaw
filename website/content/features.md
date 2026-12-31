@@ -15,7 +15,7 @@
 - **Integration with Android notifications**: shows the same notification icons your phone does, and popups when notifications arrive.
 - **Terminal mirroring.** Mirror terminal apps such as Claude Code or Codex CLI with [g2mirror](https://github.com/jimrandomh/g2mirror), view them on the glasses, and send them inputs with the voice assistant.
 - **Media player controls** including playlist and media library navigation, compatible with most Android media players.
-- **Turn-by-turn directions** (requires a Mapbox API token).
+- **Turn-by-turn directions** on foot, by bike, by car or by public transport (from Apple Maps on iOS; requires a Mapbox API token on Android).
 - **Nightscout**, an app for viewing blood-glucose data (requires a cloud server and API token).
 - **Power management**: the glasses go to sleep properly when the screen is off, and wake when you double-tap the ring or speak the wakeword, allowing battery life similar to the stock Even app.
 - **A Wear OS watch app** that replaces (and outdoes) the R1 ring: tap, swipe, hold and crown gestures, side buttons, app launching and window switching, voice or keyboard queries to the assistant with the reply on your wrist, typing into apps, and glasses status/lock/display control.

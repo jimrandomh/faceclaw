@@ -6,7 +6,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function nativeLocation() {
   const instances = [];
   const FaceclawLocationUpdates = { new() {
-    const value = { stopped: 0, startOnce() { this.once = true; }, startTracking(ms) { this.interval = ms; },
+    const value = { stopped: 0, startOnce() { this.once = true; }, startTrackingActivity(ms, activity) { this.interval = ms; this.activity = activity; }, changeActivity(activity) { this.activity = activity; },
       stop() { this.stopped++; this.eventHandler = null; } };
     instances.push(value); return value;
   } };
@@ -61,15 +61,19 @@ function sensorHost() {
     constructor(callbacks) { this.callbacks = callbacks; trackers.push(this); }
     start() { this.started = true; }
     stop() { this.stopped = true; }
+    setActivity(activity) { this.activity = activity; }
   }
-  const api = loader({}, {
+  const maps = [];
+  const FaceclawMaps = Object.fromEntries(['searchLatitudeLongitudeRadiusCompletion', 'routesFromLatitudeFromLongitudeToLatitudeToLongitudeCompletion', 'travelTimeFromLatitudeFromLongitudeToLatitudeToLongitudeCompletion']
+    .map(name => [name, (...args) => { const answer = args.pop(); maps.push([name.split(/(?=[LF])/)[0], ...args]); answer('{}'); }]));
+  const api = loader({ FaceclawMaps }, {
     './location-tracker.ios': { LocationTracker: Tracker },
     './location-permissions.ios': { ensureFineLocationPermission: () => new Promise(resolve => pending.push(resolve)) },
     './compass.ios': { setCompassEnabled: (on, owner) => holds.push([on, owner]),
       addCompassListener: fn => { compass = fn; return () => { compass = null; }; } },
     '../apps/compass/declination': { refreshDeclination() {}, getDeclinationDegrees: () => 12.5 },
   })('app/native/ios-navigation-sensors.ts');
-  return { host: new api.IosNavigationSensors(event => replies.push(event)), pending, trackers, holds, replies,
+  return { host: new api.IosNavigationSensors(event => replies.push(event)), pending, trackers, holds, replies, maps,
     heading: () => compass?.({ command: 15, headingDegrees: 90 }) };
 }
 test('closing Navigate while precise permission is pending cannot start GPS later', async () => {
@@ -78,6 +82,24 @@ test('closing Navigate while precise permission is pending cannot start GPS late
   assert.equal(h.trackers.length, 0); assert.equal(h.replies.length, 0);
   h.host.handle({ action: 'start', id: 2, intervalMs: 1000 }); h.pending.shift()(false); await flush();
   assert.equal(h.replies[0].kind, 'error'); assert.equal(h.replies[0].id, 2);
+});
+test('refused permission, waiting for the phone and a change of travel mode reach the right stream', async () => {
+  const h = sensorHost(); h.host.handle({ action: 'start', id: 1, intervalMs: 1000 }); h.pending.shift()(false); await flush();
+  assert.equal(h.replies[0].code, 'denied');
+  h.host.handle({ action: 'start', id: 2, intervalMs: 1000 }); h.pending.shift()(true); await flush();
+  h.trackers[0].callbacks.onWaitingForPhone(); assert.equal(h.replies[1].kind, 'waiting-for-phone');
+  h.host.handle({ action: 'activity', id: 2, activity: 'ride' }); assert.equal(h.trackers[0].activity, 'ride');
+  h.host.handle({ action: 'activity', id: 1, activity: 'drive' }); assert.equal(h.trackers[0].activity, 'ride');
+  h.trackers[0].callbacks.onError('off', 'denied'); assert.equal(h.replies[2].code, 'denied');
+});
+test('maps questions go to MapKit without needing GPS, and answers carry their id', () => {
+  const h = sensorHost(), a = { latitude: 1, longitude: 2 }, b = { latitude: 3, longitude: 4 };
+  h.host.handle({ action: 'maps', id: 7, query: { kind: 'search', query: 'cafe', near: a, radiusMeters: 500 } });
+  h.host.handle({ action: 'maps', id: 8, query: { kind: 'routes', mode: 'bike', from: a, to: b } });
+  h.host.handle({ action: 'maps', id: 9, query: { kind: 'travel-time', mode: 'transit', from: a, to: b } });
+  assert.deepEqual(h.maps, [['search', 'cafe', 1, 2, 500], ['routes', 'bike', 1, 2, 3, 4], ['travelTime', 'transit', 1, 2, 3, 4]]);
+  assert.equal(JSON.stringify(h.replies), JSON.stringify([7, 8, 9].map(id => ({ kind: 'maps', id, json: '{}' }))));
+  assert.equal(h.trackers.length, 0);
 });
 test('Navigate host releases GPS and compass together and ignores an old stream error', async () => {
   const h = sensorHost(); h.host.handle({ action: 'start', id: 1, intervalMs: 1000 });

@@ -30,8 +30,8 @@ export function registerNavigateTools(
           destination: { type: "string", description: "Where to navigate to." },
           profile: {
             type: "string",
-            enum: ["driving", "walking", "cycling"],
-            description: "Travel mode (default driving).",
+            enum: ["driving", "walking", "cycling", "transit"],
+            description: "Travel mode (default: the one used last, else driving).",
           },
         },
         required: ["destination"],

@@ -7,6 +7,7 @@ module FaceclawGraphics {
   header "FaceclawLc3Decoder.h"
   header "FaceclawSpeech.h"
   header "FaceclawLocation.h"
+  header "FaceclawMaps.h"
   header "FaceclawCalendar.h"
   header "FaceclawAppleMusic.h"
   header "FaceclawConfigPort.h"
