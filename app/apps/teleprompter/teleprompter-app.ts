@@ -55,6 +55,8 @@ type Script = {
   /** Where to begin when no place is kept for it. */
   position: number;
   read: () => string | null;
+  /** It is being read now. */
+  opened: () => void;
   /** It couldn't be read. */
   forget: () => void;
 };
@@ -66,6 +68,9 @@ type Script = {
 export function createTeleprompterAppWindow(options: TeleprompterAppOptions): InProcessWindow {
   /** The scripts of the rows, to keep the selection on its script as the list changes. */
   let rows: Script[] = [];
+
+  /** The script being read, also under the context menu. */
+  let openReader: TeleprompterReaderLayer | null = null;
 
   const home = new MenuLayer("Teleprompter", [], {
     page: true,
@@ -84,13 +89,21 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
 
   function listScripts(): Script[] {
     return getRecentFiles().map(({ path, name, openedMs, position }): Script => ({
-      title: name.replace(SCRIPT_FILE, ""), key: `file:${path}`, words: placeOf(`file:${path}`)?.words ?? null, sinceMs: openedMs, position,
+      title: fileTitle(path, name), key: `file:${path}`, words: placeOf(`file:${path}`)?.words ?? null, sinceMs: openedMs, position,
       read: () => {
         const text = readTextFile(path);
         return text === null ? null : plainText(text);
       },
+      opened: () => addRecentFile(path, name),
       forget: () => removeRecentFile(path),
     })).sort((a, b) => b.sinceMs - a.sinceMs);
+  }
+
+  /** A file's name without its extension; all of it, and its folder's, where that would leave two the same. */
+  function fileTitle(path: string, name: string): string {
+    const title = name.replace(SCRIPT_FILE, "");
+    const same = getRecentFiles().filter((file) => file.name.replace(SCRIPT_FILE, "") === title);
+    return same.length < 2 ? title : path.split("/").slice(-2).join("/");
   }
 
   /** How far it was read, else how long it takes. */
@@ -133,6 +146,7 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       shell.showAlert(`Can't read ${script.title}`);
       return;
     }
+    script.opened();
     const tokenized = tokenizeScript(text);
     const start = placeOf(script.key) ? resumePosition(script.key, tokenized.words.length) : script.position;
     const reader = new TeleprompterReaderLayer(tokenized, start, {
@@ -141,10 +155,12 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       stopCapture: options.stopContinuousVoiceCapture,
       savePlace: (position, count) => savePlace(script.key, { position, words: count }),
       onClosed: () => {
+        openReader = null;
         created.setImmersive(false);
         refreshHome();
       },
     });
+    openReader = reader;
     ctx.stack.push(reader);
     created.setImmersive(true);
     reader.start();
@@ -197,14 +213,13 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       if (top instanceof FileBrowserLayer) top.onFocus(lastInput);
     },
     onForegroundChanged: (foreground) => {
-      const top = topLayer();
-      if (!foreground && top instanceof TeleprompterReaderLayer) top.pause();
+      if (!foreground) openReader?.pause();
+    },
+    setScreenOn: (on) => {
+      if (!on) openReader?.pause();
     },
     // Paused, it may turn off like anywhere else.
-    keepsScreenOn: () => {
-      const top = topLayer();
-      return top instanceof TeleprompterReaderLayer && top.isRunning;
-    },
+    keepsScreenOn: () => openReader?.isRunning ?? false,
     baseLayer: new YieldAtRootLayer(home),
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
