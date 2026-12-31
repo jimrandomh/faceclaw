@@ -42,7 +42,7 @@ final class PhoneLink: NSObject {
     @ObservationIgnored private var lastBatteryReported: WatchBatteryReading?
     @ObservationIgnored private var lastEventAt: Int64 = 0
     @ObservationIgnored private let radio = PhoneRadio()
-    /** Signs what goes over the radio; nil while the phone doesn't offer it. */
+    /** Protects what goes over the radio; nil while the phone doesn't offer it. */
     @ObservationIgnored private var radioKey: Data?
     /** The app is on the display, lit or dimmed: the only time a faster link is worth its power. */
     @ObservationIgnored var isInFront = false {
@@ -164,20 +164,32 @@ final class PhoneLink: NSObject {
     }
 
     private func hold(_ message: Outgoing) {
-        if PhoneRadio.code(for: message.path) != nil, radio.isConnected {
-            // The phone's ack would come over WatchConnectivity, so there's none to wait for.
-            sendByRadio(path: message.path, body: message.body)
-            return
-        }
-        log.debug("hold \(message.path, privacy: .public) seq=\(message.seq) (not reachable)")
         held.append(message)
+        sendHeldByRadio()
+        guard !held.isEmpty else { return }
+        log.debug("hold \(message.path, privacy: .public) seq=\(message.seq) (not reachable)")
         if held.count > Self.heldLimit { held.removeFirst() }
         guard heldExpiry == nil else { return }
         heldExpiry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.holdNanos)
             guard !Task.isCancelled else { return }
+            self?.sendHeldByRadio()
             self?.expireHeld()
         }
+    }
+
+    /**
+     What the direct link can take goes there alone, in order: the end of a hold mustn't overtake its
+     start. The phone's ack would come over WatchConnectivity, so there's none to wait for.
+     */
+    private func sendHeldByRadio() {
+        while let next = held.first, PhoneRadio.code(for: next.path) != nil, let (json, id) = numbered(next.body),
+              radio.sendAlone(path: next.path, json: json, counter: id) {
+            held.removeFirst()
+        }
+        guard held.isEmpty else { return }
+        heldExpiry?.cancel()
+        heldExpiry = nil
     }
 
     private func flushHeld() {
@@ -211,18 +223,19 @@ final class PhoneLink: NSObject {
 
     /** Input goes both ways, and the phone acts on whichever copy is first; everything else only by WatchConnectivity. */
     private func transmit(path: String, body: [String: Any], onError: (@MainActor (Error) -> Void)? = nil) {
-        let isInput = PhoneRadio.code(for: path) != nil
-        guard let json = isInput ? sendByRadio(path: path, body: body) : encodeJSON(body) else { return }
-        transmit(path: path, json: json, onError: onError)
+        if PhoneRadio.code(for: path) == nil {
+            guard let json = encodeJSON(body) else { return }
+            transmit(path: path, json: json, onError: onError)
+        } else if let (json, id) = numbered(body) {
+            radio.send(path: path, json: json, counter: id)
+            transmit(path: path, json: json, onError: onError)
+        }
     }
 
-    /** Returns the message as sent, with the `id` that tells the phone its two copies are one. */
-    @discardableResult
-    private func sendByRadio(path: String, body: [String: Any]) -> String? {
+    /** An input with the `id` that tells the phone its two copies are one. */
+    private func numbered(_ body: [String: Any]) -> (json: String, id: Int64)? {
         let id = InputCounter.next()
-        guard let json = encodeJSON(body.merging(["id": id]) { $1 }) else { return nil }
-        radio.send(path: path, json: json, counter: id)
-        return json
+        return encodeJSON(body.merging(["id": id]) { $1 }).map { ($0, id) }
     }
 
     private func updateRadio() {

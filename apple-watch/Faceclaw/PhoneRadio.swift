@@ -87,14 +87,18 @@ final class PhoneRadio: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Whether a message sent now would get to the phone this way. */
-    var isConnected: Bool { queue.sync { phone?.state == .connected && characteristic != nil } }
-
+    /** Send a message that also goes by WatchConnectivity. */
     func send(path: String, json: String, counter: Int64) {
         guard let code = Self.code(for: path) else { return }
         queue.async { [self] in
             if !write(code, json, counter) { missedAt = ProcessInfo.processInfo.systemUptime }
         }
+    }
+
+    /** Send a message that can't go by WatchConnectivity now; false when it can't go this way either. */
+    func sendAlone(path: String, json: String, counter: Int64) -> Bool {
+        guard let code = Self.code(for: path) else { return false }
+        return queue.sync { write(code, json, counter) }
     }
 
     static func frame(code: UInt8, counter: Int64, json: String, keys: Keys) -> Data? {

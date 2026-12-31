@@ -23,7 +23,20 @@ function phoneEnd() {
   execFileSync(join(dir, 'bridge'), { stdio: 'inherit' });
 }
 
-for (const run of [frames, phoneEnd]) {
+/** What the watch sends over the direct link alone. */
+function watchEnd() {
+  const libraries = ['WatchConnectivity', 'WatchKit'].map((name) => {
+    const library = join(dir, `lib${name}.a`);
+    xcrun('swiftc', '-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', join(dir, `${name}.swiftmodule`),
+      `${tests}/apple-watch-phone-link/${name}.swift`, '-o', library);
+    return library;
+  });
+  xcrun('swiftc', '-I', dir, ...libraries, ...['Protocol', 'PadStatus', 'PhoneLink'].map((name) => `${watch}/${name}.swift`),
+    `${tests}/apple-watch-phone-link/main.swift`, '-o', join(dir, 'link'));
+  execFileSync(join(dir, 'link'), { stdio: 'inherit' });
+}
+
+for (const run of [frames, phoneEnd, watchEnd]) {
   try { run(); } catch { process.exitCode = 1; }
 }
 rmSync(dir, { recursive: true, force: true });

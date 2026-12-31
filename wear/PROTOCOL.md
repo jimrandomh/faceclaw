@@ -142,6 +142,9 @@ their payload, and the phone acts on the first. Acks and everything else, typed 
 assistant queries included, stay on WatchConnectivity, and without the direct link input is
 only slower.
 
+While WatchConnectivity is down, input goes over the direct link alone. What the link can't
+take, and whatever comes after it, waits for WatchConnectivity as usual.
+
 The phone hands the watch a random key, new with each launch of the phone app, as `radioKey`
 (base64) beside `json` in live states and in the application context. A state without it
 withdraws the offer, and the watch closes the link. Everything else is made from that key, as
