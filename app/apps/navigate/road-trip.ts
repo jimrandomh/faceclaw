@@ -1,7 +1,7 @@
 import type { TrackedLocation, TrackingActivity } from "../../native/location-types";
 import { TURN_LABELS } from "./instruction";
 import { toNavigateError } from "./navigate-error";
-import { RouteFollower, type RouteProgress } from "./route-follower";
+import { isUsable, RouteFollower, type RouteProgress } from "./route-follower";
 import type { Place, TravelMode, Route, Turn } from "./route-types";
 import { fixPoint, pointOf, Retry, type Guidance, type StepRow, type Trip, type TripLine, type TripServices } from "./trip";
 import { followsClosely, turnStage, type TurnStage } from "./turn-alert";
@@ -55,8 +55,9 @@ export class RoadTrip implements Trip {
     if (progress.arrived) {
       this.arrived = true;
       this.services.alert();
-    } else if (progress.offRoute) void this.findNewRoute(fix);
-    else this.tellTurn(progress);
+    } else if (!progress.offRoute) this.tellTurn(progress);
+    // From a Wi-Fi or cell position the new route could start streets away.
+    else if (isUsable(fix)) void this.findNewRoute(fix);
     this.services.changed();
   }
 
@@ -117,7 +118,7 @@ export class RoadTrip implements Trip {
   }
 
   needsAttention(): boolean {
-    return !this.arrived && this.stage !== "far" && !this.progress?.offRoute;
+    return !this.arrived && this.stage !== "far" && !this.progress?.offRoute && !this.follower.isParked(this.services.now());
   }
 
   stop(): void {
@@ -144,11 +145,13 @@ export class RoadTrip implements Trip {
     return this.reroute.run(async () => {
       const [route] = await this.services.findRoutes(fixPoint(fix), pointOf(this.destination), this.mode);
       if (this.stopped || !route) return;
+      const hasLeft = this.follower.isJoined;
       this.follower = new RouteFollower(route, this.mode);
       this.told = "";
       this.stage = "far";
       this.progress = this.follower.update(this.lastFix ?? fix);
-      this.services.alert();
+      // News only to someone who was following the last one.
+      if (hasLeft) this.services.alert();
       this.services.changed();
     }, toNavigateError);
   }

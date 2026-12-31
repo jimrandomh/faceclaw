@@ -44,10 +44,10 @@ const LOOK_AHEAD_SPEED_FACTOR = 2;
 /** A turn counts as taken this far past it, and stays taken until this far before it (and GPS's own error more). */
 const PASSED_METERS = 4;
 const UNPASSED_METERS = 25;
-/** Stopped this close to the end by car, the wearer has parked. */
+/** Standing longer than any red light lasts, a car is parked; this close to the end, that is there. */
 const PARKED_METERS = 90;
-const PARKED_MPS = 0.6;
-const PARKED_MS = 8_000;
+const STANDING_MPS = 0.6;
+const PARKED_MS = 120_000;
 /** Without GPS (a tunnel) guidance goes on at the last speed for this long, if that was a real speed. */
 const COAST_MAX_MS = 120_000;
 const COAST_MIN_MPS = 3;
@@ -66,6 +66,11 @@ export type RouteProgress = {
   arrived: boolean;
 };
 
+/** Whether a fix is exact enough to say where on a route, or off it, the wearer is. */
+export function isUsable(fix: TrackedLocation): boolean {
+  return (fix.accuracyMeters ?? 0) <= USABLE_ACCURACY_M;
+}
+
 export class RouteFollower {
   private readonly cumulative: number[];
   private readonly total: number;
@@ -74,7 +79,11 @@ export class RouteFollower {
   private furthest = 0;
   private nextIndex = 0;
   private strayingSince: { atMs: number; fixes: number } | null = null;
-  private stoppedSince: number | null = null;
+  /** When a fix last had the wearer moving. */
+  private movingAtMs = 0;
+  /** Whether the wearer has been on the route, and until then how near it they came. */
+  private joined = false;
+  private nearestMeters = Infinity;
   private speed: number;
   private lastFixMs = 0;
   /** Real over planned time, from a fresh estimate on the way (traffic). */
@@ -90,6 +99,11 @@ export class RouteFollower {
 
   get lastFixAtMs(): number {
     return this.lastFixMs;
+  }
+
+  /** Whether the wearer has been on this route at all. */
+  get isJoined(): boolean {
+    return this.joined;
   }
 
   /** The maneuver after the next one, or null. */
@@ -111,11 +125,12 @@ export class RouteFollower {
   /** Take in a fix; null while GPS is too vague to say anything. */
   update(fix: TrackedLocation): RouteProgress | null {
     const accuracy = fix.accuracyMeters ?? 0;
-    if (accuracy > USABLE_ACCURACY_M) return this.last;
+    if (!isUsable(fix)) return this.last;
     const position: Point = [fix.longitude, fix.latitude];
     const gapSec = this.lastFixMs ? Math.max(0, (fix.timestampMs - this.lastFixMs) / 1000) : 0;
     this.lastFixMs = fix.timestampMs;
     if (fix.speedMps !== null) this.speed = fix.speedMps;
+    if (!this.movingAtMs || this.speed > STANDING_MPS) this.movingAtMs = fix.timestampMs;
     const heading = fix.bearingDeg !== null && this.speed >= this.profile.headingMinMps ? fix.bearingDeg : null;
 
     const snap = this.locate(position, heading, gapSec);
@@ -127,15 +142,26 @@ export class RouteFollower {
       this.along = snap.alongMeters;
       this.furthest = Math.max(this.furthest, this.along);
     }
+    // Setting out from a car park or a courtyard is no wrong turn: before joining, only going away from the route is.
+    this.nearestMeters = Math.min(this.nearestMeters, snap.crossTrackMeters);
+    if (snap.crossTrackMeters <= Math.min(this.profile.offRouteMeters, Math.max(WRONG_TURN_MIN_METERS, accuracy))) this.joined = true;
     const isBackwards = this.furthest - this.along > this.profile.reverseMeters + accuracy;
-    if (isOn && !wrongTurn && !isBackwards) this.strayingSince = null;
+    const isFollowing = this.joined ? isOn && !wrongTurn && !isBackwards : snap.crossTrackMeters <= this.nearestMeters + allowed;
+    if (isFollowing) this.strayingSince = null;
     else if (!this.strayingSince) this.strayingSince = { atMs: fix.timestampMs, fixes: 1 };
     else this.strayingSince.fixes++;
     const straying = this.strayingSince;
     const offRoute = straying !== null && straying.fixes >= OFF_ROUTE_FIXES
       && fix.timestampMs - straying.atMs >= this.profile.offRouteMs;
 
-    return this.report(isOn ? snap.point : position, accuracy, offRoute, this.hasArrived(position, accuracy, fix.timestampMs));
+    this.findNext(accuracy);
+    this.last = this.describe(this.along, this.nextIndex, isOn ? snap.point : position, offRoute, this.hasArrived(position, accuracy, fix.timestampMs));
+    return this.last;
+  }
+
+  /** Whether the wearer has stood still, or nothing was heard from GPS, for longer than a stop on the way takes. */
+  isParked(nowMs: number): boolean {
+    return this.movingAtMs > 0 && nowMs - this.movingAtMs >= PARKED_MS;
   }
 
   /**
@@ -171,23 +197,17 @@ export class RouteFollower {
     const direct = haversineMeters(position, this.route.coordinates[this.route.coordinates.length - 1]!);
     const { arriveMeters } = this.profile;
     if (remaining <= arriveMeters && direct <= 2 * arriveMeters + accuracy) return true;
-    if (this.mode !== "drive" || remaining > PARKED_METERS || this.speed > PARKED_MPS) {
-      this.stoppedSince = null;
-      return false;
-    }
-    this.stoppedSince ??= atMs;
-    return atMs - this.stoppedSince >= PARKED_MS;
+    const isLastStretch = this.nextIndex === this.route.maneuvers.length - 1;
+    return this.mode === "drive" && isLastStretch && remaining <= PARKED_METERS && this.isParked(atMs);
   }
 
-  private report(position: Point, accuracy: number, offRoute: boolean, arrived: boolean): RouteProgress {
+  private findNext(accuracy: number): void {
     const { maneuvers } = this.route;
     let next = maneuvers.findIndex((maneuver) => maneuver.atMeters > this.along - PASSED_METERS);
     if (next < 0) next = maneuvers.length - 1;
     // GPS wobbles around a turn: one that was taken comes back only once the wearer is well before it.
     const isStillTaken = next < this.nextIndex && maneuvers[next]!.atMeters - this.along < UNPASSED_METERS + accuracy;
     this.nextIndex = isStillTaken ? this.nextIndex : next;
-    this.last = this.describe(this.along, this.nextIndex, position, offRoute, arrived);
-    return this.last;
   }
 
   private describe(along: number, nextIndex: number, position: Point, offRoute: boolean, arrived: boolean): RouteProgress {
