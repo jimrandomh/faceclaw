@@ -89,6 +89,7 @@ import {
   useMicControlSetting,
   voiceProviderSetting,
   screenTimeoutSetting,
+  stayOnInUseSetting,
   wakeWordActionSetting,
   watchCanUnlockSetting,
   watchCrownClockwiseNextSetting,
@@ -143,6 +144,7 @@ function settingsSections(): SettingsSection[] {
             shell.noteUserActivity();
           },
         }),
+        toggleSettingMenuItem(stayOnInUseSetting),
         toggleSettingMenuItem(lockScreenEnabledSetting),
         // A band (at one of five heights) / Tall / Full Screen; the
         // dashboard controller moves or reflows windows on change.
@@ -325,8 +327,6 @@ function settingsSections(): SettingsSection[] {
   return sections.map(section => {
     if (section.label === "Developer") return { ...section, items: [enumSettingMenuItem(ringConnectionModeSetting),
       toggleSettingMenuItem(showBleBandwidthSetting)] };
-    if (section.label === "Display") return { ...section, items: section.items.filter(item =>
-      item.label !== screenTimeoutSetting.label) };
     return section;
   });
 }

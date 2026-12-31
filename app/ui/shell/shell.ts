@@ -252,7 +252,8 @@ export type ShellConfig = {
   voiceInputEnabled?: boolean;
   /** Actions handed to shell overlay layers; requestRender must re-render the shell surface. */
   actions: LayerActions;
-  getScreenTimeoutMs: () => number | null;
+  /** `appInUse`: an app has focus and has had input since the display came on. */
+  getScreenTimeoutMs: (appInUse: boolean) => number | null;
   requestShellRender: () => void;
   /**
    * Asked before the voice dialog opens; resolving false swallows the open.
@@ -513,6 +514,8 @@ class Shell {
   private inputFocusedWindowId: string | null = null;
   private screenOn = true;
   private lastInputAtMs = Date.now();
+  /** Whether there was any input since the display came on; until then it is only being glanced at. */
+  private usedSinceWake = false;
   /** The most recent input event received, for windows gaining focus (see ShellWindow.onFocus). */
   private lastInput: InputEvent | null = null;
   private battery: ShellChromeState["battery"] = {
@@ -884,6 +887,7 @@ class Shell {
       return false;
     }
     this.screenOn = true;
+    this.usedSinceWake = false;
     this.config.onScreenStateChanged(true);
     for (const window of this.windows) {
       window.setScreenOn?.(true);
@@ -930,7 +934,8 @@ class Shell {
 
   /** Idle timeout: sleep if the configured timeout elapsed. Returns whether it slept. */
   applyScreenTimeout(nowMs = Date.now()): boolean {
-    const timeoutMs = this.config.getScreenTimeoutMs();
+    const appInUse = this.usedSinceWake && this.focus === "window" && this.getForegroundApp() !== null;
+    const timeoutMs = this.config.getScreenTimeoutMs(appInUse);
     if (timeoutMs === null || !this.screenOn) return false;
     // An open voice dialog suspends the timeout: a long dictation or refine
     // has no button presses, but the screen must stay on for it. Sliding
@@ -1144,6 +1149,7 @@ class Shell {
       const gesture = wakeGestureForInput(event.type);
       return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
     }
+    this.usedSinceWake = true;
 
     // A new press: whatever happened to the one the shell last took for
     // itself, the release that follows this one is not it.
@@ -1767,7 +1773,10 @@ class Shell {
   receiveKeyEvent(event: KeyEvent): boolean {
     const window = this.inputTargetWindow();
     if (!window?.handleKeyEvent) return false;
-    if (event.phase === "down") this.lastInputAtMs = Date.now();
+    if (event.phase === "down") {
+      this.lastInputAtMs = Date.now();
+      this.usedSinceWake = true;
+    }
     window.handleKeyEvent(event);
     return true;
   }
