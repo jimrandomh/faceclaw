@@ -700,16 +700,17 @@ test('a hold let go while its voice dialog is still opening listens until a tap 
   assert.equal(options.finishOnClick, true);
 });
 
-function chatLayerEnv() {
+function chatLayerEnv(ownFont) {
   const env = conversations();
   const textwrap = require('../.test-build/app/graphics/textwrap.js');
   const { BdfFont } = require('./helpers/bdf-font.cjs');
   const graphics = require('../.test-build/app/graphics/image.js');
-  const font = BdfFont.parse(fs.readFileSync(path.join(__dirname, '../app/fonts/terminus/ter-u12n.bdf'), 'utf8'));
+  const font = ownFont ?? BdfFont.parse(fs.readFileSync(path.join(__dirname, '../app/fonts/terminus/ter-u12n.bdf'), 'utf8'));
   let windowOptions;
   const { createAiChatWindow } = load('app/apps/ai-chat/ai-chat-app.ts', {
     '../../graphics/image': graphics, '../../graphics/ui-fonts': { getDefaultSmallFont: () => font },
-    '../../graphics/textwrap': textwrap, '../../assistant/models': { assistantModelLabel: (s) => s },
+    '../../graphics/textwrap': textwrap, '../../graphics/rtl-text': require('../.test-build/app/graphics/rtl-text.js'),
+    '../../assistant/models': { assistantModelLabel: (s) => s },
     '../../ui/dashboard-settings': { assistantBackendSetting: { get: () => 'direct' } },
     '../../ui/gestures': load('app/ui/gestures.ts', {}), '../../ui/window-menu': {},
     '../../ui/shell/in-process-window': { createInProcessWindow(options) {
@@ -763,6 +764,22 @@ test('chat paints at both window heights with pending speech pinned beneath hist
       fs.writeFileSync(path.join(process.env.FACECLAW_CHAT_RENDER_DIR, `chat-${width}x${height}.png`), Buffer.from(png));
     }
   }
+});
+
+test('a Farsi message reads from the right, starting with who said it', () => {
+  const lines = [];
+  const env = chatLayerEnv({
+    lineHeight: 12, measureText: (text) => text.length * 6, getGlyph: () => ({ dwidthX: 6 }),
+    drawText: (_image, x, _y, text) => { lines.push({ x, text }); },
+  });
+  env.store.ensureSession().transcript.push({ role: 'user', text: 'خوب iPhone' }, { role: 'assistant', text: 'Hello خوب' });
+  env.paint();
+  const { visualLine } = require('../.test-build/app/graphics/rtl-text.js');
+  const shown = (text) => String.fromCodePoint(...visualLine(text).map(({ codePoint }) => codePoint)).normalize('NFKC');
+  const [farsi, english] = ['You:', 'AI:'].map((name) => lines.find(({ text }) => text.includes(name)));
+  assert.equal(shown(farsi.text), `iPhone ${[...'خوب'].reverse().join('')} :You`);
+  assert.equal(english.text, 'AI: Hello خوب');
+  assert.ok(farsi.x > english.x);
 });
 
 test('chat keeps inside the padding of the edges a border runs along, and uses the room where there is none', () => {
