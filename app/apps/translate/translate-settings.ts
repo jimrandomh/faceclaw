@@ -1,5 +1,5 @@
-import { cannotHear, chooseEngine, MULTILINGUAL_PROVIDERS, type MultilingualProvider } from "../../speech/engine";
-import { joinLanguages, SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
+import { ADD_A_SERVICE, cannotHear, chooseEngine, chooseService, MULTILINGUAL_PROVIDERS, type MultilingualProvider } from "../../speech/engine";
+import { isReadable, joinLanguages, READABLE_LANGUAGE_CODES, SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "../../speech/languages";
 import { ConfigSettingBoolean, ConfigSettingEnum, isVoiceProviderSetUp, voiceProviderSetting } from "../../ui/dashboard-settings";
 import type { TranscriptionChoice } from "../../ui/layers";
 import type { Route } from "./translation-model";
@@ -82,20 +82,28 @@ export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>
   values: ["auto", ...MULTILINGUAL_PROVIDERS],
   formatValue: (value) => {
     if (value !== "auto") return voiceProviderSetting.displayValue(value);
-    const engine = chooseEngine(...spokenLanguages(currentDirection()));
+    const engine = autoEngine(spokenLanguages(currentDirection()));
     return `Auto (${engine ? voiceProviderSetting.displayValue(engine.provider) : "none set up"})`;
   },
   isDisabled: (value) => value !== "auto" && !isVoiceProviderSetUp(value),
   description:
-    "Speech-to-text for Translate. Auto uses the main Transcription Provider when it recognizes any language, else the phone itself for the languages it knows, else a provider with an API key in Settings > API Keys (or a Whisper server, set up in Settings > Voice).",
+    "Speech-to-text for Translate. Auto uses the main Transcription Provider when it recognizes any language, else an iPhone itself for the languages it knows, else a provider with an API key in Settings > API Keys (or a Whisper server, set up in Settings > Voice).",
 });
 
 const spokenLanguages = (direction: Direction): SpokenLanguage[] => spokenRoutes(direction).flatMap(({ from }) => from || []);
 
 /** What transcribes the languages spoken (any one, when none are named), or null when nothing here can. */
+/**
+ * Android's own recognizers are left out: in a continuous capture they send
+ * everything since its start as one text that never settles, and Translate
+ * needs phrases.
+ */
+const autoEngine = (languages: readonly SpokenLanguage[]): TranscriptionChoice | null =>
+  global.isAndroid ? chooseService(...languages) : chooseEngine(...languages);
+
 export function translateEngine(languages: readonly SpokenLanguage[]): TranscriptionChoice | null {
   const chosen = translateProviderSetting.get();
-  if (chosen === "auto") return chooseEngine(...languages);
+  if (chosen === "auto") return autoEngine(languages);
   return isVoiceProviderSetUp(chosen) ? { provider: chosen, language: joinLanguages(languages) } : null;
 }
 
@@ -105,6 +113,7 @@ export const directionEngine = (direction: Direction): TranscriptionChoice | nul
 export function cannotListen(direction: Direction): string {
   const chosen = translateProviderSetting.get();
   if (chosen === "auto") return cannotHear(...spokenLanguages(direction));
+  if (chosen === "auto" && global.isAndroid) return `Translate can't listen without a transcription service on Android.\n\n${ADD_A_SERVICE}`;
   return `${voiceProviderSetting.displayValue(chosen)} isn't set up.\n\nAdd its API key or URL in Settings, or choose another provider under Translate settings.`;
 }
 

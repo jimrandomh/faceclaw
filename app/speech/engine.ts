@@ -61,13 +61,21 @@ export function listeningStatus(status: string, name: string, language: string, 
   return isMultilingual(running.provider) ? `${name} via ${SERVICE_NAMES[running.provider]}` : name;
 }
 
+/** What a service set up here transcribes with, or null when there is none. */
+export function chooseService(...languages: SpokenLanguage[]): TranscriptionChoice | null {
+  const provider = multilingualProvider();
+  return provider && { provider, language: joinLanguages(languages) };
+}
+
+const SERVICES_TO_ADD = "an ElevenLabs, OpenAI or Soniox key in Settings > API Keys, or your own Whisper server in Settings > Voice.";
+export const ADD_A_SERVICE = `Add ${SERVICES_TO_ADD}`;
+
 /** Why nothing here transcribes what chooseEngine was asked for, and what would change that. */
 export function cannotHear(...languages: SpokenLanguage[]): string {
   const known = phoneSpeechLanguages();
   const names = languages.filter((language) => !known.includes(language)).map((language) => SPOKEN_LANGUAGES[language].name);
-  return (names.length ? `This phone can't transcribe ${names.join(" or ")} by itself.\n\nAdd`
-    : "This phone can't tell by itself which language is spoken.\n\nChoose it in the app menu, or add") +
-    " an ElevenLabs, OpenAI or Soniox key in Settings > API Keys, or your own Whisper server in Settings > Voice.";
+  return (names.length ? `This phone can't transcribe ${names.join(" or ")} by itself.\n\n${ADD_A_SERVICE}`
+    : "This phone can't tell by itself which language is spoken.\n\nChoose it in the app menu, or add " + SERVICES_TO_ADD);
 }
 
 /** Long enough to type the next letter of an API key. */

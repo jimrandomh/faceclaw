@@ -14,7 +14,7 @@ function settingsStore(values) {
 }
 
 /** `phone.hears`: the languages it transcribes by itself. `native`: more stand-ins, or others. */
-function listeningApp(module, create, { settings = {}, phone = {}, native = {}, fonts } = {}) {
+function listeningApp(module, create, { settings = {}, phone = {}, native = {}, fonts, isIOS = true } = {}) {
   const values = new Map(Object.entries(settings));
   const captures = [], status = new Set(), transcript = new Set();
   let current = { status: 'Listening (on-device)...', listening: true, detail: '' };
@@ -36,7 +36,7 @@ function listeningApp(module, create, { settings = {}, phone = {}, native = {}, 
   const { BdfFont } = appLoader(mocks)('graphics/bdffont');
   const font = BdfFont.parse(fs.readFileSync(TERMINUS_16, 'utf8'));
   mocks['graphics/ui-fonts'] = fonts ?? { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font, getDefaultLargeFont: () => font, getUnscaledSmallFont: () => font };
-  const load = appLoader(mocks, { isIOS: true });
+  const load = appLoader(mocks, isIOS ? { isIOS } : { isAndroid: true });
   const { noopLayerActions } = load('ui/layers');
   const app = load(module)[create]({
     actions: { ...noopLayerActions }, submitFrame: async () => {}, setSurfaceVisible() {}, removeSurface() {}, onClosed() {},

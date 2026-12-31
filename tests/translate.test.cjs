@@ -29,7 +29,7 @@ function settingsHarness({ main = 'onboard', setUp = [] } = {}) {
       displayValue: provider => labels[provider] ?? provider,
     },
   };
-  return loader({}, {
+  return loader({ global: { isIOS: true } }, {
     '../../ui/dashboard-settings': dashboardSettings,
     '../ui/dashboard-settings': dashboardSettings,
   })('app/apps/translate/translate-settings.ts');

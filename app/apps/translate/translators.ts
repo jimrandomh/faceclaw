@@ -29,7 +29,8 @@ const nameOf = (language: SpokenLanguage | "" | undefined): string => (language 
  * What can translate a route, best first: the language model chosen in
  * Settings > Assistant, then the phone's own translation, where it has both
  * languages, then the phone's own language model (which iOS allows only so
- * many requests in the background). `onChange` is called when the phone turns
+ * many requests in the background; Android's only where nothing else is set
+ * up, or it is the one chosen). `onChange` is called when the phone turns
  * out to know more or less than it was last known to.
  */
 export function translatorsFor({ from, to, back }: Route, onChange: () => void): Translator[] {
@@ -42,7 +43,8 @@ export function translatorsFor({ from, to, back }: Route, onChange: () => void):
   if (from && phoneTranslationStatus(from, to, onChange) === "installed") {
     found.push({ id: `phone ${from} ${to}`, live: true, translate: ({ speech, onDone, onError }) => translateOnPhone({ text: speech, from, to, onDone, onError }) });
   }
-  const local = onPhoneModel();
+  // Android's is a download of about 3 GB to load: not for one failed request.
+  const local = global.isIOS || !found.length ? onPhoneModel() : null;
   if (local) found.push({ id: "local", live: !global.isIOS, translate: (request) => streamTranslation(local, { ...request, ...names }) });
   const rested = found.filter(({ id }) => Date.now() - (failedAt.get(id) ?? -Infinity) >= COOL_DOWN_MS);
   return [...rested, ...found.filter((translator) => !rested.includes(translator))];
