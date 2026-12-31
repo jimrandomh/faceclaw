@@ -1,7 +1,7 @@
 import { clamp } from "~/util/numeric-util";
 import { formatRelativeTime } from "~/util/date-util";
 import { getDefaultSmallFont } from "../graphics/ui-fonts";
-import { truncateText, wrapText } from "../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../graphics/textwrap";
 import { GrayImage, type UiFont } from "../graphics/image";
 import { LIST_ROW_TEXT_INSET, centeredTextY, lineStep, listRowHeight } from "./metrics";
 import {
@@ -109,6 +109,7 @@ type CardLayout = {
   notification: AndroidNotification;
   height: number;
   lines: string[];
+  textWidth: number;
 };
 
 type DetailMenuItem =
@@ -427,6 +428,7 @@ function buildNotificationCardLayout(
   return {
     notification,
     lines,
+    textWidth: cardTextWidth,
     height: Math.max(notificationIconSize() + CARD_ICON_ROOM, notification.hasLargeIcon ? LARGE_ICON_SIZE + 16 : 0, 12 + lines.length * lineStep(font)),
   };
 }
@@ -459,7 +461,8 @@ function drawNotificationCard(
   const textX = cardTextX();
   for (let index = 0; index < layout.lines.length; index++) {
     const value = index === 0 ? 140 : selected ? 235 : 185;
-    image.drawText(font, x + textX, y + 7 + index * lineStep(font), layout.lines[index]!, value);
+    const line = layout.lines[index]!;
+    image.drawText(font, lineLeft(font, line, x + textX, layout.textWidth), y + 7 + index * lineStep(font), line, value);
   }
 }
 
@@ -580,7 +583,7 @@ function drawClippedLines(
   const shown = Math.min(lines.length, Math.max(0, maxLines));
   for (let index = 0; index < shown; index++) {
     const line = index === shown - 1 && lines.length > shown ? truncateText(font, lines[index] + "...", width) : lines[index]!;
-    image.drawText(font, x, y + index * lineStep(font), line, value);
+    image.drawText(font, lineLeft(font, line, x, width), y + index * lineStep(font), line, value);
   }
   return shown;
 }

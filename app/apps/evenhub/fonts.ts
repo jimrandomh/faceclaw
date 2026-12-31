@@ -9,14 +9,6 @@ import { getTerminusFont, TERMINUS_SIZES } from "../../graphics/bdffont";
 import { TtfFont } from "../../graphics/ttf-font";
 import { listInstalledFonts } from "../../graphics/installed-fonts";
 import { wrapText } from "../../graphics/textwrap";
-import {
-  containsRtl,
-  paragraphDirection,
-  shapeArabic,
-  stripDirectionMarks,
-  toVisualOrder,
-  withParagraphDirection,
-} from "../../graphics/rtl-text";
 import type { GrayImage, UiFont } from "../../graphics/image";
 import {
   describeFontFamilies,
@@ -33,17 +25,9 @@ export type EvenHubTextFace = {
   measureLine(text: string): number;
   wrap(text: string, maxWidth: number): string[];
   drawText(image: GrayImage, x: number, y: number, text: string, value?: number): void;
-  /** A wrapped line's direction, for aligning it; absent means every line is left to right. */
-  lineDirection?(line: string): "ltr" | "rtl";
 };
 
-/**
- * Installed TTF/OTF and Terminus faces. Text with right-to-left characters
- * (Persian, Arabic, Hebrew) is shaped into joined letter forms before it is
- * measured or wrapped, and each wrapped line is reordered for drawing (see
- * graphics/rtl-text.ts). That needs a font with the Arabic Presentation Forms
- * blocks. Other text is drawn as before.
- */
+/** Installed TTF/OTF and Terminus faces. */
 class UiFontFace implements EvenHubTextFace {
   constructor(private readonly font: UiFont) {}
 
@@ -52,29 +36,15 @@ class UiFontFace implements EvenHubTextFace {
   }
 
   measureLine(text: string): number {
-    return this.font.measureText(containsRtl(text) ? stripDirectionMarks(shapeArabic(text)) : text);
+    return this.font.measureText(text);
   }
 
   wrap(text: string, maxWidth: number): string[] {
-    if (!containsRtl(text)) return wrapText(this.font, text, maxWidth);
-    // Lines keep their paragraph's direction even when the line itself starts with a word that runs the other way.
-    const lines: string[] = [];
-    for (const paragraph of text.replace(/\r/g, "").split("\n")) {
-      const direction = paragraphDirection(paragraph);
-      for (const line of wrapText(this.font, shapeArabic(paragraph), maxWidth)) lines.push(withParagraphDirection(line, direction));
-    }
-    return lines;
-  }
-
-  lineDirection(line: string): "ltr" | "rtl" {
-    return containsRtl(line) ? paragraphDirection(line) : "ltr";
+    return wrapText(this.font, text, maxWidth);
   }
 
   drawText(image: GrayImage, x: number, y: number, text: string, value = 255): void {
-    const visual = containsRtl(text)
-      ? text.split("\n").map((line) => stripDirectionMarks(toVisualOrder(shapeArabic(line)))).join("\n")
-      : text;
-    this.font.drawText(image, x, y, visual, value);
+    this.font.drawText(image, x, y, text, value);
   }
 }
 

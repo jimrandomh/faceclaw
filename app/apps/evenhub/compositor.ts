@@ -20,6 +20,7 @@
  *    rubber-bands at the ends.
  */
 import { GrayImage } from "../../graphics/image";
+import { paragraphDirection } from "../../graphics/rtl-text";
 import { containerFace } from "./fonts";
 import {
   borderGrey,
@@ -124,7 +125,7 @@ function paintTextContainer(image: GrayImage, container: EvenHubTextContainer): 
     const line = layout.lines[i]!;
     const lineWidth = face.measureLine(line);
     // Right-to-left lines are right-aligned, at the same inset from the right edge as other lines from the left.
-    const x = face.lineDirection?.(line) === "rtl"
+    const x = paragraphDirection(line) === "rtl"
       ? Math.max(layout.contentX, container.x + container.width - textInset(container) - Math.ceil(lineWidth))
       : layout.contentX;
     if (y >= clip.y && bottom <= clip.y + clip.height && x + lineWidth <= clip.x + clip.width) {

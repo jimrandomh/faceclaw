@@ -25,7 +25,11 @@ import { getTextWidth } from "@evenrealities/pretext";
 import { EVENHUB_RUNTIME_FONT_FILENAME, isEvenHubFontAsset } from "../g2/firmware-fonts";
 import { lvglMetrics, lvglGlyph } from "../native/lvgl-font";
 import { wrapLvglText } from "./lvgl-wrap";
-import { GrayImage, glyphShade, grayToNibble, type FwTextFont, type PlacedFwText, type PlacedFwTextGlyph } from "./image";
+import { containsRtl } from "./bidi";
+import { ArabicFace, rtlAdvances, walkRtlLine, type LineFont } from "./arabic-font";
+import { wrapText } from "./textwrap";
+import { GrayImage, glyphShade, grayToNibble, type FwTextFont, type GlyphFont, type PlacedFwText, type PlacedFwTextGlyph } from "./image";
+import { allocateFontFingerprintId } from "./bdffont";
 import { TtfFont } from "./ttf-font";
 import { decodeBase64 } from "../util/base64";
 
@@ -42,6 +46,8 @@ const CJK_ASSET_PATH = "fonts/source-han-sans/SourceHanSansSC-Light-20.lvgl.bin"
  */
 const TTF_FALLBACK_ASSET_PATH = "fonts/ttf/Roboto-Regular.ttf";
 const TTF_FALLBACK_SIZE_PX = 20;
+/** The stock font's size, which Arabic-script words among its text are matched to. */
+const STOCK_SIZE_PX = 20;
 
 /** [boxW, boxH, ofsX, ofsY, bitmapOffset, bitmapLen] */
 type GlyphRecord = [number, number, number, number, number, number];
@@ -110,7 +116,7 @@ function kernedAdvance(codePoint: number, nextCodePoint: number): number {
 /** The 4bpp level an 8-bit value packs to (BmpUtil's GRAY_TO_NIBBLE). */
 const quantNibble = grayToNibble;
 
-export class EvenHubFont implements FwTextFont {
+export class EvenHubFont implements FwTextFont, LineFont {
   /** One builtin firmware font today; see FwTextFont. */
   readonly atlasTag = 1;
   readonly lineHeight: number;
@@ -123,11 +129,14 @@ export class EvenHubFont implements FwTextFont {
   /** Degraded mode: the extracted asset was missing, so Roboto backstops. */
   private readonly useTtfFallback: boolean;
   private ttfFallback: TtfFont | null | undefined;
+  /** What Arabic-script words, which are no glyphs of this font, are drawn as part of. */
+  private readonly arabicWords: GlyphFont;
 
   private constructor(asset: FontAsset, useTtfFallback = false) {
     this.useTtfFallback = useTtfFallback;
     this.lineHeight = asset.lineHeight;
     this.baseline = asset.baseline;
+    this.arabicWords = { fingerprintId: allocateFontFingerprintId(), atlasKey: null, ascent: asset.baseline, lineHeight: asset.lineHeight };
     this.bitmap = decodeBase64(asset.bitmapBase64);
     this.glyphs = new Map();
     for (const key of Object.keys(asset.glyphs)) {
@@ -193,8 +202,18 @@ export class EvenHubFont implements FwTextFont {
     return kernedAdvance(codePoint, nextCodePoint);
   }
 
+  /** Stock draws nothing for these letters, so there is no layout of its own to match. */
+  get arabic(): ArabicFace | null {
+    return ArabicFace.beside(STOCK_SIZE_PX, "Regular");
+  }
+
+  advance(codePoint: number, next = 0): number {
+    return kernedAdvance(codePoint, next);
+  }
+
   /** Single-line pixel width including kerning (pretext-exact). */
   measureLine(text: string): number {
+    if (containsRtl(text)) return walkRtlLine(this, text);
     const cps = Array.from(text, (c) => c.codePointAt(0)!);
     let width = 0;
     for (let i = 0; i < cps.length; i++) width += kernedAdvance(cps[i]!, cps[i + 1] ?? 0);
@@ -206,6 +225,10 @@ export class EvenHubFont implements FwTextFont {
    * breaks, but keeping leading spaces after a '\n' (see lvgl-wrap.ts).
    */
   wrap(text: string, maxWidth: number): string[] {
+    if (containsRtl(text)) {
+      return wrapText({ measureText: (line) => this.measureLine(line), getGlyph: (cp) => ({ dwidthX: this.advance(cp) }),
+        shapedAdvances: (line) => rtlAdvances(this, line) }, text, maxWidth, { preserveLeadingWhitespace: true });
+    }
     return wrapLvglText(text, maxWidth, kernedAdvance);
   }
 
@@ -223,7 +246,17 @@ export class EvenHubFont implements FwTextFont {
    * pen x, so no cursor prediction ever spans an uncertain glyph.
    */
   drawText(image: GrayImage, x: number, y: number, text: string, value = 255): void {
-    const cps = Array.from(text).map((c) => c.codePointAt(0)!);
+    if (containsRtl(text)) {
+      walkRtlLine(this, text, {
+        character: (cp, penX) => this.drawCharacters(image, Math.round(x + penX), y, [cp], value),
+        word: (glyph, penX) => { if (glyph.bbxWidth > 0) image.drawGlyph(this.arabicWords, glyph, Math.round(x + penX), y, value); },
+      });
+      return;
+    }
+    this.drawCharacters(image, x, y, Array.from(text, (c) => c.codePointAt(0)!), value);
+  }
+
+  private drawCharacters(image: GrayImage, x: number, y: number, cps: readonly number[], value: number): void {
     const baselineY = y + this.baseline;
     let penX = x;
     let run: PlacedFwTextGlyph[] = [];

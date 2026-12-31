@@ -1,8 +1,8 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
-import { wrapText, truncateText } from "../../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { Menu, type MenuDrawArgs } from "../menu-core";
-import { listRowHeight, textInkBounds } from "../metrics";
+import { lineStep, listRowHeight, textInkBounds } from "../metrics";
 import { minWindowHeight, minWindowTop, screenWidth } from "./geometry";
 import { GESTURE_SCROLL, gestureHints } from "../gestures";
 
@@ -120,7 +120,7 @@ export function paintInputDialog<T extends InputDialogRow>(image: GrayImage, con
   const reservedRows = rowCount > 0 ? rowCount : content.hint ? 1 : 0;
   const textBottom = top + dialogH() - reservedRows * menuRowH - 8;
   const textTop = headerY + font.lineHeight + 12;
-  const maxLines = Math.max(1, ((textBottom - textTop) / 16) | 0);
+  const maxLines = Math.max(1, ((textBottom - textTop) / lineStep(font)) | 0);
 
   const lines = wrapText(font, content.text, textMaxWidth());
   const lastFirstLine = Math.max(0, lines.length - maxLines);
@@ -137,7 +137,8 @@ export function paintInputDialog<T extends InputDialogRow>(image: GrayImage, con
   const wrapped = lines.slice(0, Math.min(content.firstLine ?? lastFirstLine, lastFirstLine) + maxLines);
   const firstLine = Math.max(0, wrapped.length - maxLines);
   for (let index = firstLine; index < wrapped.length; index++) {
-    image.drawText(font, left, textTop + (index - firstLine) * 16, wrapped[index]!, 235);
+    const line = wrapped[index]!;
+    image.drawText(font, lineLeft(font, line, left, textMaxWidth()), textTop + (index - firstLine) * lineStep(font), line, 235);
   }
 
   if (menu && rowCount > 0) {
