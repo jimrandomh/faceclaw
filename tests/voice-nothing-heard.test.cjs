@@ -130,7 +130,7 @@ function iphone(provider = 'onboard') {
         return { start: () => options.onStatus('Listening (Soniox)...'), finish: () => options.onTranscript({ text: '', isFinal: true }), stop() {} };
       },
     },
-    './speech-analyzer-stt.ios': { speechAnalyzerSupported: () => false }, './mic-recorder.ios': {}, '../util/audio-level': {},
+    './speech-analyzer-stt.ios': { speechAnalyzerSupported: () => false, SpeechAnalyzerSttClient: class {} }, './mic-recorder.ios': {}, '../util/audio-level': {},
   })('app/native/voice-control.ios.ts');
   const bridge = new IosVoiceControlBridge();
   let packet;
