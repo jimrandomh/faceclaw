@@ -252,6 +252,38 @@ test('a sure one waits only so long for the other, whose late version is dropped
   assert.deepEqual(events, ['Bonjour à tous']);
 });
 
+test('phrases after one another are decided one by one', () => {
+  const h = client('es,en');
+  // Only one transcriber made anything of each, and the first one isn't sure of it.
+  h.native.emit({ ...spoken('es', 'Nos vemos mañana', 0.62, 3), firstWordEnd: 0.8 });
+  h.native.emit({ ...spoken('en', 'See you then', 0.93, 6), firstWordEnd: 4.4 });
+  h.fire();
+  assert.deepEqual(finals(h).map(({ text, language }) => [text, language]), [['Nos vemos mañana', 'es'], ['See you then', 'en']]);
+  // One phrase in pieces, all of which the other took for its own language.
+  h.native.emit({ ...spoken('en', 'We leave', 0.9, 9), firstWordEnd: 8 });
+  h.native.emit({ ...spoken('en', 'at noon', 0.9, 12), firstWordEnd: 11 });
+  h.native.emit({ ...spoken('es', 'Güi lif at nun', 0.3, 12), firstWordEnd: 8 });
+  assert.deepEqual(finals(h).slice(2).map(({ text }) => text), ['We leave at noon']);
+});
+
+test('one nobody is sure of is settled too, without waiting for the next phrase', () => {
+  const h = client('es,en');
+  h.native.emit({ ...spoken('es', 'Nos vemos mañana', 0.62, 3), firstWordEnd: 0.8 });
+  assert.deepEqual(finals(h), []);
+  h.fire();
+  assert.deepEqual(finals(h).map(({ text }) => text), ['Nos vemos mañana']);
+});
+
+test('of two languages too, the closing mark stays with its sentence', () => {
+  const h = client('ru,en');
+  h.native.emit(spoken('en', 'Where is the station', 0.9, 3));
+  h.native.emit(spoken('en', '?', 0.9, 3));
+  h.native.emit(spoken('ru', 'Вер из', 0.2, 3));
+  h.native.emit(spoken('ru', 'Там', 0.9, 6));
+  h.native.emit(spoken('en', '? Tam', 0.8, 6));
+  assert.deepEqual(finals(h).map(({ text }) => text), ['Where is the station?', 'Там']);
+});
+
 test('noise that no transcriber is confident of adds nothing, and the end leaves no dots behind', () => {
   const h = client('ru,en');
   h.native.emit({ kind: 'transcript', text: 'hm', final: false, language: 'en', confidence: null });

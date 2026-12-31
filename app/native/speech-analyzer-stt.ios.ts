@@ -39,6 +39,7 @@ type AnalyzerEvent = {
   final?: boolean;
   start?: number | null;
   end?: number | null;
+  firstWordEnd?: number | null;
   speechEnd?: number | null;
   language?: string;
   confidence?: number | null;
@@ -187,8 +188,15 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
   /** Something said in one of several languages: which one, only the finals tell. */
   private heard(picker: HeardLanguagePicker, event: AnalyzerEvent): void {
     const text = event.text ?? "";
-    if (event.final) picker.accept({ text, end: event.end ?? 0, language: event.language ?? "", confidence: event.confidence ?? 0 });
-    else if (hasWords(text)) this.setUndecided(true);
+    if (event.final) {
+      const end = event.end ?? 0;
+      picker.accept({
+        // The mark that closed the sentence before comes again in front.
+        text: hasWords(text) ? text.trim().replace(LEADING_MARKS, "") : text,
+        firstWordEnd: event.firstWordEnd ?? 0, speechEnd: event.speechEnd ?? end, end,
+        language: event.language ?? "", confidence: event.confidence ?? 0,
+      });
+    } else if (hasWords(text)) this.setUndecided(true);
   }
 
   /** Show that words are being heard whose language isn't settled. */

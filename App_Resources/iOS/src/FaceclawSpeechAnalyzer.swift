@@ -15,6 +15,7 @@ import Speech
 ///   {"kind":"ready","locale":String}           audio is accepted from here on
 ///   {"kind":"transcript","text":String,"final":Bool,
 ///    "start":Double?,"end":Double?,  the result's audio range
+///    "firstWordEnd":Double?,         when its first word ends
 ///    "speechEnd":Double?,            when its last word ends
 ///    "language":String,              the one it was heard as, of those asked for
 ///    "confidence":Double?}           0 to 1
@@ -352,12 +353,14 @@ private final class AnalyzerEngine {
 
     private func event(for result: Heard, _ language: String) -> [String: Any] {
         let text = result.text
+        var firstWordEnd: Double?
         var speechEnd: Double?
         var confidences: [Double] = []
         for run in text.runs {
             guard let range = run.audioTimeRange,
                   !String(text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             speechEnd = finite(range.end) ?? speechEnd
+            firstWordEnd = firstWordEnd ?? speechEnd
             if let confidence = run.transcriptionConfidence, confidence.isFinite { confidences.append(confidence) }
         }
         return [
@@ -366,6 +369,7 @@ private final class AnalyzerEngine {
             "final": result.isFinal,
             "start": finite(result.range.start) ?? NSNull(),
             "end": finite(result.range.end) ?? NSNull(),
+            "firstWordEnd": firstWordEnd ?? NSNull(),
             "speechEnd": speechEnd ?? NSNull(),
             "language": language,
             "confidence": confidences.isEmpty ? NSNull() : confidences.reduce(0, +) / Double(confidences.count),
