@@ -98,6 +98,45 @@ test('sums the way they are said', () => {
   })) assert.equal(spoken(text), answer, text);
 });
 
+test('sentences with several steps are taken in the order they are said', () => {
+  for (const [text, answer] of Object.entries({
+    '20 percent off 80 times 3': '192', '15 plus 20% off 80': '79', '100 minus 20% off 80': '36', '20% off 80 plus 5': '69', '20% off half of 80': '32',
+    'take 20 percent off 80': '64', 'take 5 off 20': '15', 'take 20% off 80 and add 10': '74', 'subtract 5 from 20% off 80': '59', 'subtract 5 minus 2 from 20': '17',
+    'add 5 to 10 and multiply by 2': '30', 'add 20% to 50 and add 5': '65', 'add 5 to 10 plus 3': '18', 'take 5 from 20 and add 3': '18', '10 plus 5 then times 2': '30',
+    '48 plus 15 percent tip, then divide by 2': '27.6', '48 plus 15 percent of 60': '57', '-5 + 3 and multiply by 2': '−4', '100 times 2 and then add 10%': '220',
+    'square 5 plus 3': '28', 'halve 10 plus 4': '9', 'divide 5 into 100': '20', 'split 84 into 4': '21',
+    'one point twenty five times 4': '5', 'three point one four one five times 1': '3.1415', '1,00,000 + 5': '100,005', '12,34,567 + 1': '1,234,568', '1,5 + 1': '2.5',
+  })) assert.equal(spoken(text), answer, text);
+});
+
+test('any number of steps come to what they do one after the other', () => {
+  const steps = {
+    'and add': (value, by) => value + by, 'then subtract': (value, by) => value - by, 'and then multiply by': (value, by) => value * by, 'then divide by': (value, by) => value / by,
+    'and add N percent': (value, by) => value * (1 + by / 100), 'then take away N percent': (value, by) => value * (1 - by / 100),
+  };
+  let seed = 11;
+  const random = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  for (let i = 0; i < 2000; i++) {
+    let value = 1 + random(500), text = `${value}`;
+    if (random(3) === 0) { const by = 1 + random(9); text = `add ${by} to ${value}`; value += by; }
+    for (let count = 1 + random(4); count > 0; count--) {
+      const [step, work] = Object.entries(steps)[random(6)], by = 1 + random(40);
+      text += step.includes('N') ? ` ${step.replace('N', by)}` : ` ${step} ${by}`;
+      value = work(value, by);
+    }
+    const { n, d } = sums.evaluateSum(readSpokenSum(text)?.sum ?? '');
+    const actual = Number((n * 10n ** 20n) / d) / 1e20;
+    assert.ok(Math.abs(actual - value) <= 1e-9 * Math.max(1, Math.abs(value)), `${text}: ${actual} against ${value}`);
+  }
+});
+
+test('what could be meant in two ways, or is not a sum, is left to the engine or a model', () => {
+  for (const text of ['4! / 2!', '5! + 1', '52! / (5! * 47!)', '(2+1)! + 1', '2x - 3', '2 x -3', '2x', '2x^2', 'x - 3', '48 plus 15 percent tip divided by 2', '48 plus 15 percent times 60',
+    'add 20% to 50 plus 5', 'add 5 to 10 times 2', 'take 20% off 80 plus 5', 'add 5 to 20 plus 10%', 'divide 100 into 4', 'plus 5 then times 2', '45 times and then plus 3', '20% off (30 + 50)', 'square (3 + 4) + 1',
+  ]) assert.equal(readSpokenSum(text), null, text);
+  assert.equal(spoken('48 + 15% * 60'), '57', 'written down, × goes first');
+});
+
 test('one unit into another', () => {
   for (const [text, answer] of Object.entries({
     '5 feet in cm': '152.4 cm', 'how many cm in 5 feet': '152.4 cm', '5 foot 10 in cm': '177.8 cm', '212 fahrenheit to celsius': '100°C', '100 c to f': '212°F',
