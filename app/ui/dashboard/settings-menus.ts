@@ -81,6 +81,7 @@ import {
   menuAnimationSetting,
   newNotificationDisplaySetting,
   showBleBandwidthSetting,
+  silentModeSetting,
   suspendEvenHubWhenScreenOffSetting,
   temperatureUnitSetting,
   textSettingMenuItem,
@@ -138,6 +139,7 @@ function settingsSections(): SettingsSection[] {
         // the dashboard controller when changed and on each connect.
         enumSettingMenuItem(brightnessSetting),
         autoBrightnessMenuItem(),
+        toggleSettingMenuItem(silentModeSetting),
         enumSettingMenuItem(screenTimeoutSetting, {
           onChange: () => {
             shell.noteUserActivity();

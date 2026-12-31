@@ -27,6 +27,7 @@ import { AncsClient } from './ancs-client'
 import { G1V0_IMAGE } from '../g1/firmware/g1v0-image'
 import { GlanceHost, type GlanceDisplay } from './glance-host'
 import { wakeGestureDestination } from '../ui/wake-gesture-settings'
+import { SilentModeLink } from './silent-mode'
 import { createLockScreenImage, LOCK_SCREEN_SURFACE_ID } from './lock-screen'
 import { OsEventTypeList } from './events'
 import { loadDeviceAddresses } from './device-addresses'
@@ -120,7 +121,7 @@ export class IosPreviewController {
     getDisplay: () => this.display ? this.glanceDisplay : null,
     getProvider: () => ALL_APPS.find(app => app.glanceboard)?.glanceboard ?? null,
     showsOnWakeGesture: gesture => wakeGestureDestination(gesture) === 'glanceboard',
-    canShow: () => this.runtimeNeeded && !this.glassesLocked,
+    canShow: () => this.runtimeNeeded && !this.glassesLocked && !shell.isSilentMode(),
     // iOS retains the EvenHub session while the shell sleeps. The board's
     // opaque first frame is ready before we unblank the compositor.
     ensureSessionActive: async () => {
@@ -184,6 +185,7 @@ export class IosPreviewController {
   // A continuous capture that ended on its own (see retryContinuousCapture).
   private continuousRetryTimer: ReturnType<typeof setTimeout> | null = null
   private readonly continuousRetryBackoff = new CaptureRestartBackoff()
+  private readonly silentLink: SilentModeLink
   /** The Apple Watch remote; constructed last so it sees a fully wired shell. */
   private wearRemote: WearRemote | null = null
   /** A text setting picked on the glasses while the phone app is away, until it opens. */
@@ -191,7 +193,7 @@ export class IosPreviewController {
   private textEditorHost: TextEditorHost | null = null
   private readonly actions: LayerActions = {
     ...noopLayerActions,
-    playBuzzerSequence: payload => this.communicator?.playBuzzerSequence(payload),
+    playBuzzerSequence: payload => { if (!shell.isSilentMode()) return this.communicator?.playBuzzerSequence(payload) },
     requestRender: () => this.requestShellRender(),
     disconnect: () => this.disconnect(),
     startVoiceCapture: endpointing => this.startVoiceCapture(endpointing),
@@ -267,6 +269,10 @@ export class IosPreviewController {
     shell.registerWindow(launcher)
     shell.wake('window')
     shell.focusWindow(launcher.windowId)
+    this.silentLink = new SilentModeLink({
+      release: () => { void this.communicator?.setSilentMode(false).catch(error => this.logBluetooth(`Silent mode: ${String(error)}`)) },
+      log: line => { this.logBluetooth(line); this.schedulePreviewUpdate(); this.wearRemote?.schedulePublish() },
+    })
     onIosNotificationPopup(key => {
       const notification = readActiveNotifications(128).find(n => n.key === key)
       if (this.glassesLocked || !notification || !shouldPopUpNewNotification(notification.packageName)) return
@@ -333,7 +339,7 @@ export class IosPreviewController {
       requestShellRender: () => this.requestShellRender(),
       previewInputActive: () => !this.communicator && this.runtimeRunning,
       getState: () => ({ phase: this.state.phase, status: this.state.status, glassesLocked: this.glassesLocked,
-        glassesWorn: this.glassesWorn, silentMode: false, lastHeadsetBattery: this.state.battery }),
+        glassesWorn: this.glassesWorn, silentMode: shell.isSilentMode(), lastHeadsetBattery: this.state.battery }),
       appendLog: line => this.logBluetooth(line),
     })
   }
@@ -667,12 +673,12 @@ export class IosPreviewController {
   }
   /**
    * What the watch-style pad shows, worded as on Android ("Display off", the foreground
-   * window's title...). iOS has no charging phase or silent-mode report, so those never show.
+   * window's title...). iOS has no charging phase, so that never shows.
    */
   private padStatus(): GlassesPadStatus {
     const batteries = shell.getBatteryLevels()
     return glassesPadStatus({
-      phase: this.state.phase, silentMode: false, screenOn: shell.isScreenOn(),
+      phase: this.state.phase, silentMode: shell.isSilentMode(), screenOn: shell.isScreenOn(),
       battery: this.state.battery, glassesModel: glassesModelName(),
       caseBattery: batteries.case, caseCharging: batteries.caseCharging,
       foregroundTitle: shell.getForegroundApp()?.title ?? null,
@@ -723,6 +729,7 @@ export class IosPreviewController {
     return task
   }
   private async receiveInput(event: InputEvent, headTilt = false): Promise<void> {
+    if (acceptInput(event) && shell.takeSilentInput(event)) return
     // Input can change the foreground app or the display state, and the shell doesn't announce those.
     this.wearRemote?.schedulePublish()
     if (!acceptInput(event)) return
@@ -948,7 +955,7 @@ export class IosPreviewController {
     updateGlassesPresence({ connected: this.state.phase === 'connected', worn: this.glassesWorn, charging: this.state.charging ?? false })
   }
   private emitState(): void {
-    if (this.state.phase !== 'connected') resetRingInputFilter()
+    if (this.state.phase !== 'connected') { resetRingInputFilter(); this.silentLink.reset() }
     this.pushBrightness()
     this.maybeLaunchOnboarding(this.state)
     if (this.state.phase !== 'connected' && this.state.phase !== 'connecting') this.glassesWorn = null
@@ -1082,6 +1089,7 @@ export class IosPreviewController {
         this.schedulePreviewUpdate()
       }),
       communicator.onPreviewAnimationFrame(() => { if (this.communicator === communicator) this.schedulePreviewUpdate() }),
+      communicator.onSilentMode(silent => { if (this.communicator === communicator) this.silentLink.report(silent) }),
       communicator.onWearState(wearing => { if (this.communicator === communicator) this.handleWearState(wearing) }),
       communicator.addCompassListener(receiveCompassEvent),
       communicator.onAncsRelayFrame(frame => { if (this.communicator === communicator) notifications.receive(frame) }),

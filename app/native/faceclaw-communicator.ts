@@ -480,6 +480,11 @@ export class FaceclawCommunicatorBridge {
     await this.enqueueJavaCall(() => this.communicator.enableWearDetectionAndRequestState());
   }
 
+  /** Ask the glasses to enter or leave their own silent mode; onSilentMode tells when they have. */
+  async setSilentMode(silent: boolean): Promise<void> {
+    await this.enqueueJavaCall(() => this.communicator.setSilentMode(Boolean(silent)));
+  }
+
   /** Whether the transport prelude has finished (each arm reports "connected" before it). */
   isSessionReady(): boolean {
     return Boolean(this.communicator.isSessionReady());

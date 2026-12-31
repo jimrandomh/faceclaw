@@ -34,7 +34,7 @@ test('a release still reaches the window that has focus', async () => {
 function renderLoop({ outcome = { shell: true, window: false } } = {}) {
   const inert = () => new Proxy(function () {}, { get: (_target, name) => name === Symbol.toPrimitive ? () => '' : name === 'then' ? undefined : inert(),
     apply: () => inert(), construct: () => inert() });
-  const shell = { paintScene: () => new Uint8Array(1), isScreenOn: () => true, receiveInput: async () => outcome };
+  const shell = { paintScene: () => new Uint8Array(1), isScreenOn: () => true, takeSilentInput: () => false, receiveInput: async () => outcome };
   const file = path.join(__dirname, '../app/g2/ios-preview-controller.ts');
   const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });

@@ -4,9 +4,9 @@
 
   The buttons are right-aligned: the foreground EvenHub app's phone UI (shown
   only while such an app is in front; leftmost, so its coming and going moves
-  none of the others), voice input (fires the wakeword), the keyboard dialog,
-  and Settings (the phone's settings page: display mode, brightness, battery
-  levels, input style).
+  none of the others), silent mode, voice input (fires the wakeword), the
+  keyboard dialog, and Settings (the phone's settings page: display mode,
+  brightness, battery levels, input style).
 
   The touchpad imitates the device picked by Settings > Phone input style.
   Watch is the simulated watch face, on the watch pad's scheme: tap = select,
@@ -30,20 +30,23 @@
        balloon the bar to fill all remaining height. The star column takes the
        slack, so the buttons hug the right edge: the watch face's, since the
        bar is as wide as that pad and centered like it. -->
-  <GridLayout row="0" rows="auto" columns="*,auto,auto,auto,auto" width="{{ watchFaceWidth }}" horizontalAlignment="center" class="control-bar">
+  <GridLayout row="0" rows="auto" columns="*,auto,auto,auto,auto,auto" width="{{ watchFaceWidth }}" horizontalAlignment="center" class="control-bar">
     <!-- A Button can't hold an image, so these are button-styled tiles. The
          explicit star row makes the cell fill the tile's height so the icon's
          center alignment has room to work in. -->
     <GridLayout col="1" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="{{ evenHubPhoneUiLabel }}" tap="{{ onEvenHubPhoneUiTap }}" visibility="{{ evenHubPhoneUiVisibility }}" class="control-button">
       <Image src="{{ evenHubPhoneUiIcon }}" class="control-icon" verticalAlignment="center" horizontalAlignment="center" />
     </GridLayout>
-    <GridLayout col="2" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Voice input" tap="{{ onSyntheticMicTap }}" class="control-button">
+    <GridLayout col="2" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="{{ silentLabel }}" tap="{{ onSilentTap }}" class="{{ silentButtonClass }}">
+      <Image src="res://ic_control_silent" class="{{ silentIconClass }}" verticalAlignment="center" horizontalAlignment="center" />
+    </GridLayout>
+    <GridLayout col="3" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Voice input" tap="{{ onSyntheticMicTap }}" class="control-button">
       <Image src="res://ic_control_mic" class="control-icon" verticalAlignment="center" horizontalAlignment="center" />
     </GridLayout>
-    <GridLayout col="3" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Keyboard input" tap="{{ onKeyboardTap }}" class="control-button">
+    <GridLayout col="4" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Keyboard input" tap="{{ onKeyboardTap }}" class="control-button">
       <Image src="res://ic_control_keyboard" class="control-icon" verticalAlignment="center" horizontalAlignment="center" />
     </GridLayout>
-    <GridLayout col="4" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Settings" tap="{{ onSettingsTap }}" class="control-button control-button-last">
+    <GridLayout col="5" rows="*" accessible="true" accessibilityRole="button" accessibilityLabel="Settings" tap="{{ onSettingsTap }}" class="control-button control-button-last">
       <Image src="res://ic_control_settings" class="control-icon" verticalAlignment="center" horizontalAlignment="center" />
     </GridLayout>
   </GridLayout>

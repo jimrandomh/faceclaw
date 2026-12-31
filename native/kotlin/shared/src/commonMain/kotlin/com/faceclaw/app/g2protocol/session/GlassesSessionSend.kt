@@ -774,6 +774,19 @@ private fun GlassesSessionCore.enqueueSessionStartLocked() {
 }
 
 /**
+ * The EvenHub page may not be up although the glasses acknowledged opening it, which they also do
+ * while silent mode refuses it: forget it, so the send loop opens it again. Only the custom
+ * firmware's session start can be repeated; stock firmware never answers a second create.
+ */
+private fun GlassesSessionCore.reopenPageLocked(why: String) {
+    if (shutdownRequested || chargingMode || !fixedLayoutCreated || !customFirmwareDetected) return
+    logLine("opening the EvenHub page again: $why")
+    fixedLayoutCreated = false
+    displayedFingerprint = ""
+    clearAllMessagesPreservingWakeLeaseLocked(why)
+}
+
+/**
  * The session start (mode 34, g2flash docs/session-start.md): the glasses run the stock
  * Dashboard prelude and then put up the EvenHub page, in that order, and it carries the
  * passive-ALS control and the brightness that maintainBrightnessLocked and the first frame
@@ -1283,13 +1296,19 @@ internal fun GlassesSessionCore.createBatteryQueryMessageLocked(): OutboundMessa
  * app launches and powers the display down, so the glasses look dead even
  * though the BLE session is healthy; the phone UI says so explicitly.
  */
-internal fun GlassesSessionCore.updateSilentModeLocked(silent: Boolean) {
+internal fun GlassesSessionCore.updateSilentModeLocked(silent: Boolean, pushed: Boolean = false) {
+    if (!silent && !pushed && silentEnteringAtMs != 0L && now() - silentEnteringAtMs < GlassesSessionCore.SILENT_ENTRY_MS) return
     val next = if (silent) 1 else 0
+    val ended = !silent && silentMode == 1
     if (silentMode == next) {
+        if (pushed) silentEnteringAtMs = 0L
         return
     }
     silentMode = next
     logLine(if (silent) "glasses entered silent mode" else "glasses left silent mode")
+    silentSinceMs = now()
+    silentEnteringAtMs = if (silent && pushed) silentSinceMs else 0L
+    if (ended) reopenPageLocked("silent mode ended")
     emitSilentMode(silent)
 }
 

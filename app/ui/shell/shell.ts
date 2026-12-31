@@ -83,6 +83,7 @@ import {
   type StatusItem,
 } from "./chrome-layer";
 import { ShellModalLayer } from "./modal-layer";
+import { SILENT_NOTICE_MS, silentNoticePlanes } from "./silent-notice";
 import { NotificationModalQueue } from "./notification-modal-queue";
 import { NotificationPopupTimeout } from "./notification-popup-timeout";
 import { ALL_NOTIFICATIONS, readActiveNotifications } from "../../native/notification-icons";
@@ -512,6 +513,10 @@ class Shell {
   /** The window last told it holds input focus (see syncInputFocus). */
   private inputFocusedWindowId: string | null = null;
   private screenOn = true;
+  /** Silent mode: nothing lights the display until it ends (see setSilentMode). */
+  private silent = false;
+  /** The word that silent mode is on, or just ended, while it shows: alone on the screen. */
+  private silentNotice: { silent: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   private lastInputAtMs = Date.now();
   /** The most recent input event received, for windows gaining focus (see ShellWindow.onFocus). */
   private lastInput: InputEvent | null = null;
@@ -872,8 +877,83 @@ class Shell {
     target?.setInputFocus?.(true);
   }
 
-  /** Turn the screen on (if off) and set focus. Returns whether it was off. */
+  isSilentMode(): boolean {
+    return this.silent;
+  }
+
+  /**
+   * Silent mode keeps the display dark, whatever asks for it: wake() refuses
+   * and input goes nowhere. It says so on the glasses for a moment as it
+   * starts and as it ends; `announce` false (a restart) goes straight to dark.
+   */
+  setSilentMode(silent: boolean, announce = true): void {
+    if (silent === this.silent) return;
+    if (silent) {
+      this.endHold();
+      this.returnFromStatusItem();
+      this.cancelContextMenuFallback();
+      this.stack.clearToBase();
+      this.syncInputFocus();
+      this.silent = true;
+      if (announce) this.showSilentNotice(true);
+      else this.sleep();
+      return;
+    }
+    this.silent = false;
+    // From dark, so that a notice still up doesn't pass for an awake screen.
+    this.sleep();
+    this.wake(this.userWakeFocus());
+    if (announce) this.showSilentNotice(false);
+  }
+
+  /**
+   * While silent, takes an input and returns true. A double tap shows why the
+   * display stays dark; looking up (any other display-wake) shows nothing.
+   */
+  takeSilentInput(event: InputEvent): boolean {
+    if (!this.silent) return false;
+    if (event.type === "double-click" || (event.type === "display-wake" && event.doubleTap)) this.showSilentNotice(true);
+    return true;
+  }
+
+  /** "Silent mode" for a moment, then dark again; or that it ended, over the display it woke. */
+  showSilentNotice(silent: boolean): void {
+    this.clearSilentNotice();
+    this.silentNotice = {
+      silent,
+      timer: setTimeout(() => {
+        this.clearSilentNotice();
+        if (silent) this.sleep();
+        this.config.requestShellRender();
+      }, SILENT_NOTICE_MS),
+    };
+    if (!this.screenOn) {
+      this.screenOn = true;
+      this.config.onScreenStateChanged(true);
+    }
+    this.config.requestShellRender();
+  }
+
+  private clearSilentNotice(): void {
+    if (this.silentNotice) clearTimeout(this.silentNotice.timer);
+    this.silentNotice = null;
+  }
+
+  /**
+   * The first side held down reaches the app as a hold (push to talk) before
+   * the second makes it silent mode, and its release won't: let go for it.
+   */
+  private endHold(): void {
+    const hold = this.lastInput;
+    const inWindow = this.screenOn && this.focus === "window" && this.stack.isAtBase() && !this.shellPressHeld;
+    this.shellPressHeld = false;
+    if (hold?.type !== "long-press" || !inWindow) return;
+    void this.foregroundWindow()?.handleInput(makeInputEvent({ type: "long-press-release", source: hold.source }), 0);
+  }
+
+  /** Turn the screen on (if off) and set focus. Returns whether it was off. Refused in silent mode. */
   wake(focus: FocusKind, nowMs = Date.now()): boolean {
+    if (this.silent) return false;
     this.lastInputAtMs = nowMs;
     const gaining = focus === "window" ? this.foregroundWindow() : undefined;
     const alreadyFocused = this.isFocusTarget(gaining);
@@ -900,6 +980,7 @@ class Shell {
    * kept, except that one on a status bar item goes back to its window.
    */
   sleep(): void {
+    this.clearSilentNotice();
     if (!this.screenOn) return;
     this.returnFromStatusItem();
     this.cancelContextMenuFallback();
@@ -958,7 +1039,7 @@ class Shell {
    * (matching the old sleep-popup behavior).
    */
   openNotificationModal(notificationKey: string, wokeScreen: boolean): void {
-    if (!this.screenOn) return;
+    if (!this.screenOn || this.silent) return;
     this.notificationModals.post(notificationKey, wokeScreen);
     this.config.requestShellRender();
   }
@@ -983,6 +1064,7 @@ class Shell {
    * shown: in the notification modal, waking the screen for it if it was off.
    */
   postAppNotification(notification: AppNotification): void {
+    if (this.silent) return;
     this.appNotifications.set(notification.key, notification);
     const wokeScreen = this.screenOn ? false : this.wake("sidebar");
     this.openNotificationModal(notification.key, wokeScreen);
@@ -1053,12 +1135,14 @@ class Shell {
    * under a Full Screen or immersive window).
    */
   paintScene(): Uint8Array {
+    if (this.silentNotice) return encodeShellScene(silentNoticePlanes(this.silentNotice.silent), uiDepth());
     if (!this.screenOn) return encodeShellScene([]);
     const planes = this.stack.paintUndimmed();
     return spanCurrent("encode-scene", () => encodeShellScene(planes, uiDepth(this.foregroundWindow()?.appId)));
   }
 
   paintSurface(): Plane[] {
+    if (this.silentNotice) return silentNoticePlanes(this.silentNotice.silent);
     if (!this.screenOn) {
       return singlePlane(new GrayImage(screenWidth(), screenHeight(), 0));
     }
@@ -1078,6 +1162,9 @@ class Shell {
 
   async receiveInput(event: InputEvent, frameId = 0): Promise<ShellInputOutcome> {
     if (!acceptInput(event)) return { shell: false, window: false };
+    if (this.takeSilentInput(event)) return { shell: true, window: false };
+    // Fingers coming off after the hold that ended silent mode don't cut its notice short; the next gesture does.
+    if (this.silentNotice && event.type !== "long-press-release" && event.type !== "ring-press") this.clearSilentNotice();
     try {
       return await this.routeInput(event, frameId);
     } finally {
@@ -1675,7 +1762,7 @@ class Shell {
       }
       // Re-checked after the await: another path may have opened a dialog
       // (or torn down the base state) while a permission prompt was up.
-      if (!ready || this.activeVoiceLayer || this.activeKeyboardLayer) return;
+      if (!ready || this.silent || this.activeVoiceLayer || this.activeKeyboardLayer) return;
       this.openVoiceDialogNow(typeof options === "function" ? options() : options);
       this.config.requestShellRender();
     })();
@@ -1783,7 +1870,7 @@ class Shell {
    */
   startVoiceInput(): boolean {
     if (this.config.voiceInputEnabled === false || this.voiceDialogPending) return false;
-    if (!this.screenOn || this.activeVoiceLayer || !this.stack.isAtBase()) return false;
+    if (!this.screenOn || this.silent || this.activeVoiceLayer || !this.stack.isAtBase()) return false;
     // The transcript is aimed at the window whose menu requested it; the menu
     // entry point defaults the highlight to Type Into App.
     this.focus = "window";
@@ -2076,6 +2163,7 @@ class Shell {
 
   /** Show a brief text popup on the lenses (assistant show_alert / notices). */
   showAlert(text: string): void {
+    if (this.silent) return;
     if (!this.screenOn) this.wake("sidebar");
     this.pushAlert(ALERT_DEFAULT_TITLE, text);
   }

@@ -524,6 +524,11 @@ export class WearRemote {
         ack(true);
         return;
       case "wake":
+        if (shell.isSilentMode()) {
+          shell.showSilentNotice(true);
+          ack(true);
+          return;
+        }
         if (!shell.wake("sidebar")) {
           ack(true, "The display is already on.");
           return;
