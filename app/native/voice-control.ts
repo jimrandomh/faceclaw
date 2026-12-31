@@ -19,6 +19,8 @@ export type VoiceControlState = {
    * prompt, and after an error, so a dialog must not claim to be listening.
    */
   listening: boolean;
+  /** Whether `status` says what went wrong, or what cut the capture short; false for progress and a normal end. */
+  problem: boolean;
   /**
    * Longer guidance to show in place of the (still empty) transcript, e.g.
    * what the user has to do on the phone. Empty when there is nothing to say.
@@ -154,6 +156,7 @@ export class FaceclawVoiceControlBridge {
   private controller: any = null;
   private listenerProxy: any = null;
   private status = "Voice control stopped.";
+  private problem = false;
   private listening = false;
   private detail = "";
   private started = false;
@@ -265,6 +268,7 @@ export class FaceclawVoiceControlBridge {
     this.setStatus(
       "Microphone access denied.",
       "Enable the microphone for Faceclaw in the phone's app settings, then try again.",
+      true,
     );
   }
 
@@ -273,7 +277,7 @@ export class FaceclawVoiceControlBridge {
    * Without this the dialog keeps showing the idle "Voice control stopped."
    */
   reportStartFailed(reason: string): void {
-    this.setStatus("Voice input couldn't start.", reason);
+    this.setStatus("Voice input couldn't start.", reason, true);
   }
 
   /**
@@ -701,9 +705,9 @@ export class FaceclawVoiceControlBridge {
     const client: CloudSttClient | null = createCloudSttClient(options, {
       onTranscript: (event: CloudSttTranscriptEvent) =>
         this.emitTranscript(event.text, event.isFinal, event),
-      onStatus: (status: string) => this.setStatus(status),
+      onStatus: (status: string, problem?: boolean) => this.setStatus(status, "", problem),
       onError: (message: string) => {
-        this.setStatus(message);
+        this.setStatus(message, "", true);
         // The client has stopped itself. While it is the running capture's,
         // nothing transcribes the audio any more.
         if (client !== null && this.cloudClient === client) this.handleCaptureDied();
@@ -848,7 +852,8 @@ export class FaceclawVoiceControlBridge {
         // The raw tap runs silently; its "Listening (cloud)..." chatter must
         // not surface on the glasses voice status.
         if (this.rawActive) return;
-        this.setStatus(String(status));
+        // The controller sends text alone; its progress statuses all end in "..." (VoiceCaptureSession.kt).
+        this.setStatus(String(status), "", !String(status).endsWith("..."));
       },
       onTranscript: (text: string, isFinal: boolean) => {
         this.emitTranscript(String(text), Boolean(isFinal));
@@ -891,6 +896,8 @@ export class FaceclawVoiceControlBridge {
         if (!isWearer) {
           this.setStatus(
             `Ignored — not your enrolled voice (match ${Math.round(Number(similarity) * 100)}%).`,
+            "",
+            true,
           );
         }
       },
@@ -917,8 +924,9 @@ export class FaceclawVoiceControlBridge {
     }
   }
 
-  private setStatus(status: string, detail = ""): void {
+  private setStatus(status: string, detail = "", problem = false): void {
     this.status = status;
+    this.problem = problem;
     this.detail = detail;
     // Every "audio is flowing" report — from the Java controller and from the
     // cloud providers — is phrased "Listening..." / "Listening (X)...".
@@ -930,7 +938,7 @@ export class FaceclawVoiceControlBridge {
   }
 
   private state(): VoiceControlState {
-    return { status: this.status, listening: this.listening, detail: this.detail };
+    return { status: this.status, listening: this.listening, problem: this.problem, detail: this.detail };
   }
 }
 

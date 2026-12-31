@@ -4,16 +4,16 @@ const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 const { Menu } = require('../.test-build/app/ui/menu-core.js');
 
-function dialog(options = {}) {
+function dialog(options = {}, ios = null) {
   const timers = new Map(), sent = [], bridge = {};
   let now = 0, timerId = 0, frame, closed = false;
   const { VoiceInputLayer } = loader({
-    global: { isIOS: false }, Date: { now: () => now },
+    global: { isIOS: ios !== null }, Date: { now: () => now },
     setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: (id) => { timers.delete(id); },
   }, {
     '../../graphics/image': {}, '../layers': {}, '../menu-core': {},
-    '../../native/voice-control': { voiceControlBridge: {
+    '../../native/voice-control': { voiceControlBridge: ios?.bridge ?? {
       onTranscript: (listener) => { bridge.transcript = listener; return () => {}; },
       onStatus: (listener) => { bridge.status = listener; return () => {}; },
       onSpeechEnd: (listener) => { bridge.speechEnd = listener; return () => {}; },
@@ -27,7 +27,7 @@ function dialog(options = {}) {
     },
   })('app/ui/shell/voice-input.ts');
   const layer = new VoiceInputLayer({
-    actions: { requestRender() {}, startVoiceCapture() {}, stopVoiceCapture() {} },
+    actions: { requestRender() {}, startVoiceCapture: () => ios?.start(), stopVoiceCapture: () => ios?.bridge.stopPushToTalk() },
     onClosed() {}, dismiss: () => { closed = true; layer.onRemoved(); },
     sendTargets: [{ id: 'send', label: 'Send', onSend: (text) => sent.push(text) }],
     ...options,
@@ -36,7 +36,7 @@ function dialog(options = {}) {
   return {
     layer, sent, closed: () => closed, timers: () => timers.size,
     listen: () => bridge.status({ status: 'Listening...', listening: true, detail: '' }),
-    fail: (status) => bridge.status({ status, listening: false, detail: '' }),
+    fail: (status) => bridge.status({ status, listening: false, problem: true, detail: '' }),
     hear: (text) => bridge.transcript({ text, isFinal: true }),
     silence: () => bridge.speechEnd(),
     advance: (ms) => { now += ms; },
@@ -112,4 +112,78 @@ test('a click ends it at once when words were heard, or the microphone failed', 
   failed.fail('Microphone unavailable.'); failed.send('click');
   assert.ok(failed.frame().menu);
   assert.equal(failed.frame().status, 'Microphone unavailable.');
+});
+
+/** The real iPhone bridge, with a stand-in for the recognizer and the glasses' microphone. */
+function iphone(provider = 'onboard') {
+  const timers = [], clouds = [];
+  const native = { startWithEndpointing: () => '', startPcmCaptureWithEndpointingPhone: () => '', acceptPacket() {}, cancel() {}, finish() {} };
+  const { IosVoiceControlBridge } = loader({
+    FaceclawSpeech: { new: () => native }, NSData: { dataWithBytesLength: () => null }, interop: { handleof: () => null },
+    setTimeout: (callback) => { timers.push(callback); return callback; }, clearTimeout: (callback) => { timers.splice(timers.indexOf(callback) >>> 0, 1); },
+  }, {
+    './cloud-stt-provider': {
+      usesCloudStt: () => provider !== 'onboard',
+      createCloudSttClient: (_voice, options) => {
+        if (provider === 'onboard') return null;
+        clouds.push(options);
+        return { start: () => options.onStatus('Listening (Soniox)...'), finish: () => options.onTranscript({ text: '', isFinal: true }), stop() {} };
+      },
+    },
+    './speech-analyzer-stt.ios': { speechAnalyzerSupported: () => false }, './mic-recorder.ios': {}, '../util/audio-level': {},
+  })('app/native/voice-control.ios.ts');
+  const bridge = new IosVoiceControlBridge();
+  let packet;
+  const session = { setMicrophone: async (enabled, listener) => { if (enabled) packet = listener; } };
+  const event = (value) => native.eventHandler(JSON.stringify(value));
+  return {
+    bridge, clouds, event, start: () => { void bridge.startGlassesCapture(session, { provider }, () => {}, true); },
+    hear: () => { event({ kind: 'status', message: 'Listening on glasses (en-US, on-device)…' }); packet(new Uint8Array(1)); },
+    seconds: (seconds) => event({ kind: 'audio', seconds }),
+    silence: () => { event({ kind: 'finishing' }); event({ kind: 'ended', message: 'Ready to send' }); },
+    noAudio: () => { for (const callback of timers.splice(0)) callback(); },
+  };
+}
+const settle = () => new Promise(setImmediate);
+
+test('on an iPhone, silence says "Nothing heard." with any provider', async () => {
+  for (const provider of ['onboard', 'soniox']) {
+    const phone = iphone(provider), env = dialog(HANDS_FREE, phone);
+    phone.hear(); if (provider === 'onboard') phone.seconds(3);
+    phone.silence(); await settle(); env.fire();
+    assert.equal(env.frame().text, 'Nothing heard.', provider);
+  }
+});
+
+test('on an iPhone, a click right after listening starts is ignored, a later one ends it', async () => {
+  const phone = iphone(), env = dialog(HANDS_FREE, phone);
+  phone.hear(); phone.seconds(0); env.advance(300); env.send('click');
+  assert.match(env.frame().status, /^Listening/);
+  phone.seconds(2); env.advance(1700); env.send('click');
+  assert.equal(env.frame().status, 'Finishing transcription...');
+});
+
+test('on an iPhone, what ended the capture is named, also when it comes after the silence', async () => {
+  const cases = {
+    'No microphone audio received. Reconnect the glasses and try again.': async (phone) => { await settle(); phone.noAudio(); },
+    'Glasses disconnected. Start voice input again after reconnecting.': (phone) => phone.bridge.handleSessionEnded(),
+    'Speech recognition: Failed': (phone) => { phone.event({ kind: 'finishing' }); phone.event({ kind: 'ended', message: 'Speech recognition: Failed' }); },
+  };
+  for (const [problem, end] of Object.entries(cases)) {
+    const phone = iphone(), env = dialog(HANDS_FREE, phone);
+    if (!problem.startsWith('No microphone')) phone.hear();
+    await end(phone); await settle(); env.fire();
+    assert.equal(env.frame().text, problem);
+  }
+  const phone = iphone('soniox'), env = dialog(HANDS_FREE, phone);
+  phone.hear(); phone.clouds[0].onError('Soniox rejected the key.'); await settle(); env.fire();
+  assert.equal(env.frame().text, 'Soniox rejected the key.');
+});
+
+test('a problem the last capture left behind is not the next one\'s', async () => {
+  const phone = iphone();
+  phone.start(); phone.bridge.handleSessionEnded();
+  const env = dialog(HANDS_FREE, phone);
+  phone.silence(); await settle(); env.fire();
+  assert.equal(env.frame().text, 'Nothing heard.');
 });

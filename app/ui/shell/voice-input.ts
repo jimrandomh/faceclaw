@@ -93,7 +93,7 @@ export class VoiceInputLayer implements Layer {
   /** Mirrors the bridge: only true while audio is actually being transcribed. */
   private listening = false;
   private listeningSinceMs: number | null = null;
-  /** The problem that ended the capture, if one did. */
+  /** The last problem the bridge named, until it listens again. */
   private failure = "";
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bridge guidance shown in place of the empty transcript (e.g. "check your phone"). */
@@ -159,7 +159,11 @@ export class VoiceInputLayer implements Layer {
       if (this.phase === "refining" || this.phase === "notice") return;
       this.status = state.status;
       this.listening = state.listening;
-      if (state.listening) this.listeningSinceMs ??= Date.now();
+      if (state.listening) {
+        this.listeningSinceMs ??= Date.now();
+        this.failure = "";
+      }
+      if (state.problem) this.failure = state.status;
       this.detail = state.detail;
       this.actions.requestRender();
     });
@@ -172,6 +176,8 @@ export class VoiceInputLayer implements Layer {
         }
       });
     }
+    // The bridge has just repeated its last state, which was another capture's.
+    this.failure = "";
     this.capturing = true;
     void this.actions.startVoiceCapture(this.handsFree);
     this.actions.requestRender();
@@ -202,15 +208,14 @@ export class VoiceInputLayer implements Layer {
     }
     this.capturing = false;
     this.phase = "menu";
-    this.failure = this.inProgress ? "" : this.status;
     if (this.autoSend && this.sendTargets.length) {
       // Skip-confirmation (wakeword): send to the default target as soon as the
       // transcript finalizes, or after a short wait for the trailing final.
       this.pendingAutoSend = true;
       this.status = this.failure || "Sending...";
-    } else if (this.inProgress) {
+    } else if (!this.failure) {
       // A progress status ("Starting microphone...", "Listening...") gives
-      // way to the menu prompt; an error (ending in ".") stays visible.
+      // way to the menu prompt; a problem stays visible.
       this.status = "Send, continue, or discard?";
     }
     this.stopCapture(() => {
@@ -270,14 +275,9 @@ export class VoiceInputLayer implements Layer {
     this.actions.requestRender();
   }
 
-  /** Progress statuses ("Starting microphone...", "Listening...") end in "..."; problems don't. */
-  private get inProgress(): boolean {
-    return this.status.endsWith("...");
-  }
-
   /** Whether a click comes too soon to mean "done": the microphone is only just on, and no words were heard. */
   private isStrayClick(): boolean {
-    if (this.displayText() || !this.inProgress) return false;
+    if (this.displayText() || this.failure) return false;
     return this.listeningSinceMs === null || Date.now() - this.listeningSinceMs < STRAY_CLICK_MS;
   }
 

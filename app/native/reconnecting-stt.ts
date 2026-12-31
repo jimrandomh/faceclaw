@@ -50,7 +50,7 @@ export class ReconnectingSttClient implements CloudSttClient {
         this.latest = event.isFinal ? null : event;
         this.options.onTranscript(event);
       },
-      onStatus: (status) => { if (current()) this.options.onStatus(status); },
+      onStatus: (status, problem) => { if (current()) this.options.onStatus(status, problem); },
       onError: (message) => {
         if (!current()) return;
         this.stop();
