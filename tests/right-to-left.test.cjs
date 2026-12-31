@@ -10,8 +10,10 @@ const ADVANCE_UNITS = 64;
 const isMark = (codePoint) => codePoint >= 0x064b && codePoint <= 0x0655;
 const rendered = [];
 const FONT_FILES = path.resolve(__dirname, '../app/fonts');
+/** One installed font has the joined letters; one file can't be read. */
+const readBinaryFile = (file) => file.endsWith('Missing.ttf') ? null
+  : new Uint8Array(fs.readFileSync(path.join(FONT_FILES, file.endsWith('Arabic.ttf') ? 'vazirmatn/Vazirmatn-Regular.ttf' : 'ttf/Roboto-Light.ttf')));
 const fontRenderer = {
-  readFile: (file) => new Uint8Array(fs.readFileSync(path.join(FONT_FILES, file.endsWith('Arabic.ttf') ? 'vazirmatn/Vazirmatn-Regular.ttf' : 'ttf/Roboto-Light.ttf'))),
   getFontMetrics: (_file, size) => `${size} ${Math.round(size / 4)} 0`,
   measureTextExact: (_file, text, size) => ([...text].length * size) / 2,
   renderGlyphCell: (file, size, codePoint) => {
@@ -32,7 +34,7 @@ const core = { File: { exists: () => false }, knownFolders: { documents: () => (
 }) }) } };
 const EVENHUB_ADVANCE = 10;
 const load = appLoader({
-  'native/font-renderer': { fontRenderer }, '@nativescript/core': core,
+  'native/font-renderer': { fontRenderer }, 'native/file-access': { readBinaryFile }, '@nativescript/core': core,
   'native/lvgl-font': { lvglMetrics: () => [27, 22], lvglGlyph: () => new Uint8Array() },
   '@evenrealities/pretext': { getTextWidth: (text) => [...text].length * EVENHUB_ADVANCE },
   'graphics/ui-fonts': { getDefaultSmallFont: () => font, getDefaultMediumFont: () => font },
@@ -149,6 +151,12 @@ test('an installed font with the joined forms draws the words with its own lette
   const own = TtfFont.load('/fonts/Noto Sans Arabic.ttf', 16);
   own.drawText(new GrayImage(300, 30), 0, 0, 'سلام', 200);
   assert.ok(rendered.length > 0 && rendered.every(({ file }) => file === '/fonts/Noto Sans Arabic.ttf'));
+});
+
+test('a font file that cannot be read borrows the letters too', () => {
+  rendered.length = 0;
+  TtfFont.load('/fonts/Missing.ttf', 16).drawText(new GrayImage(300, 30), 0, 0, 'سلام', 200);
+  assert.ok(rendered.length > 0 && rendered.every(({ file }) => file === '/app/fonts/vazirmatn/Vazirmatn-Regular.ttf'));
 });
 
 test('each line of a text with line breaks is laid out by itself', () => {

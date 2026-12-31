@@ -16,6 +16,7 @@ import { coverageToNibble, type GlyphFont, type GrayImage } from "./image";
 import { isMarkBelow } from "./arabic-forms";
 import { fontFileCovers } from "./font-cmap";
 import { toCodePoints, visualLine, type LineCharacter } from "./rtl-text";
+import { readBinaryFile } from "../native/file-access";
 import { fontRenderer } from "../native/font-renderer";
 import { toUint8Array } from "../util/array-util";
 
@@ -49,11 +50,8 @@ const joinedForms = new Map<string, boolean>();
 function hasJoinedForms(fontPath: string): boolean {
   let has = joinedForms.get(fontPath);
   if (has === undefined) {
-    try {
-      has = fontFileCovers(fontRenderer.readFile(fontPath), REQUIRED_FORMS);
-    } catch {
-      has = false;
-    }
+    const file = readBinaryFile(fontPath);
+    has = file !== null && fontFileCovers(file, REQUIRED_FORMS);
     joinedForms.set(fontPath, has);
   }
   return has;
