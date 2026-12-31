@@ -61,6 +61,14 @@ final class PadUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Apps"].waitForExistence(timeout: 3))
     }
 
+    /** The first turn used to get the app killed for its memory use. */
+    func testCrownTurnsLeaveTheAppRunning() {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.5, velocity: 1)
+        XCUIDevice.shared.rotateDigitalCrown(delta: -0.5, velocity: 1)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(pad.exists)
+    }
+
     func testStatusScreenReachesSettings() {
         revealTray()
         let more = app.buttons["Status and settings"]

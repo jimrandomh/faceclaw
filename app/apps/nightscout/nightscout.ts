@@ -2,7 +2,7 @@ import { evaluateNightscoutAlerts } from "./nightscout-alerts";
 import { getDefaultLargeFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { truncateText } from "../../graphics/textwrap";
-import { InputEvent } from "../../ui/gestures";
+import { GESTURE_SHORT_THEN_LONG_PRESS, InputEvent } from "../../ui/gestures";
 import { Layer, LayerContext } from "../../ui/layers";
 import { nightscoutBridge, type NightscoutState } from "../../native/nightscout-bridge";
 import {
@@ -329,7 +329,7 @@ export class NightscoutLayer implements Layer {
     const messageY = top + PAGE_MESSAGE_OFFSET_Y;
     if (!isNightscoutSettingsConfigured() || nightscout.configurationMissing) {
       image.drawText(font, left, messageY, "Nightscout needs configuration.", 180);
-      image.drawText(font, left, messageY + step, "Long-press for the menu, then pick Settings to set", 140);
+      image.drawText(font, left, messageY + step, `${GESTURE_SHORT_THEN_LONG_PRESS} for the menu, then pick Settings to set`, 140);
       image.drawText(font, left, messageY + 2 * step, "the site URL and API token.", 140);
       return image;
     }

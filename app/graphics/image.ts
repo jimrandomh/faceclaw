@@ -6,6 +6,7 @@ import {
 import { encodeDisplayList, dimDisplayList, paintDisplayList, type DisplayList } from "./display-list";
 import type { MenuHighlightAnimation } from "../ui/menu-highlight-motion";
 import { Glyph } from "./bdffont";
+import { blendPixels, bytesHash32, DrawBatch, FNV_PRIME, IMAGE_INK, inkBounds } from "./pixel-ops";
 import { wrapText } from "./textwrap";
 
 // For callers that lay a switch out (ui/menu.ts) without importing more than this module.
@@ -229,12 +230,13 @@ export class GrayImage {
     const right = Math.min(this.width, (x + width) | 0);
     const bottom = Math.min(this.height, (y + height) | 0);
     const fill = clampByte(value);
-    for (let row = top; row < bottom; row++) {
-      const offset = row * this.width;
-      for (let col = left; col < right; col++) {
-        this.pixels[offset + col] = fill;
-      }
-    }
+    for (let row = top; row < bottom; row++) this.fillSpan(row, left, right, fill);
+  }
+
+  /** Set pixels [left, right) of a row; both must lie within it. */
+  private fillSpan(row: number, left: number, right: number, value: number): void {
+    const offset = row * this.width;
+    if (right > left) this.pixels.fill(value, offset + left, offset + right);
   }
 
   drawRect(x: number, y: number, width: number, height: number, value: number): void {
@@ -344,6 +346,11 @@ export class GrayImage {
     const bulk = !transparentZero && source !== this;
     // No columns in range means no rows to copy.
     const rowLimit = span > 0 ? rowEnd : rowStart;
+    if (transparentZero && source !== this && rowLimit > rowStart) {
+      blendPixels(src, (srcY + rowStart) * source.width + srcX + colStart, source.width,
+        dst, (destY + rowStart) * this.width + destX + colStart, this.width, span, rowLimit - rowStart);
+      return;
+    }
     for (let row = rowStart; row < rowLimit; row++) {
       const from = (srcY + row) * source.width + srcX + colStart;
       const to = (destY + row) * this.width + destX + colStart;
@@ -377,12 +384,7 @@ export class GrayImage {
       if (row < 0 || row >= this.height) continue;
       const span = roundedRectRowSpan(row, left, top, rectWidth, rectHeight, radius);
       if (!span) continue;
-      const start = Math.max(0, span.left);
-      const end = Math.min(this.width, span.right);
-      const offset = row * this.width;
-      for (let col = start; col < end; col++) {
-        this.pixels[offset + col] = fill;
-      }
+      this.fillSpan(row, Math.max(0, span.left), Math.min(this.width, span.right), fill);
     }
   }
 
@@ -463,6 +465,11 @@ export class GrayImage {
       hash = mixInt(hash, placed.y);
     }
     return hash >>> 0;
+  }
+
+  /** The smallest rectangle holding every non-zero raster pixel (not the deferred draws), or null when there are none. */
+  rasterBounds(): { x: number; y: number; width: number; height: number } | null {
+    return inkBounds(this.pixels, this.width, this.height);
   }
 
   /** Hash of the raster pixels; see bytesHash32. */
@@ -716,10 +723,21 @@ export class GrayImage {
 
   /** Rasterize this image's deferred draws into target, translated by (dx, dy). */
   bakeDrawsInto(target: GrayImage, dx: number, dy: number, presentations = true): void {
+    const batch = new DrawBatch(target.pixels, target.width, target.height, glyphShades);
     for (const placed of this.drawList) {
       if (placed.kind === "glyph") {
-        rasterizeGlyph(target, placed.font, placed.glyph, placed.x + dx, placed.y + dy, placed.value);
-      } else if (placed.kind === "image") {
+        const { font, glyph, value } = placed, x = placed.x + dx, y = placed.y + dy;
+        if (glyph.coverage && batch.add(glyph.coverage, glyph.bbxWidth, glyph.bbxHeight, x + glyph.bbxX, glyphTop(font, glyph, y), value)) continue;
+        batch.flush();
+        rasterizeGlyph(target, font, glyph, x, y, value);
+        continue;
+      }
+      if (placed.kind === "image" && !placed.presentation) {
+        const { source } = placed;
+        if (batch.add(source.pixels, source.width, source.height, placed.x + dx, placed.y + dy, IMAGE_INK)) continue;
+      }
+      batch.flush();
+      if (placed.kind === "image") {
         if (placed.presentation) {
           if (!presentations) continue;
           if (placed.presentation.displayList) {
@@ -733,6 +751,7 @@ export class GrayImage {
         placed.font.bakeFwTextRun(target, placed, dx, dy);
       }
     }
+    batch.flush();
   }
 }
 
@@ -821,6 +840,21 @@ export function glyphShade(nibble: number, top4: number, value: number): number 
   return level ? level * GRAY_PER_NIBBLE : value === 0 ? 0 : COLOR_KEY_BLACK;
 }
 
+/** The first ink row of a glyph drawn with its line's top at y. */
+function glyphTop(font: GlyphFont, glyph: Glyph, y: number): number {
+  return y + font.ascent - (glyph.bbxHeight + glyph.bbxY);
+}
+
+let shadeTable: Uint8Array | null = null;
+/** glyphShade for every ink and coverage, as DrawBatch takes it. */
+function glyphShades(): Uint8Array {
+  const levels = MAX_NIBBLE + 1;
+  return shadeTable ??= Uint8Array.from({ length: 256 * levels }, (_, i) => {
+    const value = Math.floor(i / levels);
+    return glyphShade(i % levels, grayToNibble(value), value);
+  });
+}
+
 /** Bake one glyph into an image's pixel buffer (y is the top of the line). */
 function rasterizeGlyph(
   target: PixelSink,
@@ -830,8 +864,7 @@ function rasterizeGlyph(
   y: number,
   value: number,
 ): void {
-  const baselineY = y + font.ascent;
-  const top = baselineY - (glyph.bbxHeight + glyph.bbxY);
+  const top = glyphTop(font, glyph, y);
   const left = x + glyph.bbxX;
   if (glyph.coverage) {
     const top4 = grayToNibble(value);
@@ -867,32 +900,9 @@ function clampByte(value: number): number {
 }
 
 /** Fold a 32-bit int into an FNV-style running hash. */
-/**
- * FNV-1a over bytes. Four bytes at a time where alignment allows: this runs on
- * every frame's fingerprint, over the whole screen, on the thread that is
- * about to hand the frame to the transport.
- */
-function bytesHash32(bytes: Uint8Array): number {
-  let hash = 2166136261;
-  let i = 0;
-  if ((bytes.byteOffset & 3) === 0) {
-    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 2);
-    for (let w = 0; w < words.length; w++) {
-      hash ^= words[w]!;
-      hash = Math.imul(hash, 16777619);
-    }
-    i = words.length << 2;
-  }
-  for (; i < bytes.length; i++) {
-    hash ^= bytes[i]!;
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
 function mixInt(hash: number, value: number): number {
   hash ^= value | 0;
-  return Math.imul(hash, 16777619);
+  return Math.imul(hash, FNV_PRIME);
 }
 
 function roundedRectRowSpan(

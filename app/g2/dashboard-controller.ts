@@ -64,6 +64,7 @@ import { mirrorToPanelFraction, phonePreviewCrop } from "./phone-preview-crop";
 import { type GlanceEvent } from "./glance-state";
 import { isPreviewOnlyMode } from "../phone-ui/onboarding-state";
 import { claimGlassesOnboardingAutoLaunch, ONBOARDING_APP_ID } from "../apps/onboarding/onboarding-progress";
+import { onEachMinute } from "../util/minute-timer";
 import { beginRenderPass, endRenderPass } from "../util/render-freshness";
 import { VoiceReplay, voiceControlBridge } from "../native/voice-control";
 import { voiceActivity } from "../ui/shell/voice-activity";
@@ -179,9 +180,6 @@ type DashboardListener = (snapshot: DashboardSnapshot) => void;
 const SHELL_SURFACE_ID = "shell";
 /** The shell chrome composites above every window surface (zOrder 0). */
 const SHELL_SURFACE_Z_ORDER = 1;
-// Top-bar clock refresh; the phone-side preview polls the Java composite so
-// it reflects every app (including worker apps the TS side never renders).
-const SHELL_REFRESH_INTERVAL_MS = 60_000;
 // Safety-net poll only; the preview is event-driven (every composited frame
 // schedules a refresh), so this just covers anything that slips through.
 const PREVIEW_INTERVAL_MS = 1_000;
@@ -318,7 +316,7 @@ class DashboardController {
   // Headless stand-in for the compositor when no glasses are paired
   // (preview-only mode); a real connection always outranks it. See `display`.
   private previewTarget: PreviewDisplayTarget | null = null;
-  private shellRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private stopShellRefresh: (() => void) | null = null;
   private previewTimer: ReturnType<typeof setInterval> | null = null;
   private screenTimeoutTimer: ReturnType<typeof setInterval> | null = null;
   private evenHubSuspendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1496,10 +1494,10 @@ class DashboardController {
     // The same recurring upkeep a live session gets: top-bar clock refresh,
     // the preview safety-net poll, and the screen timeout (a timed-out
     // preview screen wakes on double-tap, like the glasses would).
-    this.shellRefreshTimer = setInterval(() => {
+    this.stopShellRefresh = onEachMinute(() => {
       this.requestShellRender();
       this.updateCompositePreview();
-    }, SHELL_REFRESH_INTERVAL_MS);
+    });
     this.previewTimer = setInterval(() => this.updateCompositePreview(), PREVIEW_INTERVAL_MS);
     this.screenTimeoutTimer = setInterval(() => {
       if (!this.isPreviewDisplayActive()) return;
@@ -1820,12 +1818,12 @@ class DashboardController {
       this.requestShellRender();
       // Refresh the top-bar clock and the phone-side preview once a minute,
       // and keep the Android persistent notification current.
-      this.shellRefreshTimer = setInterval(() => {
+      this.stopShellRefresh = onEachMinute(() => {
         this.requestShellRender();
         this.updateCompositePreview();
         this.updateConnectedForegroundNotification();
         syncGlanceAngleOriginal();
-      }, SHELL_REFRESH_INTERVAL_MS);
+      });
       this.previewTimer = setInterval(() => this.updateCompositePreview(), PREVIEW_INTERVAL_MS);
       this.screenTimeoutTimer = setInterval(() => {
         if (this.phase !== "connected" || !this.communicator) return;
@@ -3166,10 +3164,8 @@ class DashboardController {
 
   private clearDashboardTimer(): void {
     this.cancelEvenHubSuspendTimer();
-    if (this.shellRefreshTimer) {
-      clearInterval(this.shellRefreshTimer);
-      this.shellRefreshTimer = null;
-    }
+    this.stopShellRefresh?.();
+    this.stopShellRefresh = null;
     if (this.previewTimer) {
       clearInterval(this.previewTimer);
       this.previewTimer = null;

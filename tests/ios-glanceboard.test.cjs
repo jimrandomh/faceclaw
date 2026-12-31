@@ -70,6 +70,7 @@ function fixture() {
     receiveInput: async input => {
       received.push(input);
       if (input.type === 'display-wake' || !screenOn && input.type === 'double-click') shell.wake();
+      return { shell: true, window: false };
     },
   };
   // Both display targets share a minimal compositor (z-ordered opaque and
@@ -98,6 +99,7 @@ function fixture() {
       this.changed();
     }
     async submitShellScene() { this.changed(); }
+    isSurfaceCurrent() { return false; }
     getCompositePreview() {
       const output = new Uint8Array(640 * 480);
       if (this.blanked) return output;
@@ -213,6 +215,7 @@ function fixture() {
       windowEdges: () => ({ top: 'offscreen', right: 'offscreen', bottom: 'offscreen', left: 'offscreen' }),
     },
   };
+  modules['../util/minute-timer'] = load('app/util/minute-timer.ts', {}, clock);
   const { IosPreviewController } = load('app/g2/ios-preview-controller.ts', modules, {
     ...clock, console: { log() {}, warn() {}, error: text => errors.push(text) },
     UIDevice: { currentDevice: {} }, UIApplication: { sharedApplication: phoneState },

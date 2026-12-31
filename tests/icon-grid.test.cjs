@@ -48,7 +48,7 @@ function load(file, deps) {
   return exports;
 }
 
-function loadIconGrid({ lastInputWasWatch = false, rayNeoIo = false } = {}) {
+function loadIconGrid({ lastInputWasWatch = false, rayNeoIo = false, crownStepsIcons = false } = {}) {
   const font = stubFont();
   const state = { replayable: true };
   const common = {
@@ -79,6 +79,7 @@ function loadIconGrid({ lastInputWasWatch = false, rayNeoIo = false } = {}) {
     './menu-highlight-motion': build('ui/menu-highlight-motion'),
     './menu-scroll-motion': build('ui/menu-scroll-motion'),
     './shell/shell': { shell: { lastInputWasWatch: () => lastInputWasWatch } },
+    './dashboard-settings': { watchCrownStepsIconsSetting: { get: () => crownStepsIcons } },
     './layers': {},
   });
   return { ...grid, state };
@@ -90,8 +91,8 @@ const ring = (type) => ({ type });
 const watch = (type) => ({ type, source: 'watch' });
 const BOX = { x: 0, y: 10, width: 500, height: 180 };
 
-function makeGrid({ items = Array.from({ length: 12 }, (_, i) => `item${i}`), isWide, onActivate, onBack, watchLast, rayNeoIo, icon = ICON } = {}) {
-  const { IconGrid, state, ...exported } = loadIconGrid({ lastInputWasWatch: watchLast, rayNeoIo });
+function makeGrid({ items = Array.from({ length: 12 }, (_, i) => `item${i}`), isWide, onActivate, onBack, watchLast, rayNeoIo, crownStepsIcons, icon = ICON } = {}) {
+  const { IconGrid, state, ...exported } = loadIconGrid({ lastInputWasWatch: watchLast, rayNeoIo, crownStepsIcons });
   const log = { activated: [], backs: 0 };
   const data = { items };
   const grid = new IconGrid({
@@ -339,6 +340,35 @@ test('watch: four-way cells, left from the first column backs out and stays in i
   data.items = ['only'];
   await grid.handleInput(watch('click'), null);
   assert.deepEqual(log.activated, [{ item: 'only', index: 0 }]);
+});
+
+test('watch: the crown moves by rows unless it is set to step through icons', async () => {
+  const { grid } = makeGrid();
+  await grid.handleInput(watch('swipe-right'), null);
+  await grid.handleInput(watch('scroll-down'), null);
+  assert.equal(grid.selectedItem, 'item6', 'one row down, same column');
+});
+
+test('watch: the crown set to step through icons goes along each row, then on to the next', async () => {
+  const items = ['notice', ...Array.from({ length: 12 }, (_, i) => `item${i}`)];
+  const { grid, log } = makeGrid({ items, isWide: (item) => item === 'notice', crownStepsIcons: true });
+  const seen = [];
+  for (let i = 0; i < 12; i++) {
+    await grid.handleInput(watch('scroll-down'), null);
+    seen.push(grid.selectedItem);
+  }
+  assert.deepEqual(seen, items.slice(1), 'every item once, in reading order');
+  await grid.handleInput(watch('scroll-down'), null);
+  assert.equal(grid.selectedItem, 'item11', 'it stops at the end');
+  await grid.handleInput(watch('swipe-up'), null);
+  assert.equal(grid.selectedItem, 'item6', 'swipes still keep the column');
+  for (const item of items.slice(0, 7).reverse()) {
+    await grid.handleInput(watch('scroll-up'), null);
+    assert.equal(grid.selectedItem, item);
+  }
+  await grid.handleInput(watch('scroll-up'), null);
+  assert.equal(grid.selectedItem, 'notice', 'and at the start');
+  assert.equal(log.backs, 0);
 });
 
 test('activating or backing out of the grid returns it to row mode', async () => {
