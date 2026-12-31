@@ -137,6 +137,8 @@ export type DashboardSnapshot = {
   activeTextSettingId: string | null;
   activeTextEditorTitle: string;
   activeTextSettingTitle: string;
+  /** Where to find the value ("" for most settings). */
+  activeTextSettingHelp: string;
   activeTextSettingValue: string;
   activeTextSettingInputKind: "text" | "email" | "password";
   secondaryTextSettingId: string | null;
@@ -1204,6 +1206,7 @@ class DashboardController {
       activeTextSettingId: primaryTextSetting?.id ?? null,
       activeTextEditorTitle: this.activeTextEditorTitle,
       activeTextSettingTitle: primaryTextSetting?.editorTitle ?? "",
+      activeTextSettingHelp: primaryTextSetting?.editorHelp ?? "",
       activeTextSettingValue: primaryTextSetting?.get() ?? "",
       activeTextSettingInputKind: primaryTextSetting?.inputKind ?? "text",
       secondaryTextSettingId: secondaryTextSetting?.id ?? null,

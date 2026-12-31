@@ -1,5 +1,5 @@
 import type { MediaBrowseItem, MediaBrowserApp, MediaBrowserBridge } from "./media-types";
-import { SPOTIFY_APP_NAME, type SpotifyPlayer } from "./spotify-player";
+import { songRequest, SPOTIFY_APP_NAME, type SpotifyPlayer } from "./spotify-player";
 import type { SpotifyClient, SpotifyItem, SpotifyPlayRequest } from "./spotify-web-api";
 
 const ROOT_ROWS: MediaBrowseItem[] = [
@@ -8,7 +8,11 @@ const ROOT_ROWS: MediaBrowseItem[] = [
   { mediaId: "liked", title: "Liked Songs", subtitle: "", browsable: true, playable: true },
   { mediaId: "albums", title: "Albums", subtitle: "", browsable: true, playable: false },
   { mediaId: "artists", title: "Artists", subtitle: "", browsable: true, playable: false },
+  { mediaId: "podcasts", title: "Podcasts", subtitle: "", browsable: true, playable: false },
 ];
+
+/** A browse row; a track's or episode's carries the item itself. */
+export type SpotifyLibraryRow = MediaBrowseItem & { item?: SpotifyItem };
 
 /** Separates a track's URI from the context it plays in ("" for none, "liked" for Liked Songs). */
 const TRACK_CONTEXT_SEPARATOR = "|";
@@ -26,9 +30,10 @@ export type SpotifyLibraryDeps = {
 /**
  * The signed-in user's Spotify library as a browse tree (Web API):
  *
- *   root -> recent | playlists | liked | albums | artists
+ *   root -> recent | playlists | liked | albums | artists | podcasts
  *   playlist:<id>, album:<id>   -> tracks (browsable and playable)
  *   artist:<id>                 -> albums
+ *   show:<id>                   -> episodes
  *   track:<uri>|<context>       -> plays the track within its context
  *
  * Only playlists the user owns or collaborates on can list their tracks
@@ -58,7 +63,7 @@ export class SpotifyLibrary implements MediaBrowserBridge {
     return Promise.resolve("root");
   }
 
-  async browse(parentId: string): Promise<MediaBrowseItem[]> {
+  async browse(parentId: string): Promise<SpotifyLibraryRow[]> {
     if (!this.connected) throw new Error("Not connected");
     const generation = this.generation;
     const rows = await this.list(parentId);
@@ -86,21 +91,22 @@ export class SpotifyLibrary implements MediaBrowserBridge {
       case "playlist":
       case "album":
       case "artist":
+      case "show":
         return id ? { contextUri: `spotify:${kind}:${id}` } : null;
       case "track": {
         const separator = id.lastIndexOf(TRACK_CONTEXT_SEPARATOR);
         const uri = separator < 0 ? id : id.slice(0, separator);
         const context = separator < 0 ? "" : id.slice(separator + 1);
         if (!uri) return null;
-        if (context === "liked") return { contextUri: this.likedContextUri(), offsetUri: uri };
-        return context ? { contextUri: context, offsetUri: uri } : { uris: [uri] };
+        return songRequest(uri, context === "liked" ? this.likedContextUri() : context);
       }
       default:
         return null;
     }
   }
 
-  private async list(parentId: string): Promise<MediaBrowseItem[]> {
+  /** One level of the tree, without connect's single-browser bookkeeping. */
+  async list(parentId: string): Promise<SpotifyLibraryRow[]> {
     const client = this.deps.client;
     if (parentId === "root") return ROOT_ROWS;
     if (parentId === "recent") {
@@ -134,10 +140,20 @@ export class SpotifyLibrary implements MediaBrowserBridge {
         playable: true,
       }));
     }
+    if (parentId === "podcasts") {
+      return (await client.savedShows()).map((show) => ({
+        mediaId: `show:${show.id}`,
+        title: show.name,
+        subtitle: show.publisher,
+        browsable: true,
+        playable: true,
+      }));
+    }
     const [kind, ...rest] = parentId.split(":");
     const id = rest.join(":");
     if (kind === "playlist") return (await client.playlistItems(id)).map((item) => trackRow(item, `spotify:playlist:${id}`));
     if (kind === "album") return (await client.albumTracks(id)).map((item) => trackRow(item, `spotify:album:${id}`));
+    if (kind === "show") return (await client.showEpisodes(id)).map((item) => trackRow(item, `spotify:show:${id}`));
     if (kind === "artist") return (await client.artistAlbums(id)).map(albumRow);
     throw new Error(`Unknown Spotify library item: ${parentId}`);
   }
@@ -147,16 +163,17 @@ export class SpotifyLibrary implements MediaBrowserBridge {
   }
 }
 
-function trackRow(item: SpotifyItem, contextUri: string): MediaBrowseItem {
+export function trackRow(item: SpotifyItem, contextUri: string): SpotifyLibraryRow {
   return {
     mediaId: `track:${item.uri}${contextUri ? `${TRACK_CONTEXT_SEPARATOR}${contextUri}` : ""}`,
     title: item.name,
     subtitle: item.artists,
     browsable: false,
     playable: true,
+    item,
   };
 }
 
-function albumRow(album: { id: string; name: string; artists: string }): MediaBrowseItem {
+export function albumRow(album: { id: string; name: string; artists: string }): MediaBrowseItem {
   return { mediaId: `album:${album.id}`, title: album.name, subtitle: album.artists, browsable: true, playable: true };
 }

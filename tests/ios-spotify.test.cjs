@@ -2,111 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const ts = require('typescript');
-
-function load(file, modules = {}, globals = {}) {
-  const sandbox = { exports: {}, console, JSON, Promise, Date, Math, setTimeout, clearTimeout, require: id => {
-    if (!(id in modules)) throw new Error(`Unstubbed import: ${id}`);
-    return modules[id];
-  }, ...globals };
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  }).outputText, sandbox);
-  return sandbox.exports;
-}
-
-const CLIENT_ID = '0123456789abcdef0123456789abcdef';
-
-/** Values from the sandbox carry its own Array/Object prototypes; compare their plain JSON form. */
-const plain = value => JSON.parse(JSON.stringify(value));
-
-/** settings-store stand-in: synchronous change notifications. */
-function fakeSettings(initial = {}) {
-  const values = new Map(Object.entries(initial));
-  const listeners = new Set();
-  return {
-    values,
-    getStringSetting: (key, fallback) => (values.has(key) ? values.get(key) : fallback),
-    setStringSetting: (key, value) => { values.set(key, value); for (const listener of listeners) listener(key); },
-    onSettingsStoreChanged: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-  };
-}
-
-/** Manual timers: run() fires everything due, in order. */
-function fakeTimers() {
-  let now = 1_000_000; let nextId = 1;
-  const pending = new Map();
-  return {
-    now: () => now,
-    setTimeout: (fn, delay) => { const id = nextId++; pending.set(id, { fn, at: now + (delay || 0) }); return id; },
-    clearTimeout: id => pending.delete(id),
-    advance(ms) {
-      now += ms;
-      for (const [id, timer] of [...pending].sort((a, b) => a[1].at - b[1].at)) {
-        if (timer.at <= now && pending.has(id)) { pending.delete(id); timer.fn(); }
-      }
-    },
-    delays: () => [...pending.values()].map(timer => timer.at - now),
-  };
-}
-
-/**
- * Spotify's endpoints as a route table: "METHOD /path" -> response or function(call).
- * Records every call with its parsed URL, headers and body.
- */
-function fakeFetch(routes) {
-  const calls = [];
-  const fetch = async (url, init) => {
-    const parsed = new URL(url);
-    const call = { url, method: init.method, path: parsed.pathname.replace('/v1', ''), query: Object.fromEntries(parsed.searchParams),
-      headers: init.headers, body: init.body };
-    calls.push(call);
-    let route = routes[`${init.method} ${call.path}`];
-    if (typeof route === 'function') route = route(call);
-    if (Array.isArray(route)) route = route.length > 1 ? route.shift() : route[0];
-    const { status = 200, body = '' } = route ?? { status: 404, body: '{"error":{"status":404,"message":"no route"}}' };
-    return { status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) };
-  };
-  return { fetch, calls };
-}
-
-function loadSpotify({ settings = fakeSettings(), timers = null } = {}) {
-  const globals = timers ? { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout } : {};
-  const types = load('app/native/media-types.ts');
-  const api = load('app/native/spotify-web-api.ts', {}, globals);
-  const auth = load('app/native/spotify-auth.ts', { './settings-store': settings, './spotify-web-api': api }, globals);
-  const player = load('app/native/spotify-player.ts', { './media-types': types, './spotify-web-api': api }, globals);
-  const library = load('app/native/spotify-library.ts', { './spotify-player': player }, globals);
-  const service = load('app/native/spotify-service.ts', {
-    './settings-store': settings, './spotify-auth': auth, './spotify-library': library, './spotify-player': player, './spotify-web-api': api,
-  }, globals);
-  return { types, api, auth, player, library, service, settings };
-}
-
-function signedIn(extra = {}) {
-  return fakeSettings({
-    'music.spotify.clientId': CLIENT_ID,
-    'music.spotify.account': JSON.stringify({ clientId: CLIENT_ID, accessToken: 'access-1', refreshToken: 'refresh-1',
-      expiresAtMs: 9e15, userId: 'jim', displayName: 'Jim', product: 'premium', ...extra }),
-  });
-}
-
-const tokens = { accessToken: async force => (force ? 'fresh' : 'stale') };
-
-function track(id, extra = {}) {
-  return { type: 'track', uri: `spotify:track:${id}`, name: `Song ${id}`, duration_ms: 200_000,
-    artists: [{ name: 'Band' }, { name: 'Guest' }], album: { name: 'Record', images: [
-      { url: 'https://i.scdn.co/640', width: 640, height: 640 },
-      { url: 'https://i.scdn.co/300', width: 300, height: 300 },
-      { url: 'https://i.scdn.co/64', width: 64, height: 64 }] }, ...extra };
-}
-
-function playbackBody(extra = {}) {
-  return { device: { id: 'phone', name: "Jim's iPhone", type: 'Smartphone', is_active: true, volume_percent: 70, supports_volume: false },
-    is_playing: true, progress_ms: 30_000, shuffle_state: false, repeat_state: 'off', context: { uri: 'spotify:playlist:p1' },
-    item: track('a'), currently_playing_type: 'track', actions: { disallows: { resuming: true } }, ...extra };
-}
+const { CLIENT_ID, fakeFetch, fakeSettings, fakeTimers, load, loadSpotify, plain, playbackBody, signedIn, tokens, track } = require('./helpers/spotify.cjs');
 
 test('the Web API client parses playback, retries a 401 with a fresh token and names player errors', async () => {
   const { api } = loadSpotify();
@@ -388,7 +284,7 @@ test('the library tree lists owned playlists as browsable and plays tracks withi
     isSignedIn: () => true, userId: () => 'jim' });
   const [app] = library.listBrowsableApps();
   assert.equal(await library.connect(app), 'root');
-  assert.deepEqual(plain((await library.browse('root')).map(row => row.title)), ['Recently played', 'Playlists', 'Liked Songs', 'Albums', 'Artists']);
+  assert.deepEqual(plain((await library.browse('root')).map(row => row.title)), ['Recently played', 'Playlists', 'Liked Songs', 'Albums', 'Artists', 'Podcasts']);
   const playlists = await library.browse('playlists');
   assert.deepEqual(plain(playlists.map(row => [row.title, row.browsable, row.subtitle])),
     [['Mine', true, ''], ['Theirs', false, 'Spotify'], ['Collab', true, '']]);
@@ -531,4 +427,18 @@ test('the assistant offers Spotify search-and-play once signed in and refreshes 
   assert.deepEqual(plain(searches), [['discovery', 'album'], ['x', 'track']]);
   assert.equal((await tool.handler({ query: 'fail' })).error, 'No device');
   assert.equal((await tool.handler({ query: '  ' })).ok, false);
+});
+
+test('the README gives the redirect URI the app listens on', () => {
+  const { auth } = loadSpotify();
+  assert.ok(fs.readFileSync(path.join(__dirname, '../README.md'), 'utf8').includes(`\`${auth.SPOTIFY_REDIRECT_URI}\``));
+});
+
+test('a song from an artist page plays by itself, since Spotify starts only albums and playlists at a song', () => {
+  const { player, library } = loadSpotify();
+  assert.deepEqual(plain(player.songRequest('spotify:track:a', 'spotify:artist:x')), { uris: ['spotify:track:a'] });
+  assert.deepEqual(plain(player.songRequest('spotify:track:a', '')), { uris: ['spotify:track:a'] });
+  const browse = new library.SpotifyLibrary({ client: {}, packageName: 'x', player: {}, isSignedIn: () => true, userId: () => 'jim' });
+  assert.deepEqual(plain(browse.playRequest('track:spotify:track:a|liked')), { contextUri: 'spotify:user:jim:collection', offsetUri: 'spotify:track:a' });
+  assert.deepEqual(plain(browse.playRequest('track:spotify:track:a|spotify:album:b')), { contextUri: 'spotify:album:b', offsetUri: 'spotify:track:a' });
 });

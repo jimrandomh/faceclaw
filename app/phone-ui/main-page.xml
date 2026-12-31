@@ -137,6 +137,7 @@
                 </GridLayout>
                 <ScrollView>
                     <StackLayout>
+                        <Label text="{{ activeTextSettingHelp }}" textWrap="true" visibility="{{ activeTextSettingHelpVisibility }}" />
                         <!-- Per-field labels only matter with two fields; a single-field
                              edit's field title is the same string as the editor title. -->
                         <Label text="{{ activeTextSettingTitle }}" visibility="{{ secondaryTextSettingVisibility }}" />

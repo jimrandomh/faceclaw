@@ -2,7 +2,7 @@
  * Spotify Web API over HTTPS with the signed-in user's token: the player
  * (what is playing on any of the user's Spotify Connect devices, and control
  * of it), the user's library, and search, normalized into the small shapes
- * the Music app uses. No NativeScript imports, so the Node tests drive it with
+ * the Music and Spotify apps use. No NativeScript imports, so the Node tests drive it with
  * a fake fetch.
  *
  * Every personal client ID is a development-mode app, which since February
@@ -53,6 +53,12 @@ export type SpotifyItem = {
   album: string;
   durationMs: number;
   images: SpotifyImage[];
+  /** The track's album page; "" when the API leaves it out (album track listings) and for an episode. */
+  albumId: string;
+  /** The track's artist pages, in credit order; empty for an episode. */
+  artistRefs: SpotifyArtist[];
+  /** The episode's show page; "" for a track. */
+  showId: string;
 };
 
 export type SpotifyDevice = {
@@ -103,6 +109,8 @@ export type SpotifyPlaylist = {
 export type SpotifyAlbum = { id: string; uri: string; name: string; artists: string };
 
 export type SpotifyArtist = { id: string; uri: string; name: string };
+
+export type SpotifyShow = { id: string; uri: string; name: string; publisher: string };
 
 /** A played track and the context it played from ("" when none). */
 export type SpotifyPlayed = { item: SpotifyItem; contextUri: string };
@@ -176,6 +184,15 @@ export class SpotifyClient {
     await this.request("POST", "/me/player/previous");
   }
 
+  async seek(positionMs: number): Promise<void> {
+    await this.request("PUT", "/me/player/seek", { query: { position_ms: Math.max(0, Math.round(positionMs)) } });
+  }
+
+  /** Play a track or episode right after the current one (behind others queued this way). */
+  async addToQueue(uri: string): Promise<void> {
+    await this.request("POST", "/me/player/queue", { query: { uri } });
+  }
+
   async setShuffle(on: boolean): Promise<void> {
     await this.request("PUT", "/me/player/shuffle", { query: { state: on } });
   }
@@ -223,6 +240,11 @@ export class SpotifyClient {
       (raw) => asArray(raw?.items).map((entry: any) => parseItem(entry?.item ?? entry?.track)));
   }
 
+  /** Append to a playlist the user owns or collaborates on. */
+  async addToPlaylist(playlistId: string, uris: string[]): Promise<void> {
+    await this.request("POST", `/playlists/${encodeURIComponent(playlistId)}/items`, { body: { uris } });
+  }
+
   savedTracks(): Promise<SpotifyItem[]> {
     return this.collect("/me/tracks", { limit: 50 }, (raw) => asArray(raw?.items).map((entry: any) => parseItem(entry?.track)));
   }
@@ -233,6 +255,16 @@ export class SpotifyClient {
 
   albumTracks(albumId: string): Promise<SpotifyItem[]> {
     return this.collect(`/albums/${encodeURIComponent(albumId)}/tracks`, { limit: 50 }, (raw) => asArray(raw?.items).map(parseItem));
+  }
+
+  savedShows(): Promise<SpotifyShow[]> {
+    return this.collect("/me/shows", { limit: 50 }, (raw) => asArray(raw?.items).map((entry: any) => parseShow(entry?.show)));
+  }
+
+  /** A show's episodes, newest first; a long-running show's older ones are left out. */
+  showEpisodes(showId: string): Promise<SpotifyItem[]> {
+    return this.collect(`/shows/${encodeURIComponent(showId)}/episodes`, { limit: 50 }, (raw) => asArray(raw?.items).map(parseItem),
+      undefined, 100);
   }
 
   followedArtists(): Promise<SpotifyArtist[]> {
@@ -360,9 +392,12 @@ function apiError(status: number, body: string): SpotifyApiError {
     case "PREMIUM_REQUIRED":
       return new SpotifyApiError("Controlling Spotify playback needs Spotify Premium.", status, reason);
   }
-  if (status === 401) return new SpotifyApiError("Spotify no longer accepts this sign-in. Sign in again from the Music app menu.", status, reason);
+  if (status === 401) return new SpotifyApiError("Spotify no longer accepts this sign-in. Sign in again.", status, reason);
   if (status === 403 && /registered|developer dashboard/i.test(message)) {
     return new SpotifyApiError("This Spotify account isn't on the client ID's user list (Developer Dashboard > User Management).", status, reason);
+  }
+  if (status === 403 && /scope/i.test(message)) {
+    return new SpotifyApiError("This sign-in doesn't allow that yet. Sign out of Spotify and in again.", status, reason);
   }
   if (status === 429) return new SpotifyApiError("Spotify is limiting requests; try again in a minute.", status, reason);
   return new SpotifyApiError(message ? `Spotify: ${message}` : `Spotify error (HTTP ${status}).`, status, reason);
@@ -396,6 +431,9 @@ export function parseItem(raw: any): SpotifyItem | null {
       album: show,
       durationMs: num(raw.duration_ms, -1),
       images: parseImages(raw.images?.length ? raw.images : raw.show?.images),
+      albumId: "",
+      artistRefs: [],
+      showId: str(raw.show?.id),
     };
   }
   return {
@@ -406,6 +444,9 @@ export function parseItem(raw: any): SpotifyItem | null {
     album: str(raw.album?.name),
     durationMs: num(raw.duration_ms, -1),
     images: parseImages(raw.album?.images),
+    albumId: str(raw.album?.id),
+    artistRefs: asArray(raw.artists).map(parseArtist).filter(isPresent),
+    showId: "",
   };
 }
 
@@ -445,6 +486,11 @@ function parseAlbum(raw: any): SpotifyAlbum | null {
 function parseArtist(raw: any): SpotifyArtist | null {
   if (!raw || typeof raw !== "object" || !raw.id) return null;
   return { id: str(raw.id), uri: str(raw.uri) || `spotify:artist:${raw.id}`, name: str(raw.name) };
+}
+
+function parseShow(raw: any): SpotifyShow | null {
+  if (!raw || typeof raw !== "object" || !raw.id) return null;
+  return { id: str(raw.id), uri: str(raw.uri) || `spotify:show:${raw.id}`, name: str(raw.name), publisher: str(raw.publisher) };
 }
 
 function parseImages(raw: any): SpotifyImage[] {

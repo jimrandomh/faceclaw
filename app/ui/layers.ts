@@ -218,6 +218,11 @@ export class LayerStack {
     }
   }
 
+  /** The layer input goes to. */
+  get top(): Layer {
+    return this.layers[this.layers.length - 1]!;
+  }
+
   /** Whether the top layer matches (without popping it). */
   topMatches(predicate: (layer: Layer) => boolean): boolean {
     return this.layers.length > 1 && predicate(this.layers[this.layers.length - 1]!);

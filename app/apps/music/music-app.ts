@@ -1,8 +1,8 @@
-import { getDefaultMediumFont, getDefaultSmallFont } from "../../graphics/ui-fonts";
+import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { wrapText, truncateText } from "../../graphics/textwrap";
 import { clamp } from "../../util/numeric-util";
-import { directionalFallback, GESTURE_CLICK, GESTURE_DOUBLE_CLICK, GESTURE_SCROLL_DOWN, GESTURE_SCROLL_UP, type InputEvent, isDirectionalInput } from "../../ui/gestures";
+import { directionalFallback, GESTURE_CLICK, type InputEvent, isDirectionalInput } from "../../ui/gestures";
 import { MenuLayer, drawSubmenuIndicator } from "../../ui/menu";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { centeredTextY, lineStep, tightRowHeight } from "../../ui/metrics";
@@ -10,9 +10,11 @@ import { mediaControllerBridge, type MediaControllerState, type MediaQueueItem }
 import { mediaBrowserBridge, type MediaBrowserApp } from "../../native/media-browser";
 import { spotifyService } from "../../native/spotify";
 import { MediaBrowseLayer } from "./media-browse";
+import { formatMediaTime } from "./media-time";
 import { MusicSettingsLayer } from "./music-settings";
 import { metadataLineBudget, metadataLines, nowPlayingHeader, TITLE_GAP } from "./now-playing-layout";
 import { spotifyMenuItem } from "./spotify-menu";
+import { VolumeModalLayer } from "./volume-modal";
 import { Layer, type LayerContext, type PaintBelow } from "../../ui/layers";
 import { createInProcessWindow, YieldAtRootLayer, type InProcessAppOptions, type InProcessWindow } from "../../ui/shell/in-process-window";
 import type { Viewport } from "../../ui/viewport";
@@ -326,7 +328,7 @@ class MusicAppLayer implements Layer {
         else if (action.kind === "browse") this.openBrowse(ctx);
         else if (action.kind === "custom") await mediaControllerBridge.sendCustomAction?.(action.action);
         else if (action.kind === "volume") {
-          ctx.stack.push(new VolumeModalLayer(mediaControllerBridge.getMediaVolumePercent()));
+          ctx.stack.push(new VolumeModalLayer(mediaControllerBridge));
         } else if (action.kind === "playlist") {
           const activeIndex = queue.findIndex((item) => item.active);
           if (activeIndex >= 0) this.queueMenu.select(activeIndex);
@@ -455,60 +457,6 @@ class MusicAppLayer implements Layer {
   }
 }
 
-/** Centered volume control overlay; scroll gestures adjust a 0..100 target by two. */
-class VolumeModalLayer implements Layer {
-  private volume: number;
-
-  constructor(initialVolume: number) {
-    this.volume = clamp(initialVolume, 0, 100);
-  }
-
-  paint(ctx: LayerContext, paintBelow: PaintBelow): GrayImage {
-    const image = paintBelow();
-    const small = getDefaultSmallFont();
-    const medium = getDefaultMediumFont();
-    const { width, height } = ctx.stack.getBaseSize();
-    const boxWidth = 340;
-    const boxHeight = 150;
-    const x = ((width - boxWidth) / 2) | 0;
-    const y = ((height - boxHeight) / 2) | 0;
-
-    image.fillRoundedRect(x, y, boxWidth, boxHeight, 1, 8);
-    image.drawRoundedRect(x, y, boxWidth, boxHeight, 95, 8);
-    image.drawText(small, x + 18, y + 14, "Media volume", 180);
-
-    const value = `${this.volume} / 100`;
-    const valueX = x + (((boxWidth - medium.measureText(value)) / 2) | 0);
-    image.drawText(medium, valueX, y + 45, value, 245);
-
-    const barX = x + 28;
-    const barY = y + 83;
-    const barWidth = boxWidth - 56;
-    image.drawRect(barX, barY, barWidth, 9, 65);
-    image.fillRect(barX + 1, barY + 1, Math.round((barWidth - 2) * this.volume / 100), 7, 175);
-
-    const hint = `${GESTURE_SCROLL_UP} +2   ${GESTURE_SCROLL_DOWN} -2   ${GESTURE_DOUBLE_CLICK} done`;
-    const hintX = x + (((boxWidth - small.measureText(hint)) / 2) | 0);
-    image.drawText(small, hintX, y + 116, hint, 120);
-    return image;
-  }
-
-  handleInput(event: InputEvent, ctx: LayerContext): void {
-    if (event.type === "scroll-up") {
-      this.adjust(2);
-    } else if (event.type === "scroll-down") {
-      this.adjust(-2);
-    } else if (event.type === "double-click") {
-      ctx.stack.pop();
-    }
-  }
-
-  private adjust(delta: number): void {
-    this.volume = clamp(this.volume + delta, 0, 100);
-    mediaControllerBridge.setMediaVolumePercent(this.volume);
-  }
-}
-
 /** Let back leave the playlist column before the root wrapper yields to the shell. */
 class MusicRootLayer implements Layer {
   readonly acceptsDirectional = true;
@@ -623,15 +571,4 @@ function paintListToBottomEdge<T>(
  */
 function progressTimeY(font: UiFont, barY: number): number {
   return barY - PROGRESS_TIME_GAP - font.ascent;
-}
-
-function formatMediaTime(milliseconds: number): string {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1_000));
-  const seconds = totalSeconds % 60;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  const minutes = totalMinutes % 60;
-  const hours = Math.floor(totalMinutes / 60);
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-    : `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
