@@ -84,6 +84,15 @@ test('vowel marks stay with their letter and do not break the join', () => {
   assert.deepEqual(visualLine('لَا').map(({ codePoint, marks, length }) => [codePoint, marks, length]), [[0xfefb, [0x064e], 3]]);
 });
 
+test('Quranic marks stay with their letter too', () => {
+  // A small high sukun (U+06E1) between seen and meem: seen is medial, meem final.
+  assert.equal(forms('بِسۡمِ'), 'fe91 feb4 fee2');
+  const marks = [[0x0610, 0x061a], [0x064b, 0x065f], [0x0670, 0x0670], [0x06d6, 0x06dc], [0x06df, 0x06e4], [0x06e7, 0x06e8], [0x06ea, 0x06ed]];
+  for (const [first, last] of marks) for (let mark = first; mark <= last; mark++) {
+    assert.equal(forms(`ب${String.fromCodePoint(mark)}ب`), 'fe91 fe90', mark.toString(16));
+  }
+});
+
 test('Farsi runs from right to left, numbers inside it from left to right', () => {
   assert.equal(shown('کتاب خوب!'), `!${reversed('کتاب خوب')}`);
   assert.equal(shown('ساعت ۱۰:۳۰ شد'), `${reversed('شد')} ۱۰:۳۰ ${reversed('ساعت')}`);
