@@ -34,10 +34,11 @@ test('hostCommand keeps scripts portable across login shells', () => {
   assert.equal(tmux.hostCommand('echo hi'), "exec /bin/sh -c 'echo hi'");
   assert.throws(() => tmux.hostCommand("echo 'hi'"));
   assert.throws(() => tmux.hostCommand('echo \\\\'));
-  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5')]) {
+  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5'), tmux.endCommand('%12')]) {
     assert.match(command, /^exec \/bin\/sh -c '[^']*'$/);
   }
   assert.throws(() => tmux.viewerCommand('work'));
+  assert.throws(() => tmux.endCommand('%1; kill-server'));
   assert.throws(() => tmux.launchCommand('rm -rf ~; echo $HOME'));
 });
 
@@ -172,6 +173,12 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
     assert.match(launched, /^%\d+$/);
     await waitFor(() => control.state().sessions.some((s) => s.socket === launched), 'launched pane in listing');
 
+    // Ending a pane takes its session along; one already gone counts as ended.
+    await control.endSession(launched);
+    await waitFor(() => !control.state().sessions.some((s) => s.socket === launched), 'ended pane out of the listing');
+    await control.endSession(launched);
+    assert.deepEqual(control.state().sessions.map((s) => s.socket), ['%0']);
+
     // View the original pane.
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });
     clients.push(view);
@@ -253,6 +260,14 @@ test('launching into a host with no tmux server, then viewing the new pane', { s
     await waitFor(() => control.state().sessions.some((s) => s.socket === pane), 'launched pane in listing');
     // The server our launch started gives its panes a UTF-8 locale.
     assert.match(tm('show-environment', '-g', 'LANG').stdout, /^LANG=.*utf-?8/i);
+
+    // Ending the only session ends the server, and the next one counts its panes from the start
+    // again: the new session must not be taken for the one that ended.
+    const { pid } = control.state().sessions[0];
+    await control.endSession(pane);
+    assert.deepEqual(control.state().sessions, [], 'gone as soon as it ended, not with the next listing');
+    assert.equal(await control.launchSession('shell'), pane);
+    await waitFor(() => control.state().sessions.some((s) => s.socket === pane && s.pid !== pid), 'the new session in the listing');
 
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });
     clients.push(view);

@@ -46,6 +46,18 @@ test('any-kind parsing and host labels', () => {
   assert.equal(connections.connectionStringHostLabel('g2mirror://tok@laptop'), 'laptop');
 });
 
+test('a name of the user\'s own comes before the host\'s, and an unknown icon is dropped', () => {
+  const base = { url: 'ssh://user@example.local', serverName: 'example', enabled: true, hostKeys: [] };
+  connections.saveConnections([{ id: 'a', ...base, name: 'Study', icon: 'laptop' }, { id: 'b', ...base, name: '', icon: 'toaster' }]);
+  const [named, plain] = connections.loadConnections();
+  assert.equal(connections.connectionDisplayName(named), 'Study');
+  assert.equal(named.icon, 'laptop');
+  assert.equal(connections.connectionDisplayName(plain), 'example');
+  assert.equal('icon' in plain, false);
+  connections.updateConnection('a', { name: '' });
+  assert.equal(connections.connectionDisplayName(connections.loadConnections()[0]), 'example');
+});
+
 test('stored connections keep pinned host keys', () => {
   connections.saveConnections([{ id: 'c1', url: 'ssh://jim@laptop', serverName: null, enabled: true, hostKeys: ['AAAA'] }]);
   connections.updateConnection('c1', { hostKeys: ['AAAA', 'BBBB'] });

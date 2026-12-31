@@ -39,7 +39,7 @@ function fakeImageModule() {
 
 // Runs the real worker against the shell's message protocol, stubbing only what
 // sits behind it: the websocket client, the display and the menu host.
-function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } = {}) {
+function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, endSession = null } = {}) {
   const replies = [], clients = [], frames = [], menus = [];
   const global = { postMessage: (message) => replies.push(message) };
 
@@ -52,6 +52,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
       this.requests = [];
       this.listeners = { state: [], bell: [], activity: [] };
       this.statusText = 'Connected.';
+      if (endSession) this.endSession = endSession;
       clients.push(this);
     }
     state() { return { phase: this.stopped ? 'idle' : this.attached ? 'attached' : 'connected', readonly: this.readonly, status: this.statusText, serverName: 'host', sessions: sessions.map((title) => ({ socket: title, title, cwdHint: '' })) }; }
@@ -104,10 +105,10 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
     },
     '../../graphics/glyph-wire': { prepareFrameDraws: () => null },
     '../../graphics/ui-fonts': {
-      getDefaultSmallFont: () => font,
+      getDefaultSmallFont: () => font, getDefaultMediumFont: () => font,
       getTerminalFontConfig: () => ({ font: terminalFont, cellWidth: 6, cellHeight: 12 }),
     },
-    '../../graphics/icons': { TERMINAL_ICON_GLYPHS: ['1', '2', '3'] },
+    '../../graphics/icons': { renderIcon: () => null, TERMINAL_ICON_GLYPHS: ['1', '2', '3'] },
     '../../native/frame-timings': {
       startFrame: () => 1, finishFrame() {}, logFrame() {},
       span: (_frame, _name, run) => run(), runWithFrame: (_frame, run) => run(),
@@ -131,13 +132,14 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
       terminalAutoReconnectSetting: setting(false),
       terminalDisplayLayoutSetting: setting('default'),
       terminalLaunchPresetsSetting: setting(presets),
+      terminalConnectionNameSetting: setting(''),
       terminalNewConnectionSetting: setting(''),
       terminalSshPasswordSetting: setting(''),
       terminalWakeOnBellSetting: setting(bellWake),
     },
     '../../ui/font-picker': { terminalFontPickerMenuItem() {} },
     './connections': {
-      TERMINAL_CONNECTIONS_KEY: 'terminal.connections',
+      TERMINAL_CONNECTIONS_KEY: 'terminal.connections', CONNECTION_ICONS: ['monitor'],
       connectionDisplayName: (config) => config.id,
       loadConnections: () => [{ id: 'c1', url: 'ok', serverName: 'host', enabled: true }],
       parseConnectionString: () => ({ host: 'host' }),
@@ -147,7 +149,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true } =
     },
     '@xterm/headless': require('@xterm/headless'),
     '../../ui/menu': { drawSubmenuIndicator() {}, submenuItem: (label, onSelect) => ({ label, onSelect }) },
-    '../../ui/window-menu': { WindowMenu: FakeWindowMenu, WindowMenuLayer: class {} },
+    '../../ui/window-menu': { WindowMenu: FakeWindowMenu, WindowMenuLayer: class { constructor(title, items) { Object.assign(this, { title, items }); } } },
     '../../ui/shell/geometry': { appViewportSize: () => MAX },
   });
   load('app/apps/terminal/terminal-app.worker.ts');
@@ -511,6 +513,64 @@ test('the window menu leads with Open in new window only while a session is sele
   assert.deepEqual(t.menuLabels().slice(0, 2), ['Open in new window', 'Settings']);
 });
 
+// Picks "End session" in the open menu, then `answer` on the page it asks on.
+function endSessionFromMenu(t, answer) {
+  const menu = t.menus.find((candidate) => candidate.isOpen());
+  const pages = [];
+  const stack = { push: (page) => pages.push(page), pop: () => pages.pop(), clearToBase: () => menu.close() };
+  menu.opened.find((item) => item.label === 'End session').onSelect({ stack });
+  assert.equal(pages[0].title, 'End vim?');
+  pages[0].items.find((item) => item.label === answer).onSelect({ stack });
+}
+
+test('ending a session asks first, and takes its row away before the host has caught up', async () => {
+  const ended = [];
+  const t = terminal({ endSession: async (socket) => { ended.push(socket); } });
+  t.openWindow(HUB, MIN);
+  t.selectFirstSession();
+  t.openMenu();
+  endSessionFromMenu(t, 'Cancel');
+  assert.deepEqual(ended, []);
+  endSessionFromMenu(t, 'End');
+  await tick();
+  t.send({ type: 'render', windowId: HUB, focused: true });
+  assert.deepEqual(ended, ['vim']);
+  assert.ok(!t.lastFrame().texts.some((text) => text.includes('vim')));
+});
+
+test('a session that could not be ended comes back, with the reason on the status line', async () => {
+  const t = terminal({ endSession: async () => { throw new Error('no server running'); } });
+  t.openWindow(HUB, MIN);
+  t.selectFirstSession();
+  t.openMenu();
+  endSessionFromMenu(t, 'End');
+  await tick();
+  t.send({ type: 'render', windowId: HUB, focused: true });
+  assert.ok(t.lastFrame().texts.some((text) => text.includes('vim')));
+  assert.match(t.lastFrame().texts.join(' '), /Could not end the session: .*no server running/);
+});
+
+test('ending the session on show goes back to the list it was opened from', async () => {
+  const ended = [];
+  const t = terminal({ endSession: async (socket) => { ended.push(socket); } });
+  t.openWindow(HUB, MIN);
+  t.selectFirstSession();
+  t.input('click');
+  t.answerHeight(MAX);
+  t.clearReplies();
+  t.openMenu();
+  endSessionFromMenu(t, 'End');
+  assert.deepEqual(t.repliesOf('set-height-mode').map((reply) => reply.heightMode), ['min']);
+  await tick();
+  assert.deepEqual(ended, ['vim']);
+});
+
+test('a host that cannot end sessions has no End session', () => {
+  const t = hubShowingList();
+  t.openMenu();
+  assert.ok(!t.menuLabels().includes('End session'));
+});
+
 test('Open in new window on a selected session opens a window and leaves the list up', async () => {
   const t = hubShowingList();
   t.openMenu();
@@ -569,6 +629,19 @@ test('a session in its own window keeps its plain menu and double-tap yields foc
   t.closeMenu();
   t.input('double-click', windowId);
   assert.deepEqual(t.repliesOf('yield-focus').map((reply) => reply.windowId), [windowId]);
+});
+
+test('waking on a bell leaves the highlight where the session that rang now is', () => {
+  const t = hubShowingList();
+  const highlighted = () => {
+    t.send({ type: 'render', windowId: HUB, focused: true });
+    return t.lastFrame().texts.find((text) => text.startsWith('['));
+  };
+  assert.equal(highlighted(), '[vim]');
+  t.send({ type: 'screen', on: false });
+  t.clients[0].listeners.bell.forEach((listener) => listener('top', Date.now() + 1000));
+  t.send({ type: 'screen', on: true });
+  assert.equal(highlighted(), '[top]');
 });
 
 test('a bell still finds the window while the hub is showing a session', () => {

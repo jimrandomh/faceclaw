@@ -34,6 +34,8 @@ export interface TerminalClient {
   stop(): void;
   listSessions(): void;
   launchSession(preset: string): Promise<string>;
+  /** End what runs in a session. Only tmux hosts can: g2mirror's protocol has no message for it. */
+  endSession?(socket: string): Promise<void>;
   connectSession(socket: string): void;
   disconnectSession(): void;
   view(): void;
