@@ -1,3 +1,4 @@
+import { formatClockTime } from "../ui/clock-format";
 import { startOfLocalDay } from "./health-types";
 import { nextBucketStart } from "./health-derive";
 
@@ -175,3 +176,12 @@ export function formatAge(atMs: number, nowMs: number): string {
   return weekday(atMs);
 }
 
+/** Data older than this says so. */
+const STALE_MS = 5 * 60_000;
+
+/** When the data is from, once that is a while ago; "" while it is current. */
+export function readingTime(snapshot: HealthSnapshot, nowMs: number): string {
+  if (nowMs - snapshot.readAtMs < STALE_MS) return "";
+  const time = formatClockTime(new Date(snapshot.readAtMs));
+  return snapshot.readAtMs >= startOfLocalDay(nowMs) ? time : `${formatAge(snapshot.readAtMs, nowMs)} ${time}`;
+}

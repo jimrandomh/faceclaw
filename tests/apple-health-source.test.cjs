@@ -164,4 +164,6 @@ test('the Glanceboard card follows the same data', (t) => {
   assert.equal(card.summary.calories, 600);
   assert.equal(card.summary.sleep.totalSec, 7.25 * 3600);
   assert.equal(card.summary.spo2.avg, 97);
+  assert.equal(card.from, '', 'just read');
+  assert.match(snapshotCard(p.source, NOW + 6 * MINUTE).from, /^From \d+:\d\d/, 'the time of the reading once that is old');
 });

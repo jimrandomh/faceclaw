@@ -1,7 +1,7 @@
 import type { HealthCardData } from "./health-card";
 import type { MetricSummary } from "./health-derive";
 import type { HealthPhase, HealthSource } from "./health-source";
-import { isEmptySnapshot, lastOf, type VitalKind } from "./health-snapshot";
+import { isEmptySnapshot, lastOf, readingTime, type VitalKind } from "./health-snapshot";
 
 const SECOND_MS = 1_000;
 const NOT_SET_UP: readonly HealthPhase[] = ["ask", "asking", "open-phone", "unsupported"];
@@ -19,8 +19,10 @@ export function snapshotCard(source: HealthSource, nowMs: number): HealthCardDat
   const steps = lastOf(snapshot.steps.days);
   const rings = lastOf(snapshot.rings);
   const night = lastOf(snapshot.sleep);
+  const from = readingTime(snapshot, nowMs);
   return {
     kind: "live",
+    from: from && `From ${from}`,
     summary: {
       steps: Math.round(steps ?? 0),
       calories: Math.round(rings?.move.value ?? 0),

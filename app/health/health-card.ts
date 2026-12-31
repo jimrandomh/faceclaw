@@ -6,7 +6,7 @@ import { formatDuration, type DailySummary, type MetricSummary } from "./health-
 export type HealthCardSummary = Pick<DailySummary, "steps" | "calories" | "heartRate" | "hrv" | "spo2"> & { sleep: { totalSec: number } | null };
 
 export type HealthCardData =
-  | { kind: "live"; summary: HealthCardSummary; hasSteps: boolean; hasCalories: boolean }
+  | { kind: "live"; summary: HealthCardSummary; hasSteps: boolean; hasCalories: boolean; /** "From 11:20" once the reading is old. */ from?: string }
   | { kind: "fixture" | "empty" | "error" | "setup" };
 
 /**
@@ -16,7 +16,7 @@ export type HealthCardData =
  */
 export function drawHealthCard(image: GrayImage, data: HealthCardData, small: UiFont, medium: UiFont, pad: number): void {
   image.drawText(small, pad, pad, "Health", 180);
-  const today = "Today";
+  const today = (data.kind === "live" && data.from) || "Today";
   image.drawText(small, image.width - pad - small.measureText(today), pad, today, 130);
 
   const top = pad + small.lineHeight + 6;
