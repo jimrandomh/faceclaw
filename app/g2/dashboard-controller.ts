@@ -3121,7 +3121,7 @@ class DashboardController {
     if (notification && shouldPopUpNewNotification(notification.packageName)) {
       this.notificationPopups.post(notificationKey, notificationPopupDelayMs(notification));
     }
-    this.requestShellRender();
+    if (shell.showsNotifications()) this.requestShellRender();
   }
 
   private handleAndroidNotificationRemoved(notificationKey: string): void {
@@ -3133,7 +3133,7 @@ class DashboardController {
     } catch (error) {
       this.appendLog(`closing a removed notification's popup failed: ${this.formatError(error)}`);
     }
-    this.requestShellRender();
+    if (shell.showsNotifications()) this.requestShellRender();
   }
 
   /** A posted notification waited out its popup delay: show it, if it is still there. */

@@ -245,6 +245,7 @@ test('controller filters before waking or opening a popup, and still refreshes t
       wake: () => { wakes++; return true; },
       openNotificationModal: () => popups++,
       notificationRemoved: (key) => removed.push(key),
+      showsNotifications: () => true,
     },
   });
   // Popup delays run when the test says so.
