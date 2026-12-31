@@ -30,6 +30,20 @@ interface SessionLink {
      */
     fun beginConnect(address: String, background: Boolean): Boolean = false
 
+    /**
+     * Whether the platform itself keeps a requested connection pending until the device shows
+     * up, even while the app is suspended, and wakes the app when it lands (CoreBluetooth). The
+     * session then leaves one pending between its own attempts ([requestConnect]): a phone that
+     * suspends the app during a backoff would otherwise have nothing left to wake it.
+     */
+    fun holdsPendingConnects(): Boolean = false
+
+    /**
+     * Leave a connection to [address] pending until it lands or [disconnect]. Returns at once,
+     * from any thread. Only meaningful where [holdsPendingConnects].
+     */
+    fun requestConnect(address: String) {}
+
     /** Whether a connection to [address] is up (not merely pending). */
     fun isConnected(address: String): Boolean = false
 

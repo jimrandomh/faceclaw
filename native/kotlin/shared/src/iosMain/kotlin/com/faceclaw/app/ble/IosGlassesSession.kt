@@ -56,7 +56,7 @@ class IosGlassesSession internal constructor(
 ) {
     /** Production constructor: CoreBluetooth link + main-queue host. Addresses are peripheral identifiers. */
     constructor(rightAddress: String, leftAddress: String, ringAddress: String) : this(
-        IosBleCentral(),
+        IosBleCentral(IosProtocolPlatform, restores = true),
         rightAddress,
         leftAddress,
         ringAddress,

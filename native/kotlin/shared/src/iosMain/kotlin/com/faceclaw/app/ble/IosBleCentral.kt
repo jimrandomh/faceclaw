@@ -9,6 +9,8 @@ import platform.CoreBluetooth.CBAdvertisementDataLocalNameKey
 import platform.CoreBluetooth.CBAdvertisementDataManufacturerDataKey
 import platform.CoreBluetooth.CBCentralManager
 import platform.CoreBluetooth.CBCentralManagerDelegateProtocol
+import platform.CoreBluetooth.CBCentralManagerOptionRestoreIdentifierKey
+import platform.CoreBluetooth.CBCentralManagerRestoredStatePeripheralsKey
 import platform.CoreBluetooth.CBCentralManagerScanOptionAllowDuplicatesKey
 import platform.CoreBluetooth.CBCharacteristic
 import platform.CoreBluetooth.CBCharacteristicPropertyIndicate
@@ -70,19 +72,44 @@ private val UUID_STRING = Regex("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[
  *
  * Locking: [cond] (non-reentrant) guards all peer state. It is never held across a
  * dispatch_sync or a listener callback.
+ *
+ * With [restores], iOS keeps this central's connections, pending ones included, when it ends the
+ * app to free memory, and starts the app again in the background when one of them has news. That
+ * takes one CBCentralManager under one name for the life of the process, so such centrals share
+ * [RestoredManager]: the newest has it, and an older one can no longer touch the connections.
  */
-class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform) : SessionLink, StockLink {
+class IosBleCentral internal constructor(
+    private val platform: ProtocolPlatform,
+    private val restores: Boolean,
+) : SessionLink, StockLink {
+    constructor(platform: ProtocolPlatform = IosProtocolPlatform) : this(platform, restores = false)
+
     companion object {
         const val TAG = "FaceclawBle"
         const val ADVERTISEMENT_CACHE = 512
         private const val READY_TIMEOUT_MS = 30_000
         /** Reattaching to a link the system holds completes at once; discovery reads the system's cached table. */
         private const val RELEASE_ATTACH_TIMEOUT_MS = 2_000
+        /**
+         * A connect wait this far past its deadline slept through it: iOS had the app suspended.
+         * The delegate callback that woke the app may still be on its way, so wait a little
+         * longer rather than cancel the connection it reports.
+         */
+        private const val SUSPENDED_GAP_MS = 1_000L
+        private const val RESUME_GRACE_MS = 1_500L
         private val G2_SERVICES = listOf(BleProtocol.PROTOCOL_SERVICE_UUID, BleProtocol.RENDER_SERVICE_UUID)
         /** What Even glasses have: a G2's services, or a G1's on g1v0. */
         private val GLASSES_SERVICES = G2_SERVICES + G1Ble.SERVICE_UUID
         private const val DEFAULT_ATT_MTU = 23
         private const val MAX_ATT_MTU = 517
+        private const val RESTORE_IDENTIFIER = "com.faceclaw.glasses-session"
+    }
+
+    /** The manager iOS restores by name. [manager] and [owner] are only touched on [queue]. */
+    private object RestoredManager {
+        val queue = dispatch_queue_create("com.faceclaw.ble.session", null)
+        var manager: CBCentralManager? = null
+        var owner: IosBleCentral? = null
     }
 
     private class Peer(val peripheral: CBPeripheral) {
@@ -102,11 +129,17 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         var reportedConnected = false
         /** [releaseFromPeer] is asking the device to hang up: its connection events are not reported. */
         var releasing = false
+        /** [requestConnect] wants a connection left pending; until it lands, [disconnect] or a connect timeout. */
+        var standingDial = false
+        /** iOS brought this connection back with the app: it may be up already, without a callback to come. */
+        var restored = false
+        /** The central before this one may have cancelled this connection, and the end of it is still to be reported. */
+        var inherited = false
     }
 
     private class Advertisement(var name: String, var manufacturerDataHex: String)
 
-    private val queue = dispatch_queue_create("com.faceclaw.ble", null)
+    private val queue = if (restores) RestoredManager.queue else dispatch_queue_create("com.faceclaw.ble", null)
     private val cond: ProtocolCondition = platform.createCondition()
     private val peers = HashMap<String, Peer>()
     private val advertisements = LinkedHashMap<String, Advertisement>()
@@ -193,8 +226,25 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
             }
             return
         }
-        central = CBCentralManager(delegate = delegate, queue = queue)
+        if (restores) takeRestoredManager() else central = CBCentralManager(delegate = delegate, queue = queue)
     }
+
+    private fun takeRestoredManager() = dispatch_sync(queue) {
+        RestoredManager.owner = this
+        val existing = RestoredManager.manager
+        if (existing != null) {
+            existing.delegate = delegate
+            central = existing
+            onStateUpdated(existing)
+        } else {
+            // onRestored comes first, then the state, both on [queue] once this block is done.
+            val options = mapOf<Any?, Any?>(CBCentralManagerOptionRestoreIdentifierKey to RESTORE_IDENTIFIER)
+            central = CBCentralManager(delegate = delegate, queue = queue, options = options).also { RestoredManager.manager = it }
+        }
+    }
+
+    /** On [queue]: whether the connections are still this central's to end. */
+    private fun ownsConnections(): Boolean = !restores || RestoredManager.owner === this
 
     /**
      * Registers the scan/state listener and creates the central if needed, so a listener that
@@ -268,28 +318,17 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
             log("connect $identifier: peripheral not found")
             return false
         }
-        val requiresAncs = cond.withLock {
-            if (peer.connected || peer.connectPending) {
-                log("connect $identifier: already connecting or connected")
-                return peer.connected
-            }
-            peer.characteristics.clear()
-            peer.failure = null
-            peer.connectPending = true
-            peer.reportedConnected = false
-            peer.requiresAncs || (pendingAncs[identifier] ?: false)
-        }
-        dispatch_sync(queue) {
-            val manager = central ?: return@dispatch_sync
-            manager.connectPeripheral(
-                peer.peripheral,
-                if (requiresAncs) mapOf(CBConnectPeripheralOptionRequiresANCS to true) else null,
-            )
-        }
+        // Joins a connection [requestConnect] left pending, which may have landed already.
+        dispatch_sync(queue) { dial(peer) }
         val connected = cond.withLock {
+            var waitUntil = deadline
             while (peer.connectPending) {
-                val left = deadline - platform.elapsedRealtimeMs()
-                if (left <= 0) break
+                val left = waitUntil - platform.elapsedRealtimeMs()
+                if (left <= 0) {
+                    if (waitUntil != deadline || -left < SUSPENDED_GAP_MS) break
+                    waitUntil = platform.elapsedRealtimeMs() + RESUME_GRACE_MS
+                    continue
+                }
                 cond.awaitMs(left)
             }
             val ok = peer.connected
@@ -298,9 +337,49 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         }
         if (!connected) {
             log("connect $identifier failed: " + (cond.withLock { peer.failure } ?: "timeout"))
-            dispatch_sync(queue) { central?.cancelPeripheralConnection(peer.peripheral) }
+            dispatch_sync(queue) {
+                cond.withLock { peer.standingDial = false }
+                central?.cancelPeripheralConnection(peer.peripheral)
+            }
         }
         return connected
+    }
+
+    override fun holdsPendingConnects(): Boolean = true
+
+    override fun requestConnect(address: String) {
+        val peer = cond.withLock { peers[address.uppercase()] } ?: return
+        dispatch_async(queue) {
+            if (closed || bluetoothState != CBManagerStatePoweredOn) return@dispatch_async
+            cond.withLock { peer.standingDial = !peer.connected }
+            dial(peer)
+        }
+    }
+
+    /** On [queue]: ask CoreBluetooth to connect, unless it already is or was asked. The request never times out. */
+    private fun dial(peer: Peer) {
+        val manager = central ?: return
+        val requiresAncs = cond.withLock {
+            if (peer.connected || peer.connectPending) return
+            peer.characteristics.clear()
+            peer.failure = null
+            peer.connectPending = true
+            peer.reportedConnected = false
+            peer.requiresAncs || (pendingAncs[peer.identifier] ?: false)
+        }
+        val restored = cond.withLock { peer.restored.also { peer.restored = false } }
+        if (restored && peer.peripheral.state == CBPeripheralStateConnected) {
+            onConnected(peer.peripheral)
+            return
+        }
+        connectPeripheral(manager, peer, requiresAncs)
+    }
+
+    private fun connectPeripheral(manager: CBCentralManager, peer: Peer, requiresAncs: Boolean) {
+        manager.connectPeripheral(
+            peer.peripheral,
+            if (requiresAncs) mapOf(CBConnectPeripheralOptionRequiresANCS to true) else null,
+        )
     }
 
     private fun findOrDiscover(identifier: String, deadline: Long): Peer? {
@@ -549,8 +628,13 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
 
     override fun disconnect(address: String) {
         val peer = cond.withLock { peers[address.uppercase()] } ?: return
-        dispatch_sync(queue) {
-            if (peer.peripheral.state != CBPeripheralStateDisconnected) central?.cancelPeripheralConnection(peer.peripheral)
+        // Never dispatch_sync here. The session tears down holding its lock, sometimes from a
+        // notification on this very queue (a battery reply saying the glasses left the case),
+        // which would crash; from its worker it could deadlock with a notification waiting for
+        // that lock. Later calls still follow the cancel: the queue is serial.
+        dispatch_async(queue) {
+            cond.withLock { peer.standingDial = false }
+            if (ownsConnections() && peer.peripheral.state != CBPeripheralStateDisconnected) central?.cancelPeripheralConnection(peer.peripheral)
         }
         failPeer(peer, "Disconnected", notifyListeners = false)
     }
@@ -560,6 +644,7 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         scanRequested = false
         val all = cond.withLock { peers.values.toList() }
         dispatch_sync(queue) {
+            if (!ownsConnections()) return@dispatch_sync
             central?.stopScan()
             for (peer in all) if (peer.peripheral.state != CBPeripheralStateDisconnected) central?.cancelPeripheralConnection(peer.peripheral)
         }
@@ -579,7 +664,10 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         return cond.withLock {
             peers.getOrPut(identifier) {
                 peripheral.delegate = delegate
-                Peer(peripheral).also { it.requiresAncs = pendingAncs[identifier] ?: false }
+                Peer(peripheral).also {
+                    it.requiresAncs = pendingAncs[identifier] ?: false
+                    it.inherited = restores && peripheral.state != CBPeripheralStateDisconnected
+                }
             }
         }
     }
@@ -611,6 +699,19 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
     private fun log(message: String) = PlatformLog.i(TAG, message)
 
     // ----- delegate callbacks (BLE queue) ----------------------------------------------------
+
+    /** iOS started the app again and hands back the connections it kept meanwhile. Holding on to them keeps them. */
+    private fun onRestored(state: Map<Any?, *>) {
+        val kept = (state[CBCentralManagerRestoredStatePeripheralsKey] as? List<*>)?.mapNotNull { it as? CBPeripheral } ?: return
+        for (peripheral in kept) {
+            val peer = remember(peripheral)
+            cond.withLock {
+                peer.restored = true
+                peer.inherited = false
+            }
+        }
+        log("restored ${kept.size} connections")
+    }
 
     private fun onStateUpdated(manager: CBCentralManager) {
         val state = manager.state
@@ -655,6 +756,7 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         val report = cond.withLock {
             peer.connected = true
             peer.connectPending = false
+            peer.standingDial = false
             peer.failure = null
             // A reattach made only to ask the device to hang up is not a connection the session has.
             peer.reportedConnected = !peer.releasing
@@ -668,8 +770,21 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
         val peer = remember(peripheral)
         // The hang-up releaseFromPeer asked for arrives as a remote disconnect: neither an error nor news.
         val requested = cond.withLock { peer.releasing }
+        val endsEarlierUse = cond.withLock {
+            (peer.inherited && error == null && peer.connectPending && !requested).also { peer.inherited = false }
+        }
+        val manager = central
+        if (endsEarlierUse && manager != null) {
+            // The central before this one hung up; the connection asked for since went with it.
+            connectPeripheral(manager, peer, cond.withLock { peer.requiresAncs })
+            return
+        }
         if (error != null && !requested) ConnectionCounters.increment("ble.ios-disconnect-error." + error.code)
         failPeer(peer, error?.localizedDescription ?: "Disconnected", notifyListeners = !requested)
+        // This may be the end of the link [disconnect] cancelled, arriving after requestConnect
+        // already dialed again; CoreBluetooth may have dropped that request with it. Once only.
+        val redial = cond.withLock { peer.standingDial.also { peer.standingDial = false } }
+        if (redial && !closed && bluetoothState == CBManagerStatePoweredOn) dial(peer)
     }
 
     private fun onServicesDiscovered(peripheral: CBPeripheral, error: NSError?) {
@@ -746,6 +861,8 @@ class IosBleCentral(private val platform: ProtocolPlatform = IosProtocolPlatform
 
     private class Delegate(private val owner: IosBleCentral) : NSObject(), CBCentralManagerDelegateProtocol, CBPeripheralDelegateProtocol {
         override fun centralManagerDidUpdateState(central: CBCentralManager) = owner.onStateUpdated(central)
+
+        override fun centralManager(central: CBCentralManager, willRestoreState: Map<Any?, *>) = owner.onRestored(willRestoreState)
 
         override fun centralManager(central: CBCentralManager, didDiscoverPeripheral: CBPeripheral, advertisementData: Map<Any?, *>, RSSI: NSNumber) =
             owner.onDiscovered(didDiscoverPeripheral, advertisementData, RSSI)

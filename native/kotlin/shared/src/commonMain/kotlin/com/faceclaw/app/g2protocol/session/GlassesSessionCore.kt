@@ -324,6 +324,8 @@ class GlassesSessionCore(
     internal var reconnectAfterMs = 0L
     // Failed connects/sessions since the last stable session; indexes RECONNECT_BACKOFF_MS.
     internal var consecutiveReconnects = 0
+    /** The scheduled attempt only waits for the arms to show up: start it as soon as both are connected. */
+    internal var reconnectOnceArmsUp = false
     internal var ringReconnectAfterMs = 0L
     internal var lastAckAtMs = 0L
     internal var lastIncomingAtMs = 0L
@@ -2633,7 +2635,14 @@ class GlassesSessionCore(
                 displayedFingerprint = ""
                 if (lostSession && !reconnectHalted) {
                     scheduleReconnectLocked(true)
+                    // A link that keeps dropping right after connecting still backs off.
+                    keepArmsDialedLocked(cutBackoff = now() - lastSessionReadyAtMs >= ConnectionOptions.STABLE_SESSION_MS)
                 }
+            } else if (isG2 && !sessionReady && reconnectOnceArmsUp
+                    && link.isConnected(rightAddress) && link.isConnected(leftAddress)) {
+                // The pending connections landed: that was all the backoff was waiting for.
+                reconnectOnceArmsUp = false
+                reconnectAfterMs = now()
             }
         }
         interruptibleSleep.interrupt()
@@ -2648,6 +2657,7 @@ class GlassesSessionCore(
 
     internal fun connectLoopOnce() {
         monitor.withLock {
+            reconnectOnceArmsUp = false
             // TS treats a wear snapshot as per-transport and forgets it on a
             // reconnect; forget ours too, or the new session's first report
             // (the CFW query reply) is deduped away and TS never relearns it.
@@ -2750,10 +2760,15 @@ class GlassesSessionCore(
                     handleTransportFailure(
                         t.side + " arm not found",
                         "Can't reach the " + t.side + " arm of the glasses. It may be connected to"
-                            + " another device, or be off or out of range."
+                            + " another device, or be off or out of range.",
+                        waitForArms = true
                     )
                 } else {
-                    handleTransportFailure("glasses not found", "Can't find the glasses. They may be off or out of range.")
+                    handleTransportFailure(
+                        "glasses not found",
+                        "Can't find the glasses. They may be off or out of range.",
+                        waitForArms = true
+                    )
                 }
             } else {
                 handleTransportFailure("connect failed")

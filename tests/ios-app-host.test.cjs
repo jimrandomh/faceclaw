@@ -216,6 +216,8 @@ test('settings-driven repaint runs after font cache invalidation, regardless of 
 test('iOS bandwidth footer toggles live, polls only in foreground and resets its rate window on resume', () => {
   const views = [], intervals = new Map(), appEvents = new Map(), settingListeners = new Set();
   let enabled = false, atMs = 0, totals = { messages: 0, bytes: 0, frames: 0 }, nextId = 0;
+  const connects = [];
+  let addressError = 'no test devices';
   class View {
     events = new Map(); children = [];
     constructor() { views.push(this); }
@@ -243,19 +245,22 @@ test('iOS bandwidth footer toggles live, polls only in foreground and resets its
     '@nativescript/core': core,
     '../apps/launcher': { launcherEntries: () => [] },
     '../apps/all-apps': { ALL_APPS: [] },
-    '../g2/ios-preview-controller': { IosPreviewController: class { resume() {} pause() {} } },
+    '../g2/ios-preview-controller': { IosPreviewController: class { resume() {} pause() {} connect(fromBackground) { connects.push(fromBackground); } } },
+    '../native/ios-bluetooth': { BLE_STATE_POWERED_ON: 5, iosBluetooth: () => ({ onEvent() {} }) },
     './phone-gestures': { PhoneGestureRecognizer: class { cancel() {} } },
     './ble-bandwidth-meter': require('../.test-build/app/phone-ui/ble-bandwidth-meter.js'),
     '../native/ble-traffic': { sampleBleTraffic: () => totals },
     '../ui/dashboard-settings': { phoneInputStyleSetting: { get: () => 'watch' }, showBleBandwidthSetting: { get: () => enabled },
       onAnySettingChanged: fn => { settingListeners.add(fn); return () => settingListeners.delete(fn); } },
     '../g2/device-addresses': { loadDeviceAddresses: () => ({}) },
-    '../g2/ios-peripheral-identity': { deviceAddressError: () => 'no test devices' },
+    '../g2/ios-peripheral-identity': { deviceAddressError: () => addressError },
     './onboarding-state': { isPreviewOnlyMode: () => false },
     '../g2/reconnect-policy': { isAutoReconnectSuppressed: () => false },
   };
   modules['./keyboard-input-view-model'] = load('app/phone-ui/keyboard-input-view-model.ts', { require: id => modules[id] });
   modules['./remote-controls-view-model'] = load('app/phone-ui/remote-controls-view-model.ts', { require: id => modules[id] });
+  modules['../g2/ios-glasses-connection'] = load('app/g2/ios-glasses-connection.ts', { require: id =>
+    modules[id] ?? modules[id.replace('./', '../g2/')] ?? modules[id.replace('../phone-ui/', './')] });
   const { createMainPage } = load('app/phone-ui/main-page.ios.ts', {
     require: id => modules[id] ?? {}, Date: { now: () => atMs },
     NSNotificationCenter: { defaultCenter: { addObserverForNameObjectQueueUsingBlock: () => ({}), removeObserver() {} } },
@@ -276,6 +281,9 @@ test('iOS bandwidth footer toggles live, polls only in foreground and resets its
   appEvents.get('resume')(); assert.equal(intervals.size, 1); assert.doesNotMatch(footer.text, /fps/);
   enabled = false; for (const fn of settingListeners) fn(); assert.equal(footer.visibility, 'collapse'); assert.equal(intervals.size, 0);
   page.events.get('unloaded')(); assert.equal(appEvents.size, 0); assert.equal(settingListeners.size, 0);
+  assert.deepEqual(connects, [], 'no devices to dial');
+  addressError = null;
+  page.events.get('loaded')(); assert.deepEqual(connects, [false]);
 });
 
 test('iOS configures an in-process surface before submitting constructor-triggered frames', async () => {

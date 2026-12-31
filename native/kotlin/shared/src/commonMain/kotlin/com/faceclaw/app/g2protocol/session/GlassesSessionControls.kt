@@ -432,9 +432,14 @@ internal fun GlassesSessionCore.haltReconnectLocked(reason: String) {
 
 /**
  * Tear the session down and schedule a reconnect. [displayStatus], when given, replaces the
- * generic "Reconnecting after <reason>" status line.
+ * generic "Reconnecting after <reason>" status line. [waitForArms] marks a failure to reach the
+ * glasses: the next attempt then starts early if a pending connection finds both arms.
  */
-internal fun GlassesSessionCore.handleTransportFailure(reason: String?, displayStatus: String? = null) {
+internal fun GlassesSessionCore.handleTransportFailure(
+    reason: String?,
+    displayStatus: String? = null,
+    waitForArms: Boolean = false,
+) {
     logError("Transport failure: $reason")
     ConnectionCounters.increment("g2.failure." + ConnectionCounters.slug(reason ?: "unknown"))
     val retryDelayMs: Long
@@ -457,6 +462,7 @@ internal fun GlassesSessionCore.handleTransportFailure(reason: String?, displayS
         retryDelayMs = scheduleReconnectLocked(sessionWasReady)
         link.disconnect(rightAddress)
         link.disconnect(leftAddress)
+        keepArmsDialedLocked(cutBackoff = waitForArms)
     }
     logLine("reconnect attempt in " + retryDelayMs + "ms")
     if (!userDisconnectRequested) {
@@ -503,7 +509,21 @@ internal fun GlassesSessionCore.scheduleReconnectLocked(sessionWasReady: Boolean
     return delayMs
 }
 
+/**
+ * Between attempts, leave both arms' connections pending with the OS where it can hold them
+ * ([SessionLink.holdsPendingConnects]), so glasses that come back while iOS has the app suspended
+ * wake it. [cutBackoff] also starts the next attempt as soon as both have landed; not for a
+ * failure that connected glasses would only repeat.
+ */
+internal fun GlassesSessionCore.keepArmsDialedLocked(cutBackoff: Boolean) {
+    if (!isG2 || !running || userDisconnectRequested || !link.holdsPendingConnects()) return
+    reconnectOnceArmsUp = cutBackoff
+    link.requestConnect(rightAddress)
+    link.requestConnect(leftAddress)
+}
+
 internal fun GlassesSessionCore.resetSessionStateLocked() {
+    reconnectOnceArmsUp = false
     ringBattery = -1
     ringCharging = -1
     headUpSwitch = -1
