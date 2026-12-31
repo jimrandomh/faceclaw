@@ -714,12 +714,8 @@ export class FaceclawVoiceControlBridge {
    */
   private createCloudClient(options: PushToTalkOptions): CloudSttClient | null {
     const client: CloudSttClient | null = createCloudSttClient(options, {
-      onTranscript: (event: CloudSttTranscriptEvent) => {
-        if (this.cloudClient === client) {
-          this.unsettledText = !event.isFinal && this.captureHolders.has("continuous") ? event.text : "";
-        }
-        this.emitTranscript(event.text, event.isFinal, event);
-      },
+      onTranscript: (event: CloudSttTranscriptEvent) =>
+        this.emitTranscript(event.text, event.isFinal, event),
       onStatus: (status: string) => this.setStatus(status),
       onError: (message: string) => {
         this.setStatus(message);
@@ -927,6 +923,8 @@ export class FaceclawVoiceControlBridge {
   }
 
   private emitTranscript(text: string, isFinal: boolean, metadata?: CloudSttTranscriptEvent): void {
+    // Only a cloud client's words come with metadata, and none after it is stopped.
+    if (metadata) this.unsettledText = !isFinal && this.captureHolders.has("continuous") ? text : "";
     // "My voice only": a rejected session's final transcript is emptied so
     // nothing downstream (assistant, dictation) acts on another speaker's
     // words. The verification verdict is posted before the final, and cloud
