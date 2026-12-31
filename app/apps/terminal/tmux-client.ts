@@ -38,7 +38,7 @@
  * makes scrollback paging exact; before that it assumes
  * the history hasn't hit its limit since the snapshot.
  */
-import type { G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, TerminalDataListener } from "./terminal-client";
+import type { ClaudeOptions, G2MirrorHistoryReply, G2MirrorPhase, G2MirrorSession, G2MirrorState, TerminalDataListener } from "./terminal-client";
 
 export const TMUX_MIN_VERSION: [number, number] = [3, 2];
 
@@ -80,7 +80,7 @@ export type TmuxClientOptions = {
 
 const POLL_INTERVAL_S = 2;
 const BELL_HOOK_INDEX = 7091;
-const LAUNCH_TIMEOUT_MS = 15_000;
+const HOST_COMMAND_TIMEOUT_MS = 15_000;
 const SUBMIT_DELAY_MS = 150;
 // send-keys -H takes one argument per byte; keep command lines modest.
 const SEND_KEYS_CHUNK_BYTES = 256;
@@ -200,9 +200,78 @@ export function launchCommand(preset: string): string {
   if (command && !SAFE_LAUNCH_COMMAND.test(command)) {
     throw new Error(`Launch preset "${preset}" has characters that can't be passed to tmux.`);
   }
+  return newSessionCommand(command ? ` "${command}"` : "");
+}
+
+/** `args` go on the end of tmux's new-session, quoted for /bin/sh; `prepare` runs before it. */
+function newSessionCommand(args: string, prepare = ":"): string {
   return hostCommand(
-    `${locateTmux()}; ${utf8Locale()}; exec "$T" -u new-session -d -P -F "FACECLAW-LAUNCHED #{pane_id} #{session_id}"${command ? ` "${command}"` : ""}`,
+    `${locateTmux()}; ${prepare}; ${utf8Locale()}; exec "$T" -u new-session -d -P -F "FACECLAW-LAUNCHED #{pane_id} #{session_id}"${args}`,
   );
+}
+
+/** Where Claude Code's installers put it. */
+const CLAUDE_CANDIDATES = [
+  '"$HOME/.local/bin/claude"',
+  '"$HOME/.claude/local/claude"',
+  "/opt/homebrew/bin/claude",
+  "/usr/local/bin/claude",
+];
+/**
+ * Where it starts unless told otherwise. It asks whether to trust a folder and
+ * remembers the answer, except for the home folder, where it asks every time.
+ */
+const CLAUDE_DEFAULT_FOLDER = "Claude";
+/** How long the session of a Claude Code that failed to start stays, to show why. */
+const CLAUDE_FAILURE_SHOWN_S = 20;
+/** Names the window (tmux then stops renaming it after the running command). */
+const CLAUDE_WINDOW_NAME = "claude";
+/** Characters that need no quoting beyond the double quotes the folder goes in. */
+const SAFE_FOLDER = /^[A-Za-z0-9 ._/+:=@%,-]+$/;
+
+/**
+ * Sets C to the quoted path of the Claude Code binary: PATH as the exec shell
+ * sees it, then the usual install locations (its installer leaves PATH to the
+ * user, so no shell need have it), then PATH as an interactive login shell sees
+ * it. Sets I to the options that make $SHELL one, which csh won't take together.
+ */
+function locateClaude(): string {
+  return [
+    'case "$SHELL" in *csh) I=-ic; W="which claude";; *) I=-lic; W="command -v claude";; esac',
+    "C=$(command -v claude 2>/dev/null)",
+    `for c in ${CLAUDE_CANDIDATES.join(" ")}; do [ -x "$C" ] && break; C=$c; done`,
+    '[ -x "$C" ] || C=$("${SHELL:-/bin/sh}" $I "$W" 2>/dev/null </dev/null | tail -n 1)',
+    '[ -x "$C" ] || { echo FACECLAW-NO-CLAUDE; exit 127; }',
+    // Single quotes, for the login shell that runs it: the path may have a space in it.
+    'C=$(printf "\\047%s\\047" "$C")',
+  ].join("; ");
+}
+
+/** Sets D to the folder, relative ones being under the home folder. */
+function locateFolder(folder: string): string {
+  if (!folder) return `D="$HOME/${CLAUDE_DEFAULT_FOLDER}"; mkdir -p "$D" 2>/dev/null || D=$HOME`;
+  const path = folder.replace(/^~(?=\/|$)\/?/, "");
+  if (path && !SAFE_FOLDER.test(path)) {
+    throw new Error(`The folder "${folder}" has characters that can't be passed to the host.`);
+  }
+  return `D="${path.startsWith("/") ? path : `$HOME/${path}`}"; [ -d "$D" ] || { echo FACECLAW-NO-FOLDER; exit 1; }`;
+}
+
+/**
+ * New detached session running Claude Code, from an interactive login shell
+ * for the user's environment. Quitting Claude Code ends the session, shortly
+ * after if it failed: a shell left behind would take spoken words for commands.
+ */
+export function claudeCommand({ folder, skipPermissions }: ClaudeOptions): string {
+  const claude = skipPermissions ? "$C --dangerously-skip-permissions" : "$C";
+  const command = `exec \\$SHELL $I \\"${claude} || sleep ${CLAUDE_FAILURE_SHOWN_S}\\"`;
+  return newSessionCommand(` -c "$D" -n ${CLAUDE_WINDOW_NAME} "${command}"`, `${locateClaude()}; ${locateFolder(folder)}`);
+}
+
+/** Ends whatever runs in a pane, and its window and session with the last pane of each. */
+export function endCommand(paneId: string): string {
+  if (!/^%\d+$/.test(paneId)) throw new Error(`bad tmux pane id ${paneId}`);
+  return hostCommand(`${locateTmux()}; "$T" -u kill-pane -t "${paneId}" && echo FACECLAW-ENDED`);
 }
 
 // ---- parsing helpers ----
@@ -558,6 +627,30 @@ export class TmuxClient {
   }
 
   launchSession(preset: string): Promise<string> {
+    return this.launch(preset, () => launchCommand(preset));
+  }
+
+  launchClaude(options: ClaudeOptions): Promise<string> {
+    return this.launch("Claude Code", () => claudeCommand(options));
+  }
+
+  private launch(name: string, makeCommand: () => string): Promise<string> {
+    return this.runOnHost(`Launch of "${name}"`, makeCommand, /^FACECLAW-LAUNCHED (%\d+) \$\d+$/);
+  }
+
+  async endSession(paneId: string): Promise<void> {
+    // Already gone is as good as ended.
+    if (this.phase === "connected" && !this.rows.has(paneId)) return;
+    await this.runOnHost("Ending the session", () => endCommand(paneId), /^FACECLAW-ENDED()$/);
+    // Not left to the next listing, which may have a new session by the same
+    // id: tmux ends with its last session, and then counts from %0 again.
+    this.rows.delete(paneId);
+    this.sessions = this.sessions.filter((session) => session.socket !== paneId);
+    this.emitState();
+  }
+
+  /** Run a command on the host; resolves to what `done` captures from the line that says it worked. */
+  private runOnHost(what: string, makeCommand: () => string, done: RegExp): Promise<string> {
     return new Promise((resolve, reject) => {
       if (this.phase !== "connected" && this.phase !== "attached") {
         reject(new Error("Not connected to tmux."));
@@ -565,7 +658,7 @@ export class TmuxClient {
       }
       let command: string;
       try {
-        command = launchCommand(preset);
+        command = makeCommand();
       } catch (error) {
         reject(error);
         return;
@@ -573,24 +666,26 @@ export class TmuxClient {
       let settled = false;
       let channel: LineChannel | null = null;
       const errors: string[] = [];
-      const finish = (error: Error | null, paneId?: string) => {
+      const finish = (error: Error | null, result?: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         channel?.close();
         if (error) reject(error);
-        else resolve(paneId!);
+        else resolve(result!);
       };
-      const timer = setTimeout(() => finish(new Error(`Launch of "${preset}" timed out.`)), LAUNCH_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(new Error(`${what} timed out.`)), HOST_COMMAND_TIMEOUT_MS);
       channel = this.options.openChannel(command, {
         onOpen: () => {},
         onLine: (line) => {
-          const match = /^FACECLAW-LAUNCHED (%\d+) (\$\d+)$/.exec(line);
+          const match = done.exec(line);
           if (match) finish(null, match[1]);
           else if (line === "FACECLAW-NO-TMUX") finish(new Error("tmux is not installed on the host."));
+          else if (line === "FACECLAW-NO-CLAUDE") finish(new Error("Claude Code is not installed on the host."));
+          else if (line === "FACECLAW-NO-FOLDER") finish(new Error("the folder in Terminal settings does not exist on the host."));
         },
         onStderr: (line) => errors.push(line),
-        onClosed: () => finish(new Error(errors.join(" ") || `Launch of "${preset}" failed.`)),
+        onClosed: () => finish(new Error(errors.join(" ") || `${what} failed.`)),
         onFailure: (message) => finish(new Error(message)),
       });
       if (settled) channel.close();

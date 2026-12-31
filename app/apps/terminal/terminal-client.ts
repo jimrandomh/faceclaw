@@ -7,6 +7,13 @@ import type {
   TerminalDataListener,
 } from "../../native/terminal-session-types";
 
+export type ClaudeOptions = {
+  /** Folder on the host to start in: absolute, or under the home folder; "" for one of its own. */
+  folder: string;
+  /** Run without Claude Code's permission prompts. */
+  skipPermissions: boolean;
+};
+
 /**
  * What the Terminal worker needs from a session backend. G2MirrorClient (a
  * g2mirror server, directly or tunnelled over SSH) and TmuxClient (tmux
@@ -34,6 +41,10 @@ export interface TerminalClient {
   stop(): void;
   listSessions(): void;
   launchSession(preset: string): Promise<string>;
+  /** Start a session running Claude Code. Only tmux hosts can: a g2mirror server runs just its own presets. */
+  launchClaude?(options: ClaudeOptions): Promise<string>;
+  /** End what runs in a session. Only tmux hosts can: g2mirror's protocol has no message for it. */
+  endSession?(socket: string): Promise<void>;
   connectSession(socket: string): void;
   disconnectSession(): void;
   view(): void;

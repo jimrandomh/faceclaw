@@ -34,10 +34,14 @@ test('hostCommand keeps scripts portable across login shells', () => {
   assert.equal(tmux.hostCommand('echo hi'), "exec /bin/sh -c 'echo hi'");
   assert.throws(() => tmux.hostCommand("echo 'hi'"));
   assert.throws(() => tmux.hostCommand('echo \\\\'));
-  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5')]) {
+  for (const command of [tmux.pollerCommand(), tmux.viewerCommand('$3'), tmux.launchCommand('shell'), tmux.launchCommand('htop -d 5'), tmux.endCommand('%12'),
+    tmux.claudeCommand({ folder: '~/src/my app', skipPermissions: true })]) {
     assert.match(command, /^exec \/bin\/sh -c '[^']*'$/);
   }
   assert.throws(() => tmux.viewerCommand('work'));
+  assert.throws(() => tmux.endCommand('%1; kill-server'));
+  assert.throws(() => tmux.claudeCommand({ folder: '~/$(reboot)', skipPermissions: false }));
+  assert.throws(() => tmux.claudeCommand({ folder: '~/a"; reboot', skipPermissions: false }));
   assert.throws(() => tmux.launchCommand('rm -rf ~; echo $HOME'));
 });
 
@@ -172,6 +176,12 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
     assert.match(launched, /^%\d+$/);
     await waitFor(() => control.state().sessions.some((s) => s.socket === launched), 'launched pane in listing');
 
+    // Ending a pane takes its session along; one already gone counts as ended.
+    await control.endSession(launched);
+    await waitFor(() => !control.state().sessions.some((s) => s.socket === launched), 'ended pane out of the listing');
+    await control.endSession(launched);
+    assert.deepEqual(control.state().sessions.map((s) => s.socket), ['%0']);
+
     // View the original pane.
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });
     clients.push(view);
@@ -236,6 +246,84 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
   }
 });
 
+test('Claude Code starts in its folder, asks for permission unless told not to, and takes its session along', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
+  // A home folder can have a space in its path.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc claude-'));
+  // A stand-in, first on PATH: a real one must never start here.
+  const stub = path.join(dir, 'bin/claude');
+  fs.mkdirSync(path.dirname(stub));
+  fs.writeFileSync(stub, '#!/bin/sh\necho "arguments:[$*]"\necho "folder:$(basename "$PWD")"\nread line\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(dir, 'my project'));
+  const env = { ...sshLikeEnv(dir), HOME: dir, PATH: `${dir}/bin:${process.env.PATH}` };
+  const tm = (...args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
+  const run = localChannel(env);
+  let isInstalled = true;
+  const openChannel = (command, listener) =>
+    run(!isInstalled && command.includes('FACECLAW-NO-CLAUDE') ? 'echo FACECLAW-NO-CLAUDE' : command, listener);
+  const control = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: 'claude-host' });
+  const screen = (pane) => tm('capture-pane', '-p', '-t', pane).stdout;
+  try {
+    control.start();
+    await waitFor(() => control.state().phase === 'connected', 'connected');
+
+    const asking = await control.launchClaude({ folder: '~/my project', skipPermissions: false });
+    await waitFor(() => screen(asking).includes('folder:my project'), 'Claude Code in its folder');
+    assert.match(screen(asking), /arguments:\[\]/);
+    await waitFor(() => control.state().sessions.some((s) => s.socket === asking), 'its session in the listing');
+    tm('send-keys', '-t', asking, 'Enter');
+    await waitFor(() => !tm('list-panes', '-a').stdout.includes(asking), 'its session gone with it');
+
+    const skipping = await control.launchClaude({ folder: '~', skipPermissions: true });
+    await waitFor(() => screen(skipping).includes(`folder:${path.basename(dir)}`), 'Claude Code in the home folder');
+    assert.match(screen(skipping), /arguments:\[--dangerously-skip-permissions\]/);
+
+    // Its question about trusting a folder comes back every time in the home folder, so that is not the default.
+    const inOwnFolder = await control.launchClaude({ folder: '', skipPermissions: false });
+    await waitFor(() => screen(inOwnFolder).includes('folder:Claude'), 'Claude Code in a folder made for it');
+
+    await assert.rejects(control.launchClaude({ folder: 'missing', skipPermissions: false }), /folder .* does not exist/);
+    await assert.rejects(control.launchClaude({ folder: '$(reboot)', skipPermissions: false }), /characters/);
+    isInstalled = false;
+    await assert.rejects(control.launchClaude({ folder: '', skipPermissions: false }), /not installed/);
+  } finally {
+    control.stop();
+    tm('kill-server');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code starts from every kind of login shell', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
+  for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh', '/bin/csh', '/bin/tcsh', '/opt/homebrew/bin/fish'].filter((candidate) => fs.existsSync(candidate))) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc claude-'));
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.writeFileSync(path.join(dir, 'bin/claude'), '#!/bin/sh\necho "arguments:[$*]"\nread line\n', { mode: 0o755 });
+    // On the PATH of the login shell alone.
+    fs.writeFileSync(path.join(dir, '.cshrc'), `set path = ("${dir}/bin" $path)\n`);
+    for (const file of ['.zshrc', '.bash_profile', '.profile']) fs.writeFileSync(path.join(dir, file), `PATH="${dir}/bin:$PATH"\n`);
+    fs.mkdirSync(path.join(dir, '.config/fish'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.config/fish/config.fish'), `set -gx PATH "${dir}/bin" $PATH\n`);
+    const tools = path.dirname(spawnSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).stdout.trim());
+    fs.symlinkSync(path.join(tools, 'tmux'), path.join(dir, 'tmux'));
+    const env = { ...sshLikeEnv(dir), HOME: dir, ZDOTDIR: dir, SHELL: shell, PATH: `${dir}:/usr/bin:/bin` };
+    delete env.XDG_CONFIG_HOME;
+    const openChannel = localChannel(env);
+    // Never the one installed on this computer.
+    const control = new tmux.TmuxClient({ label: 'test', cols: 80, rows: 20, stateKey: '', openChannel: (command, listener) =>
+      openChannel(command.replace(/"\$HOME\/.local\/bin\/claude".*?\/usr\/local\/bin\/claude/, 'none'), listener) });
+    const tm = (...args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
+    try {
+      control.start();
+      await waitFor(() => control.state().phase === 'connected', 'connected');
+      const pane = await control.launchClaude({ folder: '', skipPermissions: true }).catch((error) => assert.fail(`${shell}: ${error.message}`));
+      await waitFor(() => tm('capture-pane', '-p', '-t', pane).stdout.includes('arguments:[--dangerously-skip-permissions]'), `Claude Code from ${shell}`);
+    } finally {
+      control.stop();
+      tm('kill-server');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('launching into a host with no tmux server, then viewing the new pane', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-tmux-'));
   const env = sshLikeEnv(dir);
@@ -253,6 +341,14 @@ test('launching into a host with no tmux server, then viewing the new pane', { s
     await waitFor(() => control.state().sessions.some((s) => s.socket === pane), 'launched pane in listing');
     // The server our launch started gives its panes a UTF-8 locale.
     assert.match(tm('show-environment', '-g', 'LANG').stdout, /^LANG=.*utf-?8/i);
+
+    // Ending the only session ends the server, and the next one counts its panes from the start
+    // again: the new session must not be taken for the one that ended.
+    const { pid } = control.state().sessions[0];
+    await control.endSession(pane);
+    assert.deepEqual(control.state().sessions, [], 'gone as soon as it ended, not with the next listing');
+    assert.equal(await control.launchSession('shell'), pane);
+    await waitFor(() => control.state().sessions.some((s) => s.socket === pane && s.pid !== pid), 'the new session in the listing');
 
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });
     clients.push(view);

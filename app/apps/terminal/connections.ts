@@ -20,6 +20,10 @@ import { getStringSetting, setStringSetting } from "../../native/settings-store"
 
 export const TERMINAL_CONNECTIONS_KEY = "terminal.connections";
 
+/** Icons a connection can carry in the Terminal's list (names in app/graphics/icons.ts); the first is the default. */
+export const CONNECTION_ICONS = ["monitor", "laptop", "server", "cloud"] as const;
+export type ConnectionIcon = (typeof CONNECTION_ICONS)[number];
+
 export type TerminalConnection = {
   /** Stable id, assigned at add time; windows and clients key off this. */
   id: string;
@@ -31,6 +35,12 @@ export type TerminalConnection = {
    * host[:port] (never the token).
    */
   serverName: string | null;
+  /** What the user calls this host, shown instead of serverName; unset or "" for none. */
+  name?: string;
+  /** Unset for the default icon. */
+  icon?: ConnectionIcon;
+  /** Run Claude Code on this host without its permission prompts. */
+  skipsClaudePermissions?: boolean;
   /** Auto-connect while the Terminal app is open. Toggled by Connect/Disconnect. */
   enabled: boolean;
   /** SSH connections: trusted host keys (SSH wire format, base64). */
@@ -143,9 +153,9 @@ export function connectionStringHostLabel(url: string): string {
   return parsed.port === defaultPort ? parsed.host : `${parsed.host}:${parsed.port}`;
 }
 
-/** Human label for a connection: cached server name, else its host[:port]. */
+/** Human label for a connection: the user's name for it, else the cached server name, else its host[:port]. */
 export function connectionDisplayName(connection: TerminalConnection): string {
-  return connection.serverName || connectionStringHostLabel(connection.url) || connection.url;
+  return connection.name || connection.serverName || connectionStringHostLabel(connection.url) || connection.url;
 }
 
 export function loadConnections(): TerminalConnection[] {
@@ -159,6 +169,9 @@ export function loadConnections(): TerminalConnection[] {
         id: String(item?.id ?? ""),
         url: String(item?.url ?? ""),
         serverName: typeof item?.serverName === "string" && item.serverName ? item.serverName : null,
+        ...(typeof item?.name === "string" && item.name ? { name: item.name } : {}),
+        ...(CONNECTION_ICONS.includes(item?.icon) ? { icon: item.icon } : {}),
+        ...(item?.skipsClaudePermissions === true ? { skipsClaudePermissions: true } : {}),
         enabled: item?.enabled !== false,
         hostKeys: Array.isArray(item?.hostKeys) ? item.hostKeys.filter((key: unknown) => typeof key === "string") : [],
       }))

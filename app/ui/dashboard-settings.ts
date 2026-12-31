@@ -1443,6 +1443,21 @@ export const terminalSshPasswordSetting = new ConfigSettingString({
 });
 
 /**
+ * Staging buffer for naming a Terminal connection: the phone's text editor
+ * types into it, and the worker stores the name on the connection when the
+ * user confirms on the glasses. Not listed in the Settings app.
+ */
+export const terminalConnectionNameSetting = new ConfigSettingString({
+  id: "terminal-connection-name",
+  label: "Connection name",
+  storageKey: "terminal.connectionNameDraft",
+  defaultValue: "",
+  editorTitle: "Connection name",
+  glassesEditTitle: "Connection name",
+  normalize: (value) => (value ?? "").replace(/[\x00-\x1f]+/g, " ").trim(),
+});
+
+/**
  * Staging buffer for the T3 Code app's Pair-environment screen: the phone
  * text editor types the `t3 pair` link into it, and the app reads it back
  * when the user confirms on the glasses. Cleared after each attempt (the link
@@ -1495,6 +1510,28 @@ export const terminalLaunchPresetsSetting = new ConfigSettingString({
     "Comma-separated names of g2mirror launch presets that can be started from the glasses. Presets are defined in the server's config; the wire protocol has no way to list them, so name them here. The default server config defines \"shell\".",
 });
 
+export const terminalClaudeButtonSetting = new ConfigSettingBoolean({
+  id: "terminal-claude-button",
+  label: "Claude Code button",
+  storageKey: "terminal.claudeButton",
+  defaultValue: false,
+  description:
+    "Show a row in the Terminal app that starts Claude Code in a new tmux session on a connected ssh:// host. Claude Code must be installed and signed in on that host.",
+});
+
+export const terminalClaudeFolderSetting = new ConfigSettingString({
+  id: "terminal-claude-folder",
+  label: "Claude folder",
+  storageKey: "terminal.claudeFolder",
+  defaultValue: "",
+  editorTitle: "Folder Claude Code starts in, such as ~/src/project",
+  glassesEditTitle: "Claude folder",
+  normalize: (value) => (value ?? "").replace(/[\x00-\x1f]+/g, "").trim(),
+  formatValue: (value) => value || "~/Claude",
+  description:
+    "Folder on the host that Claude Code starts in. Empty for ~/Claude, which is made if it is missing. In the home folder itself Claude Code asks every time whether to trust it.",
+});
+
 export const terminalAutoReconnectSetting = new ConfigSettingBoolean({
   id: "terminal-auto-reconnect",
   label: "Auto-reconnect",
@@ -1502,6 +1539,15 @@ export const terminalAutoReconnectSetting = new ConfigSettingBoolean({
   defaultValue: true,
   description:
     "While at least one Terminal window is open, automatically reconnect to the g2mirror server when the connection drops, retrying with backoff until it succeeds.",
+});
+
+export const terminalAnswerPromptsSetting = new ConfigSettingBoolean({
+  id: "terminal-answer-prompts",
+  label: "Answer prompts",
+  storageKey: "terminal.answerPrompts",
+  defaultValue: false,
+  description:
+    "While a program in a session waits for one of several choices (such as a coding agent asking for permission), scrolling moves between them and a click picks the highlighted one, instead of scrolling back.",
 });
 
 export const terminalWakeOnBellSetting = new ConfigSettingBoolean({
