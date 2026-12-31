@@ -94,7 +94,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
   const settings = new Map([['display.menuAnimationSpeed', speed], ['launcher.folders', JSON.stringify(folders)]]);
   if (order) settings.set('launcher.order', JSON.stringify(order));
   const listeners = [];
-  const state = { replayable: true, launched: [], yielded: 0, voice: 0, renders: 0, stack: null };
+  const state = { replayable: true, launched: [], yielded: 0, voice: 0, renders: 0, stack: null, focused: true };
   const store = {
     getStringSetting: (key, fallback) => settings.get(key) ?? fallback,
     setStringSetting: (key, value) => { settings.set(key, value); for (const listener of [...listeners]) listener(); },
@@ -126,7 +126,7 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     return icons.get(name);
   } };
   mocks['../../ui/shell/in-process-window'] = { createInProcessWindow: (options) => {
-    const stack = new LayerStack(options.baseLayer, { requestRender() {} }, { width: WIDTH, height: HEIGHT }, () => true);
+    const stack = new LayerStack(options.baseLayer, { requestRender() {} }, { width: WIDTH, height: HEIGHT }, () => state.focused);
     state.stack = stack;
     state.menuItems = options.menuItems;
     state.window = { windowId: options.windowId };
@@ -631,6 +631,31 @@ test('leaving the launcher, or the app going away, ends a move without a trace',
   await a.step('scroll-down', 'click');
   assert.deepEqual(a.stored('launcher.folders'), { app00: 'Box' });
   assert.equal(a.settings.get('launcher.order'), undefined);
+});
+
+test('a move ends as soon as input goes elsewhere, but not under something the shell shows over the launcher', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box', app04: 'Box' }, order: ['folder:Box'] });
+  const moves = async (label) => {
+    a.goTo(label);
+    await a.pick('Move');
+    await a.step('scroll-down');
+    a.state.focused = true;
+    a.state.window.setInputFocus(false); // a notification, say
+    assert.ok(a.grid().carried);
+    a.state.focused = false; // the app switcher, or the screen going off
+    const { renders } = a.state;
+    a.state.window.setInputFocus(false);
+    assert.equal(a.grid().carried, null);
+    assert.equal(a.state.renders, renders + 1, 'and the line about it goes');
+    a.state.window.setInputFocus(false);
+    assert.equal(a.state.renders, renders + 1);
+    a.state.focused = true;
+  };
+  await moves('App00');
+  a.goTo('Box');
+  await a.step('click');
+  await moves('App03');
+  assert.deepEqual(a.stored('launcher.order'), ['folder:Box']);
 });
 
 test('a moved app and those it passes slide: first frame the grid as it was, last frame the grid as it is', async () => {

@@ -184,6 +184,19 @@ class LauncherGridLayer implements Layer {
     this.folder?.onFocus(lastInput);
   }
 
+  /** The grid that input reaches: the open folder's, or the top one. */
+  private get activeGrid(): LauncherGrid<LauncherGridEntry> | LauncherGrid<LauncherAppCell> {
+    return this.folder?.grid ?? this.grid;
+  }
+
+  /** Put what is being moved back where it was; whether anything was. */
+  cancelMove(): boolean {
+    const grid = this.activeGrid;
+    if (!grid.carried) return false;
+    grid.cancelCarry();
+    return true;
+  }
+
   /** The top grid's cells, computed fresh from the folder state. */
   private entries(): LauncherGridEntry[] {
     const apps = this.options.apps();
@@ -291,7 +304,7 @@ class LauncherGridLayer implements Layer {
    * entries for the arrangement as a whole.
    */
   menuItems(): MenuItem[] {
-    const grid = this.folder ? this.folder.grid : this.grid;
+    const grid = this.activeGrid;
     // What is being moved has to be put down first.
     if (grid.carried) return [actionItem("Place here", () => grid.putDown()), actionItem("Cancel move", () => grid.cancelCarry())];
     const entry = grid.selectedItem;
@@ -643,6 +656,12 @@ export function createLauncherWindow(options: LauncherOptions): ShellWindow {
     created.window.receiveTextInput = accepts
       ? (text) => { if (created.stack.receiveTextInput(text)) created.requestRender(); }
       : undefined;
+  };
+  // The app switcher taking the input, or the screen going off, ends a move
+  // now: a click would no longer put it down. Something the shell shows over
+  // the launcher for a while (a notification) takes the input too, but gives it back.
+  created.window.setInputFocus = (focused) => {
+    if (!focused && !created.stack.isFocused() && gridLayer.cancelMove()) created.requestRender();
   };
   // The assistant's folder tools change the grouping from outside the window;
   // the settings broadcast is the change signal, and the fingerprint check
