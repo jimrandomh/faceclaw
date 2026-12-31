@@ -110,7 +110,6 @@ function launcher({ speed = 'normal', folders = { app03: 'AAA', app04: 'AAA', ap
     '../../ui/shell/shell': shell, './shell/shell': shell,
     '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480, isRayNeoIoConfigured: () => false },
     '../native/frame-timings': { spanCurrent: (_name, fn) => fn() },
-    '../../ui/window-menu': { WINDOW_MENU_LAYOUT: { x: 8, y: 8, width: 272 } },
     '../../ui/dashboard-settings': { onAnySettingChanged: (listener) => { listeners.push(listener); } },
   };
   const load = loader({ Date: { now: () => clock.now }, Map, Set, JSON, Math, Uint8Array }, mocks);
@@ -578,6 +577,22 @@ test('while an app in an open folder is moved, a touch anywhere is left to be th
   }
   await a.step('click');
   assert.deepEqual(a.labels(), ['App04', 'App03']);
+});
+
+test('every menu that arranges the launcher is one that tap-then-hold does not open the context menu over', async () => {
+  const a = arranger('ring', { folders: { app03: 'Box' } });
+  const { isWindowMenuLayer } = a.load('app/ui/window-menu.ts');
+  const open = async (label, ...rows) => {
+    a.goTo(label);
+    for (const row of rows) await a.pick(row);
+    assert.ok(a.stack.topMatches(isWindowMenuLayer), rows.join(' > '));
+    a.stack.clearToBase();
+  };
+  await open('Box', 'Choose apps');
+  await open('Box', 'Rename');
+  await open('App00', 'Move to folder');
+  await open('App00', 'Move to folder', 'New folder');
+  await open('App00', 'Move to folder', 'New folder', 'Travel');
 });
 
 test('a folder name can be spoken or typed, and only while one is asked for', async () => {

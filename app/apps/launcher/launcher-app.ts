@@ -8,10 +8,10 @@ import { renderIcon, type IconName } from "../../graphics/icons";
 import { GESTURE_CLICK, GESTURE_DOUBLE_CLICK, gestureHints, InputEvent } from "../../ui/gestures";
 import { iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
-import { MenuLayer, type MenuItem } from "../../ui/menu";
+import { type MenuItem } from "../../ui/menu";
 import { menuAnimationDurationMs, nextAnimationToken } from "../../ui/menu-animation-pref";
 import { type MenuBox } from "../../ui/menu-core";
-import { WINDOW_MENU_LAYOUT } from "../../ui/window-menu";
+import { WindowMenuLayer } from "../../ui/window-menu";
 import { onAnySettingChanged } from "../../ui/dashboard-settings";
 import { createInProcessWindow } from "../../ui/shell/in-process-window";
 import { shell, type ShellWindow } from "../../ui/shell/shell";
@@ -375,9 +375,7 @@ class LauncherGridLayer implements Layer {
         label: "Move to folder",
         onSelect: (ctx) => {
           ctx.stack.pop();
-          ctx.stack.push(
-            new MenuLayer("Move to folder", this.moveToFolderItems(entry.appId), WINDOW_MENU_LAYOUT),
-          );
+          ctx.stack.push(new WindowMenuLayer("Move to folder", this.moveToFolderItems(entry.appId)));
         },
       },
       ...(app?.uninstallable
@@ -386,7 +384,7 @@ class LauncherGridLayer implements Layer {
             onSelect: (ctx: LayerContext) => {
               ctx.stack.pop();
               ctx.stack.push(
-                new MenuLayer(
+                new WindowMenuLayer(
                   "Uninstall app?",
                   [
                     {
@@ -400,7 +398,6 @@ class LauncherGridLayer implements Layer {
                     },
                     { label: "Cancel", onSelect: (confirmCtx) => confirmCtx.stack.pop() },
                   ],
-                  WINDOW_MENU_LAYOUT,
                 ),
               );
             },
