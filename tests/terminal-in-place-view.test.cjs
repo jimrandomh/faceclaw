@@ -9,6 +9,8 @@ const MIN = bordered(552, 260);
 const MAX = bordered(552, 452);
 const font = { lineHeight: 12, measureText: (text) => text.length * 6, getGlyph: () => null };
 const terminalFont = { ...font, getGlyph: codePoint => ({ codePoint, bbxWidth: 6 }) };
+// Terminal settings > Answer prompts; the tests that turn it on turn it off again.
+const answerPrompts = { isOn: false, get: () => answerPrompts.isOn };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // A recording stand-in for the worker's images: enough to see what a frame shows.
@@ -19,9 +21,11 @@ function fakeImageModule() {
       this.height = height;
       this.texts = [];
       this.positions = [];
+      this.fills = [];
       return new Proxy(this, { get: (target, key) => (key in target ? target[key] : () => {}) });
     }
     drawText(_font, x, y, text) { this.texts.push(text); this.positions.push([text, x, y]); }
+    fillRect(x, y, width, height) { this.fills.push([x, y, width, height]); }
     drawGlyph(_font, glyph, x, y) {
       const row = y / terminalFont.lineHeight;
       this.texts[row] = (this.texts[row] ?? '').padEnd(x / glyph.bbxWidth) + String.fromCodePoint(glyph.codePoint);
@@ -118,7 +122,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
     },
     '../../native/active-display': {
       getActiveDisplay: () => ({
-        submitSurfaceFrame: ({ texts, positions }, surfaceId, _x, _y, width, height) => frames.push({ surfaceId, width, height, texts, positions }),
+        submitSurfaceFrame: ({ texts, positions, fills }, surfaceId, _x, _y, width, height) => frames.push({ surfaceId, width, height, texts, positions, fills }),
       }),
     },
     '../../ui/gestures': { GESTURE_DOUBLE_CLICK: 'double-tap' },
@@ -142,6 +146,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
       terminalNewConnectionSetting: setting(''),
       terminalSshPasswordSetting: setting(''),
       terminalWakeOnBellSetting: setting(bellWake),
+      terminalAnswerPromptsSetting: answerPrompts,
     },
     '../../ui/font-picker': { terminalFontPickerMenuItem() {} },
     './connections': {
@@ -161,7 +166,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
   load('app/apps/terminal/terminal-app.worker.ts');
 
   const send = (message) => global.onmessage({ data: message });
-  const input = (type, windowId = HUB) => send({ type: 'input', windowId, event: { type }, frameId: 0, focused: true });
+  const input = (type, windowId = HUB, timestampMs = Date.now()) => send({ type: 'input', windowId, event: { type, timestampMs }, frameId: 0, focused: true });
   const openWindow = (windowId, viewport) => {
     send({ type: 'open-window', windowId, surfaceId: `window:${windowId}`, title: 'Terminal', viewport });
     send({ type: 'foreground', windowId, foreground: true, focused: true });
@@ -198,10 +203,10 @@ function hubShowingSession() {
 }
 
 // A five-row view using the real asynchronous xterm parser.
-function scrollSession() {
+function scrollSession(rows = 5) {
   const t = hubShowingList();
   t.input('click');
-  t.answerHeight(bordered(120, 60));
+  t.answerHeight(bordered(120, rows * terminalFont.lineHeight));
   const view = t.clients[1];
   return {
     ...t, view,
@@ -251,6 +256,247 @@ test('wheel input follows tracking and encoding across snapshots, split mode cha
   t.input('scroll-up');
   assert.equal(t.view.sent.length, 6);
   assert.deepEqual(t.view.requests, []);
+});
+
+const QUESTION = '\x1b[?25lRun it?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel';
+// The program's redraw with the second choice highlighted.
+const MOVED = '\x1b[2;1H \x1b[3;1H❯\x1b[4;14H';
+const UP = '\x1b[A', DOWN = '\x1b[B';
+/** Long enough after a question was drawn or answered to have read it. */
+const READ_MS = 1000;
+
+test('with Answer prompts on, gestures move between and pick the choices a program waits for', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  t.input('scroll-down');
+  t.input('scroll-up');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [DOWN, UP, '\r']);
+  await t.output('\x1b[?1h');
+  await t.snapshot(`${QUESTION}\x1b[?1h`);
+  t.input('scroll-down');
+  assert.equal(t.view.sent.at(-1), '\x1bOB', 'application cursor keys');
+  // Answered: scrolling is scrolling again, and a click does nothing.
+  await t.snapshot('$ make\r\nok\r\n$ ');
+  t.input('click');
+  t.input('scroll-up');
+  assert.equal(t.view.sent.length, 4);
+});
+
+// A session with Answer prompts on, until the test is over.
+function askingSession(context, rows) {
+  answerPrompts.isOn = true;
+  context.after(() => { answerPrompts.isOn = false; });
+  const t = scrollSession(rows);
+  /** A click some time from now, as its event tells it. */
+  return { ...t, clickAfter: (ms) => t.input('click', HUB, Date.now() + ms) };
+}
+
+test('scrolling and then clicking picks the choice whose highlight was shown', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  t.input('scroll-down');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [DOWN], 'the highlight has not moved yet');
+  await t.output(MOVED);
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [DOWN], 'it moved, but no frame shows it');
+  t.lines();
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [DOWN, '\r']);
+  // Answered, and the program has not redrawn: nothing more goes to it.
+  t.clickAfter(READ_MS / 2);
+  t.input('scroll-up');
+  assert.deepEqual(t.view.sent, [DOWN, '\r']);
+});
+
+/** The second of two permission questions in a row, as Claude Code 2.1.358 draws them. */
+const permission = (command, above = '✻ Working') => `\x1b[?25l\x1b[H\x1b[2J${above}\r\n${'─'.repeat(20)}\r\n ${command}\r\n ❯ 1. Yes\r\n   2. No\r\n esc to cancel`;
+
+test('a second click does not approve the next command before it was on the screen for a second', async (context) => {
+  const t = askingSession(context, 6);
+  await t.snapshot(permission('touch first.txt'));
+  t.lines();
+  t.clickAfter(300);
+  assert.deepEqual(t.view.sent, [], 'just shown');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, ['\r']);
+  await t.output(permission('touch second.txt'));
+  t.lines();
+  for (const ms of [50, 233, 900]) t.clickAfter(ms);
+  assert.deepEqual(t.view.sent, ['\r'], 'the clicks were meant for the first');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, ['\r', '\r']);
+});
+
+test('a click counts while something moves above the question, but not once the question has changed', async (context) => {
+  const t = askingSession(context, 6);
+  await t.snapshot(permission('make'));
+  t.lines();
+  const shownAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await t.output(permission('make', '✶ Working'));
+  t.lines();
+  await t.output(permission('make', '✻ Working'));
+  t.input('click', HUB, shownAt + READ_MS);
+  assert.deepEqual(t.view.sent, ['\r'], 'the spinner turned, and no frame shows it yet');
+  await t.output(permission('make install'));
+  t.clickAfter(5 * READ_MS);
+  assert.deepEqual(t.view.sent, ['\r'], 'no frame shows this one');
+});
+
+test('a question behind the menu has not been read', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.openMenu();
+  t.lines();
+  t.closeMenu();
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, []);
+});
+
+test('an Enter that did nothing leaves the gestures working', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  t.clickAfter(READ_MS);
+  t.clickAfter(READ_MS);
+  t.input('scroll-down', HUB, Date.now() + READ_MS);
+  assert.deepEqual(t.view.sent, ['\r', '\r', DOWN]);
+});
+
+test('the highlighted choice is marked, and scrolling up from the first one looks back', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(`$ make\r\nok\r\n${QUESTION}`, 0, 'local');
+  t.lines();
+  const marks = () => t.lastFrame().fills.filter(([x, , width]) => x === 0 && width === 120);
+  assert.deepEqual(marks(), [[0, 2 * 12, 120, 12]], 'the row of the first choice');
+  t.input('scroll-up');
+  assert.deepEqual(t.view.sent, []);
+  assert.ok(t.lines().some((line) => line?.includes('$ make')), 'scrolled back');
+  assert.deepEqual(marks(), []);
+  t.input('scroll-down');
+  assert.deepEqual(t.view.sent, [], 'back to the question');
+  t.input('scroll-down');
+  await t.output('\x1b[3;1H \x1b[4;1H❯\x1b[5;14H');
+  t.lines();
+  assert.deepEqual(marks(), [[0, 3 * 12, 120, 12]]);
+  t.input('scroll-up');
+  assert.deepEqual(t.view.sent, [DOWN, UP], 'from another choice it moves');
+  t.input('scroll-up');
+  assert.deepEqual(t.view.sent, [DOWN, UP], 'and does not run past the first one');
+});
+
+test('when the highlight does not follow an arrow, a click picks the choice that is shown', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  t.input('scroll-down');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [DOWN]);
+  await new Promise((resolve) => setTimeout(resolve, 1050));
+  // The arrow can still be on its way, so Enter could pick the second one.
+  t.clickAfter(0);
+  assert.deepEqual(t.view.sent, [DOWN, '1']);
+  // Without numbers there is only Enter.
+  await t.snapshot('\x1b[?25lTrust it?\r\n ❯ No\r\n   Yes\r\nEsc to cancel');
+  t.lines();
+  t.input('scroll-down');
+  await new Promise((resolve) => setTimeout(resolve, 1050));
+  t.clickAfter(0);
+  assert.deepEqual(t.view.sent, [DOWN, '1', DOWN, '\r']);
+});
+
+test('a click never answers a question that was not shown', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  await t.output('\x1b[HWipe it?');
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, [], 'replaced, with the same choices');
+  t.lines();
+  t.view.data(Buffer.from('\x1b[HShip it?'), 'output');
+  t.clickAfter(READ_MS);
+  await tick();
+  assert.deepEqual(t.view.sent, [], 'replaced by output still being parsed');
+  t.lines();
+  t.clickAfter(READ_MS);
+  assert.deepEqual(t.view.sent, ['\r'], 'shown');
+});
+
+test('a click does not reach a session closed or replaced before its output was parsed', async (context) => {
+  const closed = askingSession(context);
+  await closed.snapshot(QUESTION);
+  closed.lines();
+  closed.view.data(Buffer.from('\x1b[?25l'), 'output');
+  closed.clickAfter(READ_MS);
+  closed.send({ type: 'close-window', windowId: HUB });
+  await tick();
+  assert.deepEqual(closed.view.sent, []);
+  const replaced = scrollSession();
+  await replaced.snapshot(QUESTION);
+  replaced.lines();
+  // So much output that the snapshot after it is parsed and shown first.
+  replaced.view.data(Buffer.from('busy\r\n'.repeat(400_000)), 'output');
+  replaced.input('click', HUB, Date.now() + READ_MS);
+  await replaced.snapshot(QUESTION);
+  replaced.lines();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.deepEqual(replaced.view.sent, []);
+  replaced.lines();
+  replaced.view.data(Buffer.from('\x1b[?25l'), 'output');
+  replaced.input('click', HUB, Date.now() + READ_MS);
+  replaced.input('double-click');
+  replaced.answerHeight(MIN);
+  await tick();
+  assert.deepEqual(replaced.clients.flatMap((client) => client.sent), [], 'back at the session list');
+});
+
+test('gestures never reach a shell that a question left behind', async (context) => {
+  const t = askingSession(context);
+  await t.snapshot(QUESTION);
+  t.lines();
+  t.view.data(Buffer.from('\r\n❯ \x1b[?25h'), 'output');
+  t.input('scroll-up');
+  t.clickAfter(READ_MS);
+  await tick();
+  // The same words are only text while the cursor shows.
+  for (const text of [QUESTION.replace('\x1b[?25l', ''), `${QUESTION}\x1b[!p`]) {
+    await t.snapshot(text);
+    t.lines();
+    t.clickAfter(READ_MS);
+  }
+  assert.deepEqual(t.view.sent, []);
+});
+
+test('a read-only session and Answer prompts off leave a question alone', async (context) => {
+  const off = scrollSession();
+  await off.snapshot(QUESTION);
+  off.lines();
+  off.input('scroll-down');
+  off.input('click', HUB, Date.now() + READ_MS);
+  assert.deepEqual(off.view.sent, []);
+  answerPrompts.isOn = true;
+  context.after(() => { answerPrompts.isOn = false; });
+  const readonly = scrollSession();
+  readonly.view.readonly = true;
+  await readonly.snapshot(QUESTION);
+  readonly.lines();
+  readonly.input('click', HUB, Date.now() + READ_MS);
+  assert.deepEqual(readonly.view.sent, []);
+});
+
+test('the context menu can send the arrows a program\'s own menu needs', async () => {
+  const t = scrollSession();
+  await t.snapshot('menu');
+  t.openMenu();
+  const menu = t.menus.find((candidate) => candidate.isOpen());
+  for (const label of ['Send <Up>', 'Send <Down>', 'Send <Enter>', 'Send <Esc>']) {
+    menu.opened.find((item) => item.label === label).onSelect({ stack: { pop() {} } });
+  }
+  assert.deepEqual(t.view.sent, [UP, DOWN, '\r', '\x1b']);
 });
 
 test('gesture routing waits for queued mouse mode changes and ignores the previous snapshot', async () => {

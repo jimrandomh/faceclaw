@@ -23,6 +23,7 @@ if (typeof runtimeGlobal.self === "undefined") {
 const { Terminal } = require("@xterm/headless") as typeof import("@xterm/headless");
 
 const SGR_MOUSE = 1006;
+const SHOW_CURSOR = 25;
 const WHEEL_UP = 64;
 const WHEEL_DOWN = 65;
 const LEGACY_MOUSE_OFFSET = 32;
@@ -38,6 +39,7 @@ const LEGACY_MAX_COORDINATE = 0x7f - LEGACY_MOUSE_OFFSET;
 export class TerminalEmulator {
   private readonly term: XtermTerminal;
   private sgrMouse = false;
+  private showsCursor = true;
   private alternate = false;
   private pendingWrites = 0;
 
@@ -53,16 +55,24 @@ export class TerminalEmulator {
       scrollback: 10000,
       allowProposedApi: true,
     });
-    // xterm exposes tracking in modes, but not the report encoding. Observe
-    // DECSET/DECRST in its parser so split and combined sequences work too.
+    // xterm exposes tracking in modes, but not the report encoding or whether
+    // the cursor shows. Observe DECSET/DECRST in its parser so split and
+    // combined sequences work too.
     for (const final of ["h", "l"]) {
       this.term.parser.registerCsiHandler({ prefix: "?", final }, (params) => {
         if (params.includes(SGR_MOUSE)) this.sgrMouse = final === "h";
+        if (params.includes(SHOW_CURSOR)) this.showsCursor = final === "h";
         return false; // let xterm apply the modes
       });
     }
     this.term.parser.registerEscHandler({ final: "c" }, () => {
       this.sgrMouse = false;
+      this.showsCursor = true;
+      return false;
+    });
+    // A soft reset (DECSTR) shows the cursor again.
+    this.term.parser.registerCsiHandler({ intermediates: "!", final: "p" }, () => {
+      this.showsCursor = true;
       return false;
     });
   }
@@ -129,6 +139,11 @@ export class TerminalEmulator {
 
   cursorCol(): number {
     return this.term.buffer.active.cursorX;
+  }
+
+  /** DECTCEM: whether the program shows the cursor. */
+  cursorVisible(): boolean {
+    return this.showsCursor;
   }
 
   /** DECCKM: the session asked for application cursor keys (ESC O A rather than ESC [ A). */
