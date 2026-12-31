@@ -300,6 +300,7 @@ export class IosPreviewController {
         // A discrete hold includes its release.
         if (gesture === 'long-press') await this.receiveInput(makeInputEvent({ type: 'long-press-release', source: origin }))
       }),
+      keyPressed: () => this.wearRemote?.noteTouch(),
       log: line => this.logBluetooth(line),
       // Only while the display is on: a keyboard that is switched off would otherwise keep the
       // glasses' radio looking for it around the clock.

@@ -45,6 +45,8 @@ export type KeyboardServiceHost = {
   wake(): void;
   /** Perform a gesture as if it came from the ring or the watch. */
   gesture(gesture: KeyGesture, origin: GestureOrigin): Promise<void>;
+  /** A key went down, whatever comes of it. For what makes way for the wearer's hands. */
+  keyPressed?(): void;
   /** Routine lines only (failed background reconnects); the rest go to the device log directly. */
   log(line: string): void;
   /** Whether an absent keyboard is worth looking for now (see KeyboardBridgeHost). */
@@ -93,7 +95,12 @@ class KeyboardService {
     noteActivity: () => shell.noteUserActivity(),
     log: (line) => console.log(`[keyboard] ${line}`),
   });
-  private readonly translator = new KeyTranslator({ emit: (event) => this.router.handleKey(event) });
+  private readonly translator = new KeyTranslator({
+    emit: (event) => {
+      if (event.phase === "down") this.host?.keyPressed?.();
+      this.router.handleKey(event);
+    },
+  });
   /** The touchpad's buttons and wheel go in as keys; see pointer.ts. */
   private readonly pointer = new PointerInput({
     buttons: (events) => this.translator.handle(events),

@@ -440,7 +440,7 @@ export class WearRemote {
     this.touchedAtMs = Date.now();
   }
 
-  /** Input from the glasses, the ring or a keyboard; the watch's own is told apart in handleInput. */
+  /** Input from the glasses or the ring. The watch's own is told apart in handleInput, and a keyboard's passes for the watch's. */
   noteInput(event: InputEvent): void {
     if (event.type === "display-wake" || event.type === "wakeword" || isWatchInput(event)) return;
     this.noteTouch();

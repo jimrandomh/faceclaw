@@ -132,3 +132,18 @@ test('only a tilt to the right loses its click', () => {
   assert.equal(meaning('swipe-right', true), 'swipe-right');
   assert.equal(meaning('swipe-left', true), 'double-click');
 });
+
+test('every key pressed on a paired keyboard is told of, typed or bound, on lit glasses or dark ones', () => {
+  const env = shellEnv(), told = [];
+  const { keyboardService } = env.load('g2/keyboard/service');
+  keyboardService.setHost({ ready: () => true, locked: () => false, wake() {}, gesture: async () => {}, log() {}, shouldReconnect: () => false,
+    keyPressed: () => told.push(env.shell.isScreenOn()) });
+  const [letterA, arrowRight] = [4, 79];
+  for (const lit of [true, false]) {
+    if (lit) env.shell.wake('window'); else env.shell.sleep();
+    for (const usage of [letterA, arrowRight]) {
+      for (const down of [true, false]) keyboardService.translator.handle([{ page: 7, usage, down }]);
+    }
+  }
+  assert.deepEqual(told, [true, true, false, false]);
+});

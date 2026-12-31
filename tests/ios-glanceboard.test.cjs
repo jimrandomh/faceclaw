@@ -348,6 +348,9 @@ test('the watch remote hears of every touch, so that a hand in the air can yield
   // The phone's gestures look like the watch's, so they are noted as touches of their own.
   await f.phone('double-tap', 'mirror');
   assert.deepEqual(f.noted.splice(0), ['touch', 'watch double-click']);
+  // So do a keyboard's, and what is typed is no gesture at all.
+  f.keyboard.host.keyPressed();
+  assert.deepEqual(f.noted.splice(0), ['touch']);
 });
 
 test('the watch pad names what the next gesture lands on, and reads "Display off" while the display sleeps', async () => {
