@@ -304,6 +304,14 @@ test('launching into a host with no tmux server, then viewing the new pane', { s
     // The server our launch started gives its panes a UTF-8 locale.
     assert.match(tm('show-environment', '-g', 'LANG').stdout, /^LANG=.*utf-?8/i);
 
+    // Ending the only session ends the server, and the next one counts its panes from the start
+    // again: the new session must not be taken for the one that ended.
+    const { pid } = control.state().sessions[0];
+    await control.endSession(pane);
+    assert.deepEqual(control.state().sessions, [], 'gone as soon as it ended, not with the next listing');
+    assert.equal(await control.launchSession('shell'), pane);
+    await waitFor(() => control.state().sessions.some((s) => s.socket === pane && s.pid !== pid), 'the new session in the listing');
+
     const view = new tmux.TmuxClient({ openChannel, label: 'test', cols: 80, rows: 20, stateKey: '' });
     clients.push(view);
     let snapshot = null;

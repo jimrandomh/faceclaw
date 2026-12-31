@@ -516,7 +516,7 @@ function endSessionFromMenu(t, answer) {
   const pages = [];
   const stack = { push: (page) => pages.push(page), pop: () => pages.pop(), clearToBase: () => menu.close() };
   menu.opened.find((item) => item.label === 'End session').onSelect({ stack });
-  assert.equal(pages[0].title, 'End session?');
+  assert.equal(pages[0].title, 'End vim?');
   pages[0].items.find((item) => item.label === answer).onSelect({ stack });
 }
 
@@ -678,6 +678,19 @@ test('a session in its own window keeps its plain menu and double-tap yields foc
   t.closeMenu();
   t.input('double-click', windowId);
   assert.deepEqual(t.repliesOf('yield-focus').map((reply) => reply.windowId), [windowId]);
+});
+
+test('waking on a bell leaves the highlight where the session that rang now is', () => {
+  const t = hubShowingList();
+  const highlighted = () => {
+    t.send({ type: 'render', windowId: HUB, focused: true });
+    return t.lastFrame().texts.find((text) => text.startsWith('['));
+  };
+  assert.equal(highlighted(), '[vim]');
+  t.send({ type: 'screen', on: false });
+  t.clients[0].listeners.bell.forEach((listener) => listener('top', Date.now() + 1000));
+  t.send({ type: 'screen', on: true });
+  assert.equal(highlighted(), '[top]');
 });
 
 test('a bell still finds the window while the hub is showing a session', () => {
