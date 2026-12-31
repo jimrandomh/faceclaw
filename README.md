@@ -202,10 +202,12 @@ over SSH in the **Terminal** app (macOS or Linux):
 
     ~/.faceclaw/teleprompter/
 
-Then choose **Get scripts from my computers** in the Teleprompter. Each `.txt` or
-`.md` file is a script, and its name is the title. The newest 50 are listed, up
-to 360 KB each. A new or changed file shows up within seconds while the list is
-open, and what was fetched stays on the phone for when the computer is off.
+Then choose **Get scripts from ...** in the Teleprompter, which names those
+computers and connects to all of them. Each `.txt` or `.md` file is a script, and
+its name is the title. The newest 50 are listed, up to 360 KB each. A new or
+changed file shows up within seconds while the list is open and was used in the
+last ten minutes. What was fetched stays on the phone for when the computer is
+off, or the folder isn't there.
 
 An AI agent on the computer can write there as well. For example, tell it:
 "Save the talk as plain text, one thought per paragraph, in

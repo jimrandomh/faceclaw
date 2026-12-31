@@ -2,9 +2,10 @@ import { appFilesDirPath, deletePathRecursively, readBinaryFile, writeBinaryFile
 import { decodeBase64 } from "../../util/base64";
 import { utf8Decode } from "../evenhub/ehpk";
 import { type ListedScript } from "./script-feed";
+import { tokenizeScript } from "./script-tracker";
 
 /** A script in the folder of one of the user's computers, as last seen there. */
-export type AgentScript = ListedScript & { computer: string };
+export type AgentScript = ListedScript & { computer: string; words: number };
 
 /**
  * The phone's copy of the scripts from computers, so they are there without the
@@ -84,12 +85,13 @@ export class AgentScripts {
 
   /** What a computer has now, with the texts that weren't here yet (base64, by checksum). True when the list changed. */
   update(computer: string, listed: readonly ListedScript[], texts: ReadonlyMap<string, string>): boolean {
-    const stored = new Set(this.scripts.map((script) => script.sum));
+    // Counted here and not by the computer: Chinese and Japanese have no spaces between words.
+    const stored = new Map(this.scripts.map((script) => [script.sum, script.words]));
     for (const { sum } of listed) {
       const text = texts.get(sum);
-      if (text !== undefined && !stored.has(sum) && writeAscii(textPath(sum), text)) stored.add(sum);
+      if (text !== undefined && !stored.has(sum) && writeAscii(textPath(sum), text)) stored.set(sum, tokenizeScript(this.read(sum) ?? "").words.length);
     }
-    const scripts = listed.filter(({ sum }) => stored.has(sum)).map((script) => ({ ...script, computer }));
+    const scripts = listed.filter(({ sum }) => stored.has(sum)).map((script) => ({ ...script, computer, words: stored.get(script.sum)! }));
     return this.replace([...this.scripts.filter((script) => script.computer !== computer), ...scripts]);
   }
 

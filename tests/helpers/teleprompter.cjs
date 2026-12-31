@@ -30,9 +30,9 @@ const fileAccess = (root) => ({
 });
 
 /** `computers`: by connection id, a home folder, or a function that plays the channel ({ endpoint, spec, listener }) and returns it. */
-function sshTo(computers, opened, shellPath) {
+function sshTo(computers, opened, shellPath, passwords) {
   return {
-    getSshSecret: (id) => `secret of ${id}`,
+    getSshSecret: (id) => passwords?.value ?? `secret of ${id}`,
     openSshChannel(endpoint, spec, listener) {
       const computer = computers[endpoint.host];
       opened.push({ endpoint, spec, listener });
@@ -66,12 +66,12 @@ function voiceBridge() {
   };
 }
 
-function teleprompter({ computers = {}, connections = Object.keys(computers).map((id) => connection(id)), settings = {}, native = {}, shellPath = '/bin/sh', root, ...rest } = {}) {
+function teleprompter({ computers = {}, connections = Object.keys(computers).map((id) => connection(id)), settings = {}, native = {}, shellPath = '/bin/sh', passwords, root, ...rest } = {}) {
   root ??= tempDir();
   const opened = [], captures = [], logs = [], sizes = [], alerts = [];
   const voice = voiceBridge();
   const env = shellEnv({ ...rest, settings: { 'terminal.connections': JSON.stringify(connections), 'teleprompter.computerScripts': connections.length > 0, ...settings }, native: {
-    'native/file-access': fileAccess(root), 'native/ssh': sshTo(computers, opened, shellPath), 'native/voice-control': voice, ...native,
+    'native/file-access': fileAccess(root), 'native/ssh': sshTo(computers, opened, shellPath, passwords), 'native/voice-control': voice, ...native,
   } });
   const { noopLayerActions } = env.load('ui/layers');
   let frames = 0;

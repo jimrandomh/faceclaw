@@ -23,6 +23,12 @@ type Computer = { channel: SshChannel | null; retry: ReturnType<typeof setTimeou
  */
 export class ScriptSync {
   private readonly computers = new Map<string, Computer>();
+  /**
+   * What a computer was asked with when it refused, by connection. It isn't
+   * asked that way again, however often the list comes back: hosts lock out
+   * whoever keeps failing, and Terminal logs in there too.
+   */
+  private readonly refused = new Map<string, string>();
   private running = false;
 
   constructor(
@@ -73,8 +79,14 @@ export class ScriptSync {
       },
     });
     try {
+      const endpoint = { user, host, port, hostKeys: connection.hostKeys, password: getSshSecret(sshPasswordSecretId(connection.id)), useKey: true };
+      const login = JSON.stringify(endpoint);
+      if (this.refused.get(connection.id) === login) {
+        computer.failed = true;
+        return;
+      }
       computer.channel = openSshChannel(
-        { user, host, port, hostKeys: connection.hostKeys, password: getSshSecret(sshPasswordSecretId(connection.id)), useKey: true },
+        endpoint,
         { type: "exec", command: feedCommand() },
         {
           onOpen: () => {
@@ -86,7 +98,11 @@ export class ScriptSync {
             if (this.computers.get(connection.id) === computer) reader.line(line);
           },
           onClosed: () => ended("closed", true),
-          onFailure: (failure) => ended(failure.kind, canRetry(failure)),
+          onFailure: (failure) => {
+            const retry = canRetry(failure);
+            if (!retry) this.refused.set(connection.id, login);
+            ended(failure.kind, retry);
+          },
         },
       );
     } catch (error) {
@@ -95,7 +111,7 @@ export class ScriptSync {
   }
 }
 
-/** Not where the user has to act in the Terminal app first; asking again would only lock the account out. */
+/** Not where the user has to act in the Terminal app first. */
 function canRetry(failure: SshFailure): boolean {
   return failure.kind !== "auth" && failure.kind !== "hostkey-unknown" && failure.kind !== "hostkey-mismatch";
 }

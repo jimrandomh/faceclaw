@@ -1,6 +1,7 @@
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { truncateText } from "../../graphics/textwrap";
 import { readTextFile, type DirectoryEntry } from "../../native/file-access";
+import { type InputEvent } from "../../ui/gestures";
 import { type Layer, type LayerContext } from "../../ui/layers";
 import { MenuLayer, type MenuItem } from "../../ui/menu";
 import { LIST_ROW_TEXT_INSET } from "../../ui/metrics";
@@ -12,6 +13,7 @@ import {
 } from "../../ui/shell/in-process-window";
 import { shell } from "../../ui/shell/shell";
 import { FileBrowserLayer } from "../files/file-browser";
+import { connectionDisplayName } from "../terminal/connections";
 import { AgentScripts, plainText } from "./agent-scripts";
 import { TeleprompterReaderLayer } from "./reader";
 import { readingTimeLabel } from "./reading-time";
@@ -33,6 +35,8 @@ const SELECTED_VALUE = 255;
 const DETAIL_VALUE = 90;
 /** How soon the scripts start and stop being fetched as the display comes on and goes off. */
 const SYNC_CHECK_MS = 2_000;
+/** A list that isn't being used stops fetching after this long: a display may stay on for hours. */
+const SYNC_FOR_MS = 10 * 60_000;
 
 export type TeleprompterAppOptions = InProcessAppOptions & {
   /** Hold continuous mic capture while a script follows the voice. */
@@ -70,13 +74,22 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     created.requestRender();
   }, options.appendLog);
   let syncTimer: ReturnType<typeof setInterval> | null = null;
+  /** When the list was last come to or used. */
+  let usedMs = 0;
   /** The scripts of the rows, to keep the selection on its script as the list changes. */
   let rows: Script[] = [];
 
   /** The script being read, also under the context menu. */
   let openReader: TeleprompterReaderLayer | null = null;
 
-  const home = new MenuLayer("Teleprompter", [], {
+  /** The list, which every gesture made on it keeps up to date. */
+  class ScriptList extends MenuLayer {
+    override handleInput(event: InputEvent, ctx: LayerContext): Promise<void> {
+      listUsed();
+      return super.handleInput(event, ctx);
+    }
+  }
+  const home = new ScriptList("Teleprompter", [], {
     page: true,
     width: LIST_WIDTH,
     footer: () => (sync.offline ? "Offline" : ""),
@@ -142,8 +155,10 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
     rows = listScripts();
     const items = rows.map(scriptItem);
     items.push({ label: "Open a file", onSelect: openBrowser });
-    if (!computerScriptsSetting.get() && scriptComputers().length > 0) {
-      items.push({ label: "Get scripts from my computers", onSelect: () => setComputerScripts(true) });
+    const computers = computerScriptsSetting.get() ? [] : scriptComputers().map(connectionDisplayName);
+    if (computers.length > 0) {
+      const names = computers.length > 1 ? `${computers.length} computers: ${computers.join(", ")}` : computers[0];
+      items.push({ label: `Get scripts from ${names}`, onSelect: () => setComputerScripts(true) });
     }
     const kept = selected ? rows.findIndex((script) => script.key === selected.key) : -1;
     home.setItems(items, onOpenFile ? rows.length : Math.max(0, kept));
@@ -168,6 +183,7 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       savePlace: (position, count) => savePlace(script.key, { position, words: count }),
       onClosed: () => {
         openReader = null;
+        listUsed();
         created.setImmersive(false);
         refreshHome();
       },
@@ -181,7 +197,7 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
 
   function setComputerScripts(on: boolean): void {
     computerScriptsSetting.set(on);
-    syncIfShown();
+    listUsed();
     if (!on) agentScripts.keepOnly([]);
     refreshHome();
   }
@@ -189,14 +205,19 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
   /** Scripts are fetched only while their list is on the glasses. */
   function syncIfShown(): void {
     const shown = syncTimer !== null && shell.isWindowVisible(TELEPROMPTER_WINDOW_ID) && !(topLayer() instanceof TeleprompterReaderLayer);
-    if (shown && computerScriptsSetting.get()) sync.start();
+    if (shown && Date.now() - usedMs < SYNC_FOR_MS && computerScriptsSetting.get()) sync.start();
     else sync.stop();
+  }
+
+  function listUsed(): void {
+    usedMs = Date.now();
+    syncIfShown();
   }
 
   function watchVisibility(foreground: boolean): void {
     if (syncTimer) clearInterval(syncTimer);
     syncTimer = foreground ? setInterval(syncIfShown, SYNC_CHECK_MS) : null;
-    syncIfShown();
+    listUsed();
   }
 
   function openBrowser(ctx: LayerContext): void {
@@ -261,7 +282,8 @@ export function createTeleprompterAppWindow(options: TeleprompterAppOptions): In
       watchVisibility(foreground);
     },
     setScreenOn: (on) => {
-      if (!on) openReader?.pause();
+      if (on) listUsed();
+      else openReader?.pause();
     },
     // Paused, it may turn off like anywhere else.
     keepsScreenOn: () => openReader?.isRunning ?? false,
