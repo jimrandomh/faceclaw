@@ -32,6 +32,8 @@
   <string>Faceclaw reads your upcoming calendar events to display them in Calendar and Glanceboard on your glasses.</string>
   <key>NSHealthShareUsageDescription</key>
   <string>Faceclaw shows your heart rate, activity, sleep and workouts from Apple Health on your glasses. It only reads them, and sends them nowhere else.</string>
+  <key>NSHealthUpdateUsageDescription</key>
+  <string>Faceclaw never writes to Apple Health.</string>
   <key>NSAppleMusicUsageDescription</key>
   <string>Faceclaw shows what is playing in Apple Music on your glasses, controls playback, and lets you browse and play your music library from the glasses.</string>
   <key>NSLocationWhenInUseUsageDescription</key>

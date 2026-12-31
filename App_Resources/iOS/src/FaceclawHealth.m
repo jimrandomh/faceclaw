@@ -2,11 +2,8 @@
 #import <HealthKit/HealthKit.h>
 #import <UIKit/UIKit.h>
 
-// Links HealthKit, which only this file uses. NativeScript turns off linking by import.
-__asm__(".linker_option \"-framework\", \"HealthKit\"");
-
 static const double MS_PER_SECOND = 1000.0;
-/** One point of today's heart rate line. */
+/** One point of today's heart rate line: HEART_POINT_MS in app/health/apple-health.ts. */
 static const NSInteger HEART_POINT_MINUTES = 10;
 /** A night belongs to the day it ends in: the first day's night starts this long before it. */
 static const NSInteger NIGHT_LEAD_HOURS = 12;
@@ -14,6 +11,7 @@ static const NSUInteger MAX_SLEEP_SAMPLES = 2000;
 static const NSUInteger MAX_WORKOUTS = 50;
 static NSString *const USAGE_KEY = @"NSHealthShareUsageDescription";
 
+/** Keep in sync with app/health/apple-health-source.ts. */
 static NSString *const ERROR_LOCKED = @"locked";
 static NSString *const STATE_ASK = @"ask";
 static NSString *const STATE_ASKED = @"asked";
