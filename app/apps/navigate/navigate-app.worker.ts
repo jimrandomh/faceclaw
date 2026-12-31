@@ -139,6 +139,8 @@ let fixWaiters: FixWaiter[] = [];
 const tracker = new LocationTracker({
   onLocation: (fix) => receiveFix(fix),
   onError: (_message: string, code?: LocationErrorCode) => {
+    // A tracker that failed still counts as started, and would not start again.
+    tracker.stop();
     isTracking = false;
     locationProblem = new NavigateError(code === "denied" ? "denied" : "no-gps");
     for (const waiter of takeFixWaiters()) waiter.reject(locationProblem);
