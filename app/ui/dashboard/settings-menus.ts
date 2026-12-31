@@ -23,6 +23,11 @@ import {
   type AsrModelId,
 } from "../../native/asr-model";
 import { TextViewerLayer } from "../../apps/files/text-viewer";
+import { DepthPage } from "../../apps/onboarding/depth-page";
+import { DisplayModePage } from "../../apps/onboarding/display-mode-page";
+import { LayoutPage } from "../../apps/onboarding/layout-page";
+import type { OnboardingPage } from "../../apps/onboarding/onboarding-page";
+import { TextSizePage, textSizeLabel } from "../../apps/onboarding/text-size-page";
 import type { LayerContext } from "../layers";
 import { drawRightValueMenuItem, menuHeadingItem, openModalMenu, submenuItem, type MenuItem } from "../menu";
 import { shell } from "../shell/shell";
@@ -97,6 +102,7 @@ import {
   watchRemoteEnabledSetting,
   watchSoundEffectsSetting,
   watchVibrateOnInputSetting,
+  type ConfigSettingEnum,
 } from "../dashboard-settings";
 import { watchAppInstall } from "../../native/watch-app-install";
 import { wearBridge } from "../../native/wear-bridge";
@@ -109,6 +115,7 @@ import {
   wakeListenUntilSetting,
 } from "../wake-gesture-settings";
 import { longPressActionSetting, longPressListenUntilSetting } from "../long-press-settings";
+import { settingPageMenuItem } from "./setting-page-layer";
 import { openSettingsSubMenu, SettingsPanelLayer, type SettingsSection } from "./settings-panel";
 import { watchAppInstallMenuItems } from "./watch-app-install-menu";
 import { uiFontPickerMenuItem } from "../font-picker";
@@ -124,6 +131,16 @@ export const NOTIFICATIONS_SETTINGS_SECTION = "Notifications";
 /** The Settings app's master-detail panel (sections on the left, contents on the right). */
 export function createSettingsPanelLayer(): SettingsPanelLayer {
   return new SettingsPanelLayer(settingsSections());
+}
+
+/** An enum setting's row, opening its onboarding page rather than a plain list of values. */
+function enumSettingPageMenuItem<TValue extends string>(setting: ConfigSettingEnum<TValue>, page: () => OnboardingPage): MenuItem {
+  return settingPageMenuItem({
+    label: setting.label,
+    description: setting.description,
+    value: () => setting.displayValue(setting.get()),
+    page,
+  });
 }
 
 function settingsSections(): SettingsSection[] {
@@ -146,7 +163,7 @@ function settingsSections(): SettingsSection[] {
         toggleSettingMenuItem(lockScreenEnabledSetting),
         // A band (at one of five heights) / Tall / Full Screen; the
         // dashboard controller moves or reflows windows on change.
-        enumSettingMenuItem(displayLayoutSetting),
+        enumSettingPageMenuItem(displayLayoutSetting, () => new DisplayModePage("settings")),
       ],
     },
     {
@@ -384,13 +401,20 @@ function gestureRows(): () => MenuItem[] {
  * stable list between paints.
  */
 function customizationRows(): () => MenuItem[] {
+  // The UI font's size beside a paragraph in it.
+  const textSize = settingPageMenuItem({
+    label: "Text size",
+    description: "Shows a paragraph at each size, to find one that is easy to read.",
+    value: textSizeLabel,
+    page: () => new TextSizePage("settings"),
+  });
   // Opens the modal font picker (face, weight, size) for UI text.
   const font = uiFontPickerMenuItem();
   // Left / right / bottom edge, or popup; the dashboard controller moves or
   // resizes windows on change.
-  const position = enumSettingMenuItem(appSwitcherPositionSetting);
+  const position = enumSettingPageMenuItem(appSwitcherPositionSetting, () => new LayoutPage("settings"));
   // The whole display's stereo depth; the shell sends it with its scene.
-  const depth = enumSettingMenuItem(uiDepthSetting);
+  const depth = enumSettingPageMenuItem(uiDepthSetting, () => new DepthPage("settings"));
   // Top bar, or the bottom: the right end of a bottom switcher's row, or a
   // bar under the window with a popup switcher; the dashboard controller
   // resizes or moves windows on change.
@@ -414,9 +438,9 @@ function customizationRows(): () => MenuItem[] {
     // Miles or kilometers: Weather's wind speed and Navigate's distances.
     enumSettingMenuItem(distanceUnitSetting),
   ];
-  const bottomRows = [font, position, depth, statusBar, windowBorder, ...rest];
-  const popupRows = [font, position, depth, statusBar, statusBarVisibility, windowBorder, ...rest];
-  const sideRows = [font, position, ...rest];
+  const bottomRows = [textSize, font, position, depth, statusBar, windowBorder, ...rest];
+  const popupRows = [textSize, font, position, depth, statusBar, statusBarVisibility, windowBorder, ...rest];
+  const sideRows = [textSize, font, position, ...rest];
   return () => {
     switch (appSwitcherPositionSetting.get()) {
       case "bottom":
