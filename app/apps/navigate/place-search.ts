@@ -1,6 +1,6 @@
 import type { Place } from "./route-types";
 
-/** Beyond this a place is only worth offering when nothing nearer matches. */
+/** Beyond this a place isn't nearby, unless there is nothing nearer. */
 const NEAR_METERS = 150_000;
 const MAX_RESULTS = 8;
 /** Two results this close with one name are the same place. */
@@ -18,15 +18,19 @@ export const CATEGORIES: readonly Category[] = [
   { label: "ATM", query: "atm" },
 ];
 
-/** What was found, without doubles, and without far places when there are near ones. */
+/**
+ * What was found, without doubles. A name or an address can be meant however
+ * far away it is, so the service's order stands; `nearestFirst` is for looking around.
+ */
 export function tidyResults(found: readonly Place[], nearestFirst = false): Place[] {
   const merged: Place[] = [];
   for (const place of found) {
     if (merged.some((other) => other.name === place.name && samePlace(other, place))) continue;
     merged.push(place);
   }
+  if (!nearestFirst) return merged.slice(0, MAX_RESULTS);
   const distance = (place: Place): number => place.distanceMeters ?? Infinity;
-  if (nearestFirst) merged.sort((a, b) => distance(a) - distance(b));
+  merged.sort((a, b) => distance(a) - distance(b));
   const near = merged.filter((place) => distance(place) <= NEAR_METERS);
   return (near.length ? near : merged).slice(0, MAX_RESULTS);
 }

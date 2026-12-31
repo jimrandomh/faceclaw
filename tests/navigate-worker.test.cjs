@@ -273,3 +273,14 @@ test('on Android, location that was off is asked for again, and let go with the 
   phone.listener.onError('Location was turned off on the phone.', 'denied'); await flush();
   assert.equal(phone.running, 0); await h.close(); assert.equal(phone.running, 0);
 });
+
+test('a saved address is the one led to, however near its namesake', async (t) => {
+  const h = await app({ settings: { 'navigate.homeAddress': '200 Spring St, Los Angeles' } }); t.after(h.close);
+  await h.fix(START);
+  h.maps.searchPlaces = async () => [
+    { name: '200 Spring St', address: 'Los Angeles', longitude: -118.243, latitude: 34.054, distanceMeters: 559_000 },
+    { name: '200 Spring St', address: 'San Francisco', longitude: -122.401, latitude: 37.771, distanceMeters: 900 }];
+  const { findRoutes } = h.maps; const to = [];
+  h.maps.findRoutes = (from, destination, mode) => { to.push(destination); return findRoutes(from, destination, mode); };
+  await h.tool('start_route', { query: 'home' }); assert.equal(JSON.stringify(to), '[[-118.243,34.054]]');
+});
