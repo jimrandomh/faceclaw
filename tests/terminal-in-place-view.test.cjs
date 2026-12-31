@@ -97,8 +97,6 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
   }
 
   const setting = (value) => ({ id: 'setting', get: () => value, set() {} });
-  let skips = false;
-  const skipPermissions = { id: 'skip', get: () => skips, set: (value) => { skips = value; } };
   const image = fakeImageModule();
   const load = loader({ global, setTimeout, clearTimeout, setInterval, clearInterval }, {
     '@nativescript/core/globals': {},
@@ -135,11 +133,10 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
     './tmux-client': { TmuxClient: class {} },
     '../../native/settings-store': { onSettingsStoreChanged() {} },
     '../../ui/dashboard-settings': {
-      enumSettingMenuItem() {}, textSettingMenuItem() {}, toggleSettingMenuItem: (item) => ({ label: item.id }),
+      enumSettingMenuItem() {}, textSettingMenuItem() {}, toggleSettingMenuItem() {},
       terminalAutoReconnectSetting: setting(false),
       terminalClaudeButtonSetting: setting(launchClaude !== null),
       terminalClaudeFolderSetting: setting('~/project'),
-      terminalClaudeSkipPermissionsSetting: skipPermissions,
       terminalDisplayLayoutSetting: setting('default'),
       terminalLaunchPresetsSetting: setting(presets),
       terminalConnectionNameSetting: setting(''),
@@ -152,14 +149,14 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
     './connections': {
       TERMINAL_CONNECTIONS_KEY: 'terminal.connections', CONNECTION_ICONS: ['monitor'],
       connectionDisplayName: (config) => config.id,
-      loadConnections: () => [{ id: 'c1', url: 'ok', serverName: 'host', enabled: true }],
+      loadConnections: () => [{ id: 'c1', url: 'ok', serverName: 'host', enabled: true, hostKeys: [] }],
       parseConnectionString: () => ({ host: 'host' }),
       parseAnyConnectionString: () => ({ kind: 'g2mirror', secure: false, host: 'host', port: 8737, authToken: 'token' }),
       connectionStringHostLabel: () => 'host',
       saveConnections() {}, updateConnection() {},
     },
     '@xterm/headless': require('@xterm/headless'),
-    '../../ui/menu': { drawSubmenuIndicator() {}, submenuItem: (label, onSelect) => ({ label, onSelect }) },
+    '../../ui/menu': { drawSubmenuIndicator() {}, drawToggleMenuItem() {}, submenuItem: (label, onSelect) => ({ label, onSelect }) },
     '../../ui/window-menu': { WindowMenu: FakeWindowMenu, WindowMenuLayer: class { constructor(title, items) { Object.assign(this, { title, items }); } } },
     '../../ui/shell/geometry': { appViewportSize: () => MAX },
   });
@@ -173,7 +170,7 @@ function terminal({ sessions = ['vim', 'top'], presets = '', bellWake = true, en
   };
   const repliesOf = (type) => replies.filter((reply) => reply.type === type);
   return {
-    clients, frames, replies, menus, skipPermissions, send, input, openWindow, repliesOf,
+    clients, frames, replies, menus, send, input, openWindow, repliesOf,
     lastFrame: () => frames[frames.length - 1],
     // Where the last frame drew a line of text, as [x, y].
     textAt: (text) => frames[frames.length - 1].positions.find((entry) => entry[0] === text).slice(1),
@@ -841,29 +838,34 @@ test('Claude Code that cannot start says why on the status line', async () => {
   assert.deepEqual(t.repliesOf('open-window-request'), []);
 });
 
-test('skipping permission prompts is off until the page that states the risk is confirmed', () => {
-  const t = terminal({ launchClaude: async () => '%7' });
+test('skipping permission prompts is asked for each host, after a page that states the risk, and its row says so', async () => {
+  const starts = [];
+  const t = terminal({ launchClaude: async (options) => { starts.push(options.skipPermissions); return '%7'; } });
   t.openWindow(HUB, MIN);
+  const render = () => { t.send({ type: 'render', windowId: HUB, focused: true }); return t.lastFrame().texts.join(' '); };
   const choose = () => {
-    t.input('click');
+    t.input('click'); // Manage Connections
+    t.input('click'); // the host
     const menu = t.menus.find((candidate) => candidate.isOpen());
-    menu.opened.find((item) => item?.label === 'skip').onSelect({ stack: { clearToBase: () => menu.close() } });
+    menu.opened.find((item) => item.label === 'Claude: skip permissions').onSelect({ stack: { clearToBase: () => menu.close() } });
     menu.close();
   };
-  const isPageShown = () => t.lastFrame().texts.join(' ').includes('without asking first');
-  t.input('scroll-down');
+  const backToList = () => { t.input('double-click'); };
   choose();
+  assert.match(render(), /on c1.*without asking first/);
   t.input('double-click');
-  assert.equal(t.skipPermissions.get(), false, 'backing out leaves it off');
-  t.input('scroll-down');
+  backToList();
+  assert.doesNotMatch(render(), /no permission prompts/, 'backing out leaves it off');
   choose();
-  t.send({ type: 'render', windowId: HUB, focused: true });
-  assert.ok(isPageShown());
+  render();
   t.input('click');
-  assert.equal(t.skipPermissions.get(), true);
+  backToList();
+  assert.match(render(), /no permission prompts/);
   t.input('scroll-down');
-  choose();
-  assert.equal(t.skipPermissions.get(), false, 'turning it off needs no page');
+  t.input('scroll-down');
+  t.input('click');
+  await tick();
+  assert.deepEqual(starts, [true]);
 });
 
 test('Open in new window on a selected session opens a window and leaves the list up', async () => {

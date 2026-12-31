@@ -88,7 +88,6 @@ import {
   terminalAutoReconnectSetting,
   terminalClaudeButtonSetting,
   terminalClaudeFolderSetting,
-  terminalClaudeSkipPermissionsSetting,
   terminalDisplayLayoutSetting,
   terminalLaunchPresetsSetting,
   terminalConnectionNameSetting,
@@ -113,7 +112,7 @@ import {
 } from "./connections";
 import { TerminalEmulator } from "./terminal-emulator";
 import { TerminalScrollback } from "./terminal-scrollback";
-import { drawSubmenuIndicator, submenuItem, type MenuItem } from "../../ui/menu";
+import { drawSubmenuIndicator, drawToggleMenuItem, submenuItem, type MenuItem } from "../../ui/menu";
 import { Menu, type MenuDrawArgs } from "../../ui/menu-core";
 import { centeredTextY, lineStep, listRowHeight, textInkHeight } from "../../ui/metrics";
 import { WindowMenu, WindowMenuLayer } from "../../ui/window-menu";
@@ -1353,7 +1352,7 @@ function windowMenuItems(window: TerminalWindow): MenuItem[] {
   if (endable) items.push(endSessionItem(window, endable));
   items.push(
     submenuItem("Settings", (ctx) => {
-      ctx.stack.push(new WindowMenuLayer("Terminal settings", settingsMenuItems(window)));
+      ctx.stack.push(new WindowMenuLayer("Terminal settings", settingsMenuItems()));
     }),
   );
   if (window.kind === "hub") {
@@ -1497,7 +1496,7 @@ const CHOOSING_KEYS: Partial<Record<InputEvent["type"], SendableKey>> = {
  * The app's settings (the window menu's Settings submenu). Connections are
  * managed in the hub's Manage Connections section instead.
  */
-function settingsMenuItems(window: TerminalWindow): MenuItem[] {
+function settingsMenuItems(): MenuItem[] {
   return [
     enumSettingMenuItem(terminalDisplayLayoutSetting),
     terminalFontPickerMenuItem(),
@@ -1508,37 +1507,7 @@ function settingsMenuItems(window: TerminalWindow): MenuItem[] {
     toggleSettingMenuItem(terminalWakeOnBellSetting),
     toggleSettingMenuItem(terminalClaudeButtonSetting),
     textSettingMenuItem(terminalClaudeFolderSetting),
-    // Turning it on takes a page to explain, which only the hub has.
-    ...(window.kind === "hub" ? [skipPermissionsItem(window)] : []),
   ];
-}
-
-/** The toggle for running Claude Code without its permission prompts. Turning it on says what that risks first. */
-function skipPermissionsItem(window: HubWindow): MenuItem {
-  const setting = terminalClaudeSkipPermissionsSetting;
-  return {
-    ...toggleSettingMenuItem(setting),
-    onSelect: (ctx) => {
-      if (setting.get()) {
-        setting.set(false);
-        return;
-      }
-      ctx.stack.clearToBase();
-      openHubPage(window, {
-        title: "Skip Claude Code's permission prompts?",
-        body: () =>
-          "Claude Code will run any command and change any file on the host as your user, without asking first. " +
-          "A misheard request, or text it reads on a web page, can cost you data.\n\n" +
-          "Only for hosts you can afford to lose. Applies to sessions started from now on.",
-        hint: `click turn on  ${GESTURE_DOUBLE_CLICK} cancel`,
-        onClick: () => {
-          setting.set(true);
-          closeHubPage(window, "sessions");
-        },
-        onBack: () => closeHubPage(window, "sessions"),
-      });
-    },
-  };
 }
 
 function handleInput(window: TerminalWindow, event: InputEvent, frameId: number): void {
@@ -2016,7 +1985,7 @@ function hubSessionItems(window: HubWindow): HubItem[] {
       label: "Settings",
       topLevel: true,
       submenu: true,
-      onSelect: () => windowMenu(window).open(settingsMenuItems(window), "Terminal settings"),
+      onSelect: () => windowMenu(window).open(settingsMenuItems(), "Terminal settings"),
     },
   ];
   if (terminalClaudeButtonSetting.get()) items.push(claudeItem(window));
@@ -2188,6 +2157,7 @@ function openConnectionActions(window: HubWindow, control: ControlConnection): v
     submenuItem("Icon", (ctx) => {
       ctx.stack.push(new WindowMenuLayer("Icon", CONNECTION_ICONS.map((icon) => iconItem(control, icon))));
     }),
+    ...(terminalClaudeButtonSetting.get() && control.client && "launchClaude" in control.client ? [skipPermissionsItem(window, control)] : []),
     {
       label: `Remove ${name}`,
       onSelect: (ctx) => {
@@ -2246,6 +2216,43 @@ function iconItem(control: ControlConnection, icon: ConnectionIcon): MenuItem {
       control.config.icon = icon;
       updateConnection(control.config.id, { icon });
       renderHubWindows();
+    },
+  };
+}
+
+const SKIP_PERMISSIONS_LABEL = "Claude: skip permissions";
+
+/** The toggle for running Claude Code on a host without its permission prompts. Turning it on says what that risks first. */
+function skipPermissionsItem(window: HubWindow, control: ControlConnection): MenuItem {
+  const isOn = () => Boolean(control.config.skipsClaudePermissions);
+  const set = (skipsClaudePermissions: boolean) => {
+    control.config.skipsClaudePermissions = skipsClaudePermissions;
+    updateConnection(control.config.id, { skipsClaudePermissions });
+  };
+  return {
+    label: SKIP_PERMISSIONS_LABEL,
+    render: ({ image, x, y, width, selected }) =>
+      drawToggleMenuItem(image, chromeFont(), x, y, width, SKIP_PERMISSIONS_LABEL, isOn(), selected),
+    onSelect: (ctx) => {
+      if (isOn()) {
+        set(false);
+        return;
+      }
+      ctx.stack.clearToBase();
+      const close = () => closeHubPage(window, "connections");
+      openHubPage(window, {
+        title: "Skip Claude Code's permission prompts?",
+        body: () =>
+          `Claude Code on ${connectionDisplayName(control.config)} will run any command and change any file there as your user, without asking first. ` +
+          "A misheard request, or text it reads on a web page, can cost you data.\n\n" +
+          "Only for a host you can afford to lose. Applies to sessions started from now on.",
+        hint: `click turn on  ${GESTURE_DOUBLE_CLICK} cancel`,
+        onClick: () => {
+          set(true);
+          close();
+        },
+        onBack: close,
+      });
     },
   };
 }
@@ -2644,14 +2651,15 @@ function claudeItem(window: HubWindow): HubItem {
   // Still selectable, so that a second tap doesn't land on another row.
   if (isClaudeStarting) return { ...item, detail: "starting", onSelect: () => {} };
   if (!hosts.length) return { ...item, detail: "no ssh:// host connected" };
-  if (hosts.length === 1) return { ...item, action: "Start", onSelect: () => void startClaude(hosts[0]!) };
+  const warning = (control: ControlConnection) => (control.config.skipsClaudePermissions ? "no permission prompts" : undefined);
+  if (hosts.length === 1) return { ...item, detail: warning(hosts[0]!), action: "Start", onSelect: () => void startClaude(hosts[0]!) };
   return {
     ...item,
     action: "Start...",
     onSelect: () =>
       windowMenu(window).open(
         hosts.map((control) => ({
-          label: connectionDisplayName(control.config),
+          label: connectionDisplayName(control.config) + (warning(control) ? ` (${warning(control)})` : ""),
           onSelect: (ctx) => {
             ctx.stack.pop();
             void startClaude(control);
@@ -2669,7 +2677,7 @@ async function startClaude(control: ControlConnection): Promise<void> {
   try {
     const socket = await control.client?.launchClaude?.({
       folder: terminalClaudeFolderSetting.get(),
-      skipPermissions: terminalClaudeSkipPermissionsSetting.get(),
+      skipPermissions: Boolean(control.config.skipsClaudePermissions),
     });
     if (!socket) throw new Error("not connected.");
     // With every window closed meanwhile, the session waits in the list.

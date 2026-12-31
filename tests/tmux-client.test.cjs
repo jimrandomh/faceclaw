@@ -247,12 +247,14 @@ test('TmuxClient against a local tmux server', { skip: !haveTmux && 'tmux >= 3.2
 });
 
 test('Claude Code starts in its folder, asks for permission unless told not to, and takes its session along', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-claude-'));
+  // A home folder can have a space in its path.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc claude-'));
   // A stand-in, first on PATH: a real one must never start here.
-  const stub = path.join(dir, 'claude');
+  const stub = path.join(dir, 'bin/claude');
+  fs.mkdirSync(path.dirname(stub));
   fs.writeFileSync(stub, '#!/bin/sh\necho "arguments:[$*]"\necho "folder:$(basename "$PWD")"\nread line\n', { mode: 0o755 });
   fs.mkdirSync(path.join(dir, 'my project'));
-  const env = { ...sshLikeEnv(dir), HOME: dir, PATH: `${dir}:${process.env.PATH}` };
+  const env = { ...sshLikeEnv(dir), HOME: dir, PATH: `${dir}/bin:${process.env.PATH}` };
   const tm = (...args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
   const run = localChannel(env);
   let isInstalled = true;
@@ -271,9 +273,13 @@ test('Claude Code starts in its folder, asks for permission unless told not to, 
     tm('send-keys', '-t', asking, 'Enter');
     await waitFor(() => !tm('list-panes', '-a').stdout.includes(asking), 'its session gone with it');
 
-    const skipping = await control.launchClaude({ folder: '', skipPermissions: true });
+    const skipping = await control.launchClaude({ folder: '~', skipPermissions: true });
     await waitFor(() => screen(skipping).includes(`folder:${path.basename(dir)}`), 'Claude Code in the home folder');
     assert.match(screen(skipping), /arguments:\[--dangerously-skip-permissions\]/);
+
+    // Its question about trusting a folder comes back every time in the home folder, so that is not the default.
+    const inOwnFolder = await control.launchClaude({ folder: '', skipPermissions: false });
+    await waitFor(() => screen(inOwnFolder).includes('folder:Claude'), 'Claude Code in a folder made for it');
 
     await assert.rejects(control.launchClaude({ folder: 'missing', skipPermissions: false }), /folder .* does not exist/);
     await assert.rejects(control.launchClaude({ folder: '$(reboot)', skipPermissions: false }), /characters/);
@@ -283,6 +289,38 @@ test('Claude Code starts in its folder, asks for permission unless told not to, 
     control.stop();
     tm('kill-server');
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code starts from every kind of login shell', { skip: !haveTmux && 'tmux >= 3.2 not installed' }, async () => {
+  for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh', '/bin/csh', '/bin/tcsh', '/opt/homebrew/bin/fish'].filter((candidate) => fs.existsSync(candidate))) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc claude-'));
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.writeFileSync(path.join(dir, 'bin/claude'), '#!/bin/sh\necho "arguments:[$*]"\nread line\n', { mode: 0o755 });
+    // On the PATH of the login shell alone.
+    fs.writeFileSync(path.join(dir, '.cshrc'), `set path = ("${dir}/bin" $path)\n`);
+    for (const file of ['.zshrc', '.bash_profile', '.profile']) fs.writeFileSync(path.join(dir, file), `PATH="${dir}/bin:$PATH"\n`);
+    fs.mkdirSync(path.join(dir, '.config/fish'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.config/fish/config.fish'), `set -gx PATH "${dir}/bin" $PATH\n`);
+    const tools = path.dirname(spawnSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).stdout.trim());
+    fs.symlinkSync(path.join(tools, 'tmux'), path.join(dir, 'tmux'));
+    const env = { ...sshLikeEnv(dir), HOME: dir, ZDOTDIR: dir, SHELL: shell, PATH: `${dir}:/usr/bin:/bin` };
+    delete env.XDG_CONFIG_HOME;
+    const openChannel = localChannel(env);
+    // Never the one installed on this computer.
+    const control = new tmux.TmuxClient({ label: 'test', cols: 80, rows: 20, stateKey: '', openChannel: (command, listener) =>
+      openChannel(command.replace(/"\$HOME\/.local\/bin\/claude".*?\/usr\/local\/bin\/claude/, 'none'), listener) });
+    const tm = (...args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
+    try {
+      control.start();
+      await waitFor(() => control.state().phase === 'connected', 'connected');
+      const pane = await control.launchClaude({ folder: '', skipPermissions: true }).catch((error) => assert.fail(`${shell}: ${error.message}`));
+      await waitFor(() => tm('capture-pane', '-p', '-t', pane).stdout.includes('arguments:[--dangerously-skip-permissions]'), `Claude Code from ${shell}`);
+    } finally {
+      control.stop();
+      tm('kill-server');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

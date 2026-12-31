@@ -39,6 +39,8 @@ export type TerminalConnection = {
   name?: string;
   /** Unset for the default icon. */
   icon?: ConnectionIcon;
+  /** Run Claude Code on this host without its permission prompts. */
+  skipsClaudePermissions?: boolean;
   /** Auto-connect while the Terminal app is open. Toggled by Connect/Disconnect. */
   enabled: boolean;
   /** SSH connections: trusted host keys (SSH wire format, base64). */
@@ -169,6 +171,7 @@ export function loadConnections(): TerminalConnection[] {
         serverName: typeof item?.serverName === "string" && item.serverName ? item.serverName : null,
         ...(typeof item?.name === "string" && item.name ? { name: item.name } : {}),
         ...(CONNECTION_ICONS.includes(item?.icon) ? { icon: item.icon } : {}),
+        ...(item?.skipsClaudePermissions === true ? { skipsClaudePermissions: true } : {}),
         enabled: item?.enabled !== false,
         hostKeys: Array.isArray(item?.hostKeys) ? item.hostKeys.filter((key: unknown) => typeof key === "string") : [],
       }))

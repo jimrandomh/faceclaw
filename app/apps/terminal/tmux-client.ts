@@ -215,6 +215,11 @@ const CLAUDE_CANDIDATES = [
   "/opt/homebrew/bin/claude",
   "/usr/local/bin/claude",
 ];
+/**
+ * Where it starts unless told otherwise. It asks whether to trust a folder and
+ * remembers the answer, except for the home folder, where it asks every time.
+ */
+const CLAUDE_DEFAULT_FOLDER = "Claude";
 /** How long the session of a Claude Code that failed to start stays, to show why. */
 const CLAUDE_FAILURE_SHOWN_S = 20;
 /** Names the window (tmux then stops renaming it after the running command). */
@@ -223,21 +228,26 @@ const CLAUDE_WINDOW_NAME = "claude";
 const SAFE_FOLDER = /^[A-Za-z0-9 ._/+:=@%,-]+$/;
 
 /**
- * Sets C to the Claude Code binary: PATH as the exec shell sees it, then the
- * usual install locations (its installer leaves PATH to the user, so no shell
- * need have it), then PATH as an interactive login shell sees it.
+ * Sets C to the quoted path of the Claude Code binary: PATH as the exec shell
+ * sees it, then the usual install locations (its installer leaves PATH to the
+ * user, so no shell need have it), then PATH as an interactive login shell sees
+ * it. Sets I to the options that make $SHELL one, which csh won't take together.
  */
 function locateClaude(): string {
   return [
+    'case "$SHELL" in *csh) I=-ic; W="which claude";; *) I=-lic; W="command -v claude";; esac',
     "C=$(command -v claude 2>/dev/null)",
     `for c in ${CLAUDE_CANDIDATES.join(" ")}; do [ -x "$C" ] && break; C=$c; done`,
-    '[ -x "$C" ] || C=$("${SHELL:-/bin/sh}" -lic "command -v claude" 2>/dev/null </dev/null | tail -n 1)',
+    '[ -x "$C" ] || C=$("${SHELL:-/bin/sh}" $I "$W" 2>/dev/null </dev/null | tail -n 1)',
     '[ -x "$C" ] || { echo FACECLAW-NO-CLAUDE; exit 127; }',
+    // Single quotes, for the login shell that runs it: the path may have a space in it.
+    'C=$(printf "\\047%s\\047" "$C")',
   ].join("; ");
 }
 
 /** Sets D to the folder, relative ones being under the home folder. */
 function locateFolder(folder: string): string {
+  if (!folder) return `D="$HOME/${CLAUDE_DEFAULT_FOLDER}"; mkdir -p "$D" 2>/dev/null || D=$HOME`;
   const path = folder.replace(/^~(?=\/|$)\/?/, "");
   if (path && !SAFE_FOLDER.test(path)) {
     throw new Error(`The folder "${folder}" has characters that can't be passed to the host.`);
@@ -252,7 +262,7 @@ function locateFolder(folder: string): string {
  */
 export function claudeCommand({ folder, skipPermissions }: ClaudeOptions): string {
   const claude = skipPermissions ? "$C --dangerously-skip-permissions" : "$C";
-  const command = `exec \\$SHELL -lic \\"${claude} || sleep ${CLAUDE_FAILURE_SHOWN_S}\\"`;
+  const command = `exec \\$SHELL $I \\"${claude} || sleep ${CLAUDE_FAILURE_SHOWN_S}\\"`;
   return newSessionCommand(` -c "$D" -n ${CLAUDE_WINDOW_NAME} "${command}"`, `${locateClaude()}; ${locateFolder(folder)}`);
 }
 

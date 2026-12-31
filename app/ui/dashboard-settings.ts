@@ -1506,17 +1506,9 @@ export const terminalClaudeFolderSetting = new ConfigSettingString({
   editorTitle: "Folder Claude Code starts in, such as ~/src/project",
   glassesEditTitle: "Claude folder",
   normalize: (value) => (value ?? "").replace(/[\x00-\x1f]+/g, "").trim(),
-  formatValue: (value) => value || "~",
-  description: "Folder on the host that Claude Code starts in. Empty for the home folder.",
-});
-
-export const terminalClaudeSkipPermissionsSetting = new ConfigSettingBoolean({
-  id: "terminal-claude-skip-permissions",
-  label: "Skip permission prompts",
-  storageKey: "terminal.claudeSkipPermissions",
-  defaultValue: false,
+  formatValue: (value) => value || "~/Claude",
   description:
-    "Start Claude Code with --dangerously-skip-permissions. It then runs any command and changes any file on the host as your user, without asking first. A misheard request or text it reads on a web page can cost you data. Only for hosts you can afford to lose.",
+    "Folder on the host that Claude Code starts in. Empty for ~/Claude, which is made if it is missing. In the home folder itself Claude Code asks every time whether to trust it.",
 });
 
 export const terminalAutoReconnectSetting = new ConfigSettingBoolean({

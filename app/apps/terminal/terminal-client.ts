@@ -8,7 +8,7 @@ import type {
 } from "../../native/terminal-session-types";
 
 export type ClaudeOptions = {
-  /** Folder on the host to start in: absolute, or under the home folder; "" for the home folder. */
+  /** Folder on the host to start in: absolute, or under the home folder; "" for one of its own. */
   folder: string;
   /** Run without Claude Code's permission prompts. */
   skipPermissions: boolean;

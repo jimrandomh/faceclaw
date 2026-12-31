@@ -40,6 +40,7 @@ function hub({ presets = [], hasClaudeButton = false } = {}) {
         reconnectTimer: retrying ? 1 : null,
       });
     },
+    config: (name) => context.controls.get(name).config,
     items: () => context.hubSessionItems(window).slice(2), // past Manage Connections + Settings
   };
 }
@@ -124,6 +125,8 @@ test('the Claude Code row is there only when turned on, and says what it needs o
   assert.equal(claude(h), '# Claude Code  (no ssh:// host connected) [x]');
   h.add('box', { url: 'tmux', phase: 'connected' });
   assert.equal(claude(h), '# Claude Code > Start');
+  h.config('box').skipsClaudePermissions = true;
+  assert.equal(claude(h), '# Claude Code  (no permission prompts) > Start');
   h.add('other', { url: 'tmux', phase: 'connected' });
   assert.equal(claude(h), '# Claude Code > Start...');
 });
