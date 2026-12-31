@@ -5,7 +5,7 @@
 import type { TrackedLocation } from "../../native/location-types";
 import { cumulativeMeters, haversineMeters, snapToLine } from "./geo";
 import type { Point } from "./route-types";
-import type { Departure, RideLeg, TransitLeg, TransitTrip } from "./transit";
+import type { RideLeg, RideTimes, TransitLeg, TransitTrip } from "./transit";
 
 /** A vaguer fix than this can't tell a stop from the next one. */
 const USABLE_ACCURACY_M = 60;
@@ -23,6 +23,8 @@ const EARLY_MS = 60_000;
 const ASSUME_ABOARD_MS = 30_000;
 /** Still standing at the stop this long after it left: missed. */
 const MISSED_MS = 120_000;
+/** By the timetable alone, it may just be late. */
+const MISSED_UNSURE_MS = 10 * 60_000;
 /** A stop is behind the vehicle this far before its sign, as it slows down for it. */
 const STOP_PASSED_M = 30;
 /** Get up for the stop when it is this near, or this soon by the clock. */
@@ -42,6 +44,8 @@ export type TransitStatus = {
   /** Stops still to go, the last being where to get off. */
   stopsLeft: number;
   getOff: "later" | "next" | "now";
+  /** On a ride GPS doesn't see: the stops go by the clock alone. */
+  byClock: boolean;
   /** The ride can't be caught any more, or was ridden past its stop: plan again from here. */
   missed: boolean;
 };
@@ -96,14 +100,12 @@ export class TransitGuide {
     if (this.leg?.kind === "walk") this.advance();
   }
 
-  /** Move a ride to when it really leaves; what follows on it moves along. */
-  applyDeparture(ride: RideLeg, departure: Departure): void {
-    const shift = departure.departMs - ride.departMs;
-    ride.live = departure.live;
-    if (!shift) return;
-    ride.departMs += shift;
-    ride.arriveMs += shift;
-    for (const stop of ride.stops) stop.arriveMs += shift;
+  /** Move a ride to when it really runs. */
+  applyTimes(ride: RideLeg, { departMs, arriveMs, live }: RideTimes): void {
+    ride.live = live;
+    ride.departMs = departMs;
+    ride.stops.forEach((stop, index) => { stop.arriveMs = arriveMs[index]!; });
+    ride.arriveMs = ride.stops[ride.stops.length - 1]!.arriveMs;
   }
 
   update(fix: TrackedLocation | null, nowMs: number): TransitStatus {
@@ -138,7 +140,7 @@ export class TransitGuide {
       this.board();
       return false;
     }
-    return nowMs >= ride.departMs + MISSED_MS;
+    return nowMs >= ride.departMs + (ride.live ? MISSED_MS : MISSED_UNSURE_MS);
   }
 
   private follow(ride: RideLeg, seen: TrackedLocation | null, nowMs: number): void {
@@ -168,15 +170,15 @@ export class TransitGuide {
 
   private status(nowMs: number, missed: boolean): TransitStatus {
     const { leg } = this;
-    if (!leg) return { stage: "arrived", legIndex: this.index, stopsLeft: 0, getOff: "later", missed: false };
-    if (leg.kind === "walk") return { stage: "walk", legIndex: this.index, stopsLeft: 0, getOff: "later", missed };
+    if (!leg) return { stage: "arrived", legIndex: this.index, stopsLeft: 0, getOff: "later", byClock: false, missed: false };
+    if (leg.kind === "walk") return { stage: "walk", legIndex: this.index, stopsLeft: 0, getOff: "later", byClock: false, missed };
     const stopsLeft = leg.stops.length - this.stopsPassed;
-    if (!this.aboard) return { stage: "wait", legIndex: this.index, stopsLeft, getOff: "later", missed };
+    if (!this.aboard) return { stage: "wait", legIndex: this.index, stopsLeft, getOff: "later", byClock: false, missed };
     const end = leg.stopMeters[leg.stopMeters.length - 1]!;
     const isSeen = this.fix !== null && nowMs - this.fix.timestampMs <= FIX_FRESH_MS && this.rideMeters !== null;
     const isNear = isSeen ? end - this.rideMeters! <= GET_OFF_NOW_M : leg.arriveMs - nowMs <= GET_OFF_NOW_MS;
     const getOff = stopsLeft > 1 ? "later" : isNear ? "now" : "next";
-    return { stage: "ride", legIndex: this.index, stopsLeft, getOff, missed };
+    return { stage: "ride", legIndex: this.index, stopsLeft, getOff, byClock: !isSeen, missed };
   }
 
   private board(): void {

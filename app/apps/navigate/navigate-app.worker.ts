@@ -45,9 +45,9 @@ import { CATEGORIES, tidyResults, type Category } from "./place-search";
 import { drawWearer, followBearing, paintFollowMap, paintWholeMap, ZOOM_LIMIT } from "./route-map";
 import { TRAVEL_MODES, type Place, type Point, type RoadMode, type Route, type TravelMode } from "./route-types";
 import { RoadTrip } from "./road-trip";
-import { BRIGHT, createList, paintGuidance, paintListPage, paintMapCaption, paintMessage, sourceLabel, type ListPage, type Row } from "./screens";
+import { BRIGHT, createList, paintGuidance, paintListPage, paintMapCaption, paintMessage, clockLabel, sourceLabel, type ListPage, type Row } from "./screens";
 import { StreetMap } from "./street-map";
-import { fetchDeparture, planTransit, type RideLeg, type TransitTrip } from "./transit";
+import { fetchRide, planTransit, type RideLeg, type TransitTrip } from "./transit";
 import { TransitJourney } from "./transit-journey";
 import { drawTravelIcon, MODE_ICONS, VEHICLE_ICONS } from "./travel-icons";
 import { fixPoint, pointOf, type Guidance, type StepRow, type Trip, type TripServices } from "./trip";
@@ -173,7 +173,7 @@ const editor = new DestinationEditor({
 
 const services: TripServices = {
   now: () => Date.now(),
-  findRoutes, roadSeconds, planTransit, fetchDeparture,
+  findRoutes, roadSeconds, planTransit, fetchRide,
   changed: () => changed(),
   alert: () => {
     // Whoever is looking at something else keeps it; the tray icon shows the turn there.
@@ -819,7 +819,7 @@ function describeGuidance(guidance: Guidance): string {
     case "wait":
       return `Waiting for ${describeRide(guidance.ride)}. Arriving ${formatTime(guidance.arriveMs)}.`;
     case "ride":
-      return `On ${guidance.ride.line}: ${guidance.stopsLeft} stops until ${guidance.ride.stops[guidance.ride.stops.length - 1]!.name}. Arriving ${formatTime(guidance.arriveMs)}.`;
+      return `On ${guidance.ride.line}: ${guidance.stopsLeft} stops until ${guidance.ride.stops[guidance.ride.stops.length - 1]!.name}${guidance.byClock ? ` (no GPS, ${clockLabel(guidance.ride).toLowerCase()})` : ""}. Arriving ${formatTime(guidance.arriveMs)}.`;
     case "message":
       return `${guidance.title}. ${guidance.hint}.`;
     case "arrived":

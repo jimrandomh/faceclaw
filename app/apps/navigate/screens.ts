@@ -280,6 +280,9 @@ function paintBottomLine(image: GrayImage, area: Area, strong: string, rest: str
 /** "Live" once the operator reports where it is; a timetable is only a plan. */
 export const sourceLabel = (ride: RideLeg): string => (ride.live ? "live" : "scheduled");
 
+/** What counting the stops without GPS goes by. */
+export const clockLabel = (ride: RideLeg): string => (ride.live ? "By live times" : "By timetable");
+
 export function paintGuidance(image: GrayImage, viewport: Viewport, guidance: Guidance, destination: string, nowMs: number): void {
   if (guidance.kind === "message") return paintMessage(image, viewport, guidance.title, guidance.hint);
   if (guidance.kind === "arrived") return paintMessage(image, viewport, "You're here", destination, "map-pin");
@@ -313,7 +316,7 @@ export function paintGuidance(image: GrayImage, viewport: Viewport, guidance: Gu
     });
     return;
   }
-  const top = paintBottomLine(image, area, formatTime(guidance.arriveMs), `${ride.line}  ${ride.headsign}`);
+  const top = paintBottomLine(image, area, formatTime(guidance.arriveMs), `${ride.line}  ${ride.headsign}`, guidance.byClock ? clockLabel(ride) : "");
   const isLater = guidance.getOff === "later";
   paintHero(image, above(top), {
     drawSymbol,

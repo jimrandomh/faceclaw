@@ -7,9 +7,10 @@ import type { RideLeg, TransitTrip, WalkLeg } from "./transit";
 import { TransitGuide, type TransitStatus } from "./transit-guide";
 import { fixPoint, pointOf, Retry, type Guidance, type StepRow, type Trip, type TripLine, type TripServices } from "./trip";
 
-/** How often the next ride's real departure is asked for, and from how long before it. */
-const DEPARTURE_INTERVAL_MS = 60_000;
-const DEPARTURE_WATCH_MS = 30 * 60_000;
+/** How often a ride's real times are asked for, from how long before it leaves until how long after it should be there. */
+const TIMES_INTERVAL_MS = 60_000;
+const TIMES_WATCH_MS = 30 * 60_000;
+const TIMES_OVERDUE_MS = 10 * 60_000;
 /** A new trip is planned at most this often: the service is run by volunteers. */
 const REPLAN_INTERVAL_MS = 60_000;
 /** The display stays on from this long before the ride leaves or arrives. */
@@ -25,11 +26,11 @@ export class TransitJourney implements Trip {
   private lastFix: TrackedLocation | null = null;
   private stopped = false;
   private told = "";
-  private readonly departures: Retry;
+  private readonly times: Retry;
   private readonly replan: Retry;
 
   constructor(readonly destination: Place, trip: TransitTrip, private readonly services: TripServices) {
-    this.departures = new Retry(DEPARTURE_INTERVAL_MS, services.now);
+    this.times = new Retry(TIMES_INTERVAL_MS, services.now);
     this.replan = new Retry(REPLAN_INTERVAL_MS, services.now);
     this.guide = new TransitGuide(trip);
     this.status = this.guide.update(null, services.now());
@@ -55,7 +56,7 @@ export class TransitJourney implements Trip {
     if (this.arrived || this.stopped) return;
     this.walk?.trip.tick();
     this.advance(null);
-    void this.refreshDeparture();
+    void this.refreshTimes();
   }
 
   /** The wearer is on the bus, off it, or at the stop, whatever GPS thinks. */
@@ -72,8 +73,8 @@ export class TransitJourney implements Trip {
       return { kind: "message", title: "Missed it", hint: this.replan.error ? this.replan.error.title : "Finding the next one" };
     }
     if (leg.kind === "walk") return this.walk!.trip.guidance();
-    const { stage, stopsLeft, getOff } = this.status;
-    return stage === "ride" ? { kind: "ride", ride: leg, stopsLeft, getOff, arriveMs } : { kind: "wait", ride: leg, arriveMs };
+    const { stage, stopsLeft, getOff, byClock } = this.status;
+    return stage === "ride" ? { kind: "ride", ride: leg, stopsLeft, getOff, byClock, arriveMs } : { kind: "wait", ride: leg, arriveMs };
   }
 
   steps(): StepRow[] {
@@ -155,15 +156,15 @@ export class TransitJourney implements Trip {
     if (!isFirst && !(stage === "ride" && getOff === "later")) this.services.alert();
   }
 
-  private async refreshDeparture(): Promise<void> {
+  private async refreshTimes(): Promise<void> {
     const { ride } = this.guide;
-    const isAhead = ride !== null && this.status.stage !== "ride" && !this.status.missed;
-    if (!isAhead || ride.departMs - this.services.now() > DEPARTURE_WATCH_MS) return;
-    await this.departures.run(async () => {
-      const departure = await this.services.fetchDeparture(ride);
-      if (this.stopped || !departure) return;
-      if (departure.cancelled) await this.planAgain();
-      else this.guide.applyDeparture(ride, departure);
+    const now = this.services.now();
+    if (!ride || this.status.missed || ride.departMs - now > TIMES_WATCH_MS || now - ride.arriveMs > TIMES_OVERDUE_MS) return;
+    await this.times.run(async () => {
+      const times = await this.services.fetchRide(ride);
+      if (this.stopped || !times || this.guide.ride !== ride) return;
+      if (!times.cancelled) this.guide.applyTimes(ride, times);
+      else if (this.status.stage !== "ride") await this.planAgain();
       this.services.changed();
     }, toNavigateError);
   }

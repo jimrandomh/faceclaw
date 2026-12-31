@@ -2,7 +2,7 @@
 import type { TrackedLocation, TrackingActivity } from "../../native/location-types";
 import type { NavigateError } from "./navigate-error";
 import type { Place, Point, RoadMode, Route, TravelMode, Turn } from "./route-types";
-import type { Departure, RideLeg, TransitTrip, Vehicle } from "./transit";
+import type { RideLeg, RideTimes, TransitTrip, Vehicle } from "./transit";
 
 /** What the guidance screen shows; the times are timestamps. */
 export type Guidance =
@@ -19,7 +19,7 @@ export type Guidance =
       note: string;
     }
   | { kind: "wait"; ride: RideLeg; arriveMs: number }
-  | { kind: "ride"; ride: RideLeg; stopsLeft: number; getOff: "later" | "next" | "now"; arriveMs: number }
+  | { kind: "ride"; ride: RideLeg; stopsLeft: number; getOff: "later" | "next" | "now"; byClock: boolean; arriveMs: number }
   | { kind: "message"; title: string; hint: string }
   | { kind: "arrived" };
 
@@ -62,7 +62,7 @@ export type TripServices = {
   findRoutes: (from: Point, to: Point, mode: RoadMode) => Promise<Route[]>;
   roadSeconds: (from: Point, to: Point, mode: RoadMode) => Promise<number>;
   planTransit: (from: Point, to: Point) => Promise<TransitTrip[]>;
-  fetchDeparture: (ride: RideLeg) => Promise<Departure | null>;
+  fetchRide: (ride: RideLeg) => Promise<RideTimes | null>;
   /** The screen shows something new. */
   changed: () => void;
   /** Worth lighting up a dark display for. */

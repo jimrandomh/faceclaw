@@ -13,7 +13,7 @@ const load = loader({ Math, JSON, Date, encodeURIComponent, setTimeout }, { '../
   if (answer instanceof Error) throw answer;
   return { ok: !answer.status, status: answer.status ?? 200, json: async () => answer };
 } } });
-const { parseTrips, parseDeparture, planTransit, fetchDeparture, decodePolyline } = load(APP + 'transit.ts');
+const { parseTrips, parseRideTimes, planTransit, fetchRide, decodePolyline } = load(APP + 'transit.ts');
 const { FEED_TEXT_MAX } = load(APP + 'feed-text.ts');
 const { TransitGuide } = load(APP + 'transit-guide.ts');
 const { TransitJourney } = load(APP + 'transit-journey.ts');
@@ -35,7 +35,7 @@ const line = (corners) => ({ points: encode(corners.map(point)), precision: 6 })
 /** Walk 200 m to First & Main, bus 38 for four stops east, walk 100 m north. */
 const LEGS = [
   { mode: 'WALK', from: place('START', [0, 0]), to: place('First & Main', [0, 200]), startTime: at(2), endTime: at(5), duration: 180, legGeometry: line([[0, 0], [0, 200]]) },
-  { mode: 'BUS', from: place('First & Main', [0, 200], { stopId: 's1', track: '2' }), to: place('Fifth & Main', [2000, 200], { arrival: at(16) }),
+  { mode: 'BUS', from: place('First & Main', [0, 200], { stopId: 's1', track: '2' }), to: place('Fifth & Main', [2000, 200], { stopId: 's5', arrival: at(16) }),
     startTime: at(8), endTime: at(16), scheduledStartTime: at(6), realTime: true, displayName: '38', headsign: '38 - Ocean Beach', routeShortName: '38', tripId: 't38',
     intermediateStops: [500, 1000, 1500].map((x, i) => place(`Stop ${i + 1}`, [x, 200], { arrival: at(10 + 2 * i) })), legGeometry: line([[0, 200], [2000, 200]]) },
   { mode: 'WALK', from: place('Fifth & Main', [2000, 200]), to: place('END', [2000, 300]), startTime: at(16), endTime: at(18), duration: 100, legGeometry: line([[2000, 200], [2000, 300]]) },
@@ -98,13 +98,23 @@ test('the service is asked with places only, and its failures are told apart', a
   }
 });
 
-test('a departure is found by its own trip', async () => {
-  const body = { stopTimes: [{ tripId: 'other', place: { departure: at(1) } }, { tripId: 't38', realTime: true, place: { departure: at(9) } }] };
-  assert.equal(JSON.stringify(parseDeparture(body, 't38')), JSON.stringify({ departMs: ms(9), live: true, cancelled: false }));
-  assert.equal(parseDeparture(body, 'gone'), null); assert.equal(parseDeparture({}, 't38'), null);
-  requests.length = 0; respond = () => body;
-  assert.equal((await fetchDeparture(trip().legs[1])).departMs, ms(9));
-  assert.match(requests[0], /stoptimes\?stopId=s1&n=12&time=2026-01-05T08%3A56/, 'by the timetable, a little back');
+/** What the service says of the whole way of bus 38, which comes from two stops before First & Main and goes on after Fifth & Main. */
+const vehicle = (late = 0, { boards = {}, ...extra } = {}) => {
+  const call = (name, stopId, min, more = {}) => place(name, [0, 0], { stopId, arrival: at(min + late), departure: at(min + late), scheduledDeparture: at(min), ...more });
+  return { legs: [{ mode: 'BUS', tripId: 't38', realTime: true, from: call('Depot', 's-1', 0),
+    intermediateStops: [call('Loop', 's1', 2), call('First & Main', 's1', 6, boards), ...[8, 10, 12].map((min, i) => call(`Stop ${i + 1}`, `m${i}`, min)), call('Fifth & Main', 's5', 14)],
+    to: call('Beach', 's9', 20), ...extra }] };
+};
+
+test('a ride is asked for by its own ID, and gets its real times at every stop', async () => {
+  const [, ride] = trip().legs;
+  requests.length = 0; respond = () => vehicle(5);
+  assert.equal(JSON.stringify(await fetchRide(ride)), JSON.stringify({ departMs: ms(11), arriveMs: [13, 15, 17, 19].map(ms), live: true, cancelled: false }));
+  assert.match(requests[0], /\/trip\?tripId=t38$/);
+  assert.equal(parseRideTimes(vehicle(0, { cancelled: true }), ride).cancelled, true);
+  assert.equal(parseRideTimes(vehicle(0, { boards: { cancelled: true } }), ride).cancelled, true, 'the bus runs, but not from here');
+  assert.equal(parseRideTimes(vehicle(0, { boards: { stopId: 'moved' } }), ride), null);
+  for (const nothing of [{}, { legs: [] }, { legs: [{ tripId: 't38' }] }, vehicle(0, { tripId: 'other' })]) assert.equal(parseRideTimes(nothing, ride), null);
 });
 
 test('walk, wait, ride, get off and walk again, by GPS', () => {
@@ -147,8 +157,8 @@ test('a delay moves the ride and the arrival, and the wearer can correct any ste
   const guide = new TransitGuide(trip());
   const { ride } = guide;
   assert.equal(guide.arriveMs(), ms(16) + 100_000);
-  guide.applyDeparture(ride, { departMs: ms(13), live: true, cancelled: false });
-  assert.equal(guide.arriveMs(), ms(21) + 100_000); assert.equal(ride.stops[0].arriveMs, ms(15));
+  guide.applyTimes(ride, { departMs: ms(13), arriveMs: [15, 17, 19, 22].map(ms), live: true, cancelled: false });
+  assert.equal(guide.arriveMs(), ms(22) + 100_000); assert.equal(ride.stops[0].arriveMs, ms(15));
   const stages = [0, 1, 2, 3].map(() => { guide.skip(); return guide.update(null, ms(5)).stage; });
   assert.equal(stages.join(), 'wait,ride,walk,arrived');
 });
@@ -158,7 +168,7 @@ function journey(overrides = {}) {
   const world = { nowMs: ms(3), alerts: 0, plans: 0, departures: 0 };
   const services = { now: () => world.nowMs, changed() {}, alert: () => { world.alerts++; }, roadSeconds: async () => 60,
     findRoutes: async () => parseRoutes(JSON.stringify({ routes: [mapsRoute([['Turn right onto Elm St', [0, 0], [0, 100]], ['Arrive', [0, 100], [0, 200]]])] }), 'walk'),
-    planTransit: async () => { world.plans++; return [trip()]; }, fetchDeparture: async () => { world.departures++; return null; }, ...overrides };
+    planTransit: async () => { world.plans++; return [trip()]; }, fetchRide: async () => { world.departures++; return null; }, ...overrides };
   const [longitude, latitude] = point([2000, 300]);
   const subject = new TransitJourney({ name: 'Museum', address: '', longitude, latitude, distanceMeters: null }, trip(), services);
   const go = (corner, min, speed) => { world.nowMs = ms(min); subject.onFix(fix(corner, min, speed)); return subject.guidance(); };
@@ -191,7 +201,7 @@ test('a missed or cancelled ride is planned again, not more than once a minute',
   assert.equal(world.plans, 1); assert.equal(subject.guidance().title, 'Missed it'); assert.equal(subject.guidance().hint, 'Something went wrong');
   go([0, 190], 12.1, 0); await flush(); assert.equal(world.plans, 2);
 
-  const cancelled = journey({ fetchDeparture: async () => ({ departMs: ms(8), live: true, cancelled: true }) });
+  const cancelled = journey({ fetchRide: async () => ({ departMs: ms(8), arriveMs: [10, 12, 14, 16].map(ms), live: true, cancelled: true }) });
   cancelled.world.nowMs = ms(4); cancelled.subject.tick(); await flush(); await flush();
   assert.equal(cancelled.world.plans, 1);
 });
@@ -202,4 +212,34 @@ test('the next departure is refreshed each minute, only near its time, and never
   for (const min of [4, 4.2, 4.9, 5.1]) { world.nowMs = ms(min); subject.tick(); await flush(); }
   assert.equal(world.departures, 2);
   subject.stop(); world.nowMs = ms(7); subject.tick(); await flush(); assert.equal(world.departures, 2);
+});
+
+/** One tick a minute; the wearer stands where they are told to, or GPS is silent. */
+async function pass(h, fromMin, toMin, corner = null) {
+  for (let min = fromMin; min <= toMin; min++) {
+    h.world.nowMs = ms(min);
+    if (corner) h.subject.onFix(fix(corner, min, 0)); else h.subject.tick();
+    h.subject.tick(); await flush(); await flush();
+  }
+}
+
+test('a bus without live times may just be late; one that is known to have left is missed', () => {
+  const planned = trip(); planned.legs[1].live = false;
+  const guide = new TransitGuide(planned);
+  guide.update(fix([0, 190], 5), ms(5));
+  assert.equal(guide.update(fix([5, 200], 17.5, 0), ms(17.5)).missed, false);
+  assert.equal(guide.update(fix([300, 200], 17.8, 9), ms(17.8)).stage, 'ride', 'there it is');
+  const gone = trip(); gone.legs[1].live = false;
+  const late = new TransitGuide(gone);
+  late.update(fix([0, 190], 5), ms(5)); assert.equal(late.update(fix([5, 200], 18.1, 0), ms(18.1)).missed, true);
+});
+
+test('underground it says what the stops are counted by, and asks for live times on the way', async () => {
+  const h = journey({ fetchRide: async () => { h.world.departures++; return { departMs: ms(8), arriveMs: [10, 12, 14, 30].map(ms), live: true, cancelled: false }; } });
+  assert.equal(h.go([0, 190], 5).kind, 'wait');
+  await pass(h, 6, 17);
+  const { kind, byClock, stopsLeft, getOff } = h.subject.guidance();
+  assert.deepEqual({ kind, byClock, stopsLeft, getOff }, { kind: 'ride', byClock: true, stopsLeft: 1, getOff: 'next' }, 'held up before the last stop');
+  assert.ok(h.world.departures > 8);
+  assert.equal(h.go([1700, 200], 18, 9).byClock, false);
 });

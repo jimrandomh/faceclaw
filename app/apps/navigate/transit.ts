@@ -21,15 +21,11 @@ const CONTACT_USER_AGENT = `${USER_AGENT} (https://github.com/jimrandomh/facecla
 const TIMEOUT_MS = 20_000;
 const TRIPS_WANTED = 5;
 const TRIPS_SHOWN = 4;
-/** Departures looked through for the wearer's own bus. */
-const DEPARTURES_WANTED = 12;
-/** Look this far back, so a late bus is still in the list. */
-const DEPARTURES_LOOKBACK_MS = 10 * 60_000;
 /** A walk shorter than this between two rides is a change on the spot. */
 const NEGLIGIBLE_WALK_M = 15;
 
 export type Vehicle = "bus" | "metro" | "tram" | "train" | "ferry";
-export type Stop = { name: string; point: Point; arriveMs: number };
+export type Stop = { name: string; stopId: string; point: Point; arriveMs: number };
 
 export type WalkLeg = {
   kind: "walk"; toName: string; to: Point; meters: number; seconds: number; coordinates: Point[]; startMs: number; endMs: number;
@@ -64,14 +60,13 @@ export async function planTransit(from: Point, to: Point, nowMs = Date.now()): P
   return trips;
 }
 
-export type Departure = { departMs: number; live: boolean; cancelled: boolean };
+/** A ride by the latest times: when it leaves, and when it is at each of its stops. */
+export type RideTimes = { departMs: number; arriveMs: number[]; live: boolean; cancelled: boolean };
 
-/** When the ride really leaves, or null when the stop's list doesn't have it (any more). */
-export async function fetchDeparture(ride: RideLeg): Promise<Departure | null> {
+/** The vehicle's own times, or null when they don't cover the ride (any more). */
+export async function fetchRide(ride: RideLeg): Promise<RideTimes | null> {
   if (!ride.fromStopId || !ride.tripId) return null;
-  return parseDeparture(await get("stoptimes", {
-    stopId: ride.fromStopId, n: String(DEPARTURES_WANTED), time: new Date(ride.plannedDepartMs - DEPARTURES_LOOKBACK_MS).toISOString(),
-  }), ride.tripId);
+  return parseRideTimes(await get("trip", { tripId: ride.tripId }), ride);
 }
 
 async function get(path: string, params: Record<string, string>): Promise<Json> {
@@ -95,11 +90,22 @@ const time = (value: unknown): number => Date.parse(String(value ?? ""));
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const list = (value: unknown): Json[] => (Array.isArray(value) ? value : []);
 
-export function parseDeparture(body: Json, tripId: string): Departure | null {
-  const match = list(body.stopTimes).find((stopTime) => stopTime.tripId === tripId);
-  const departMs = time(match?.place?.departure);
-  if (!match || !Number.isFinite(departMs)) return null;
-  return { departMs, live: match.realTime === true, cancelled: match.cancelled === true || match.place?.cancelled === true };
+/** The answer covers all of the vehicle's way, from its first stop to its last; the wearer rides a part of it. */
+export function parseRideTimes(body: Json, ride: RideLeg): RideTimes | null {
+  const leg = list(body.legs).find((candidate) => candidate.tripId === ride.tripId);
+  if (!leg) return null;
+  const calls = [leg.from as Json, ...list(leg.intermediateStops), leg.to as Json];
+  // A line that comes by a stop twice is boarded at the planned time.
+  const boards = calls.findIndex((call) => call?.stopId === ride.fromStopId && time(call?.scheduledDeparture) === ride.plannedDepartMs);
+  const stops = calls.slice(boards + 1, boards + 1 + ride.stops.length);
+  const last = stops[ride.stops.length - 1];
+  const departMs = time(calls[boards]?.departure);
+  if (boards < 0 || last?.stopId !== ride.stops[ride.stops.length - 1]!.stopId || !Number.isFinite(departMs)) return null;
+  const arriveMs = stops.map((stop, index) => {
+    const at = time(stop?.arrival ?? stop?.departure);
+    return Number.isFinite(at) ? at : ride.stops[index]!.arriveMs + departMs - ride.departMs;
+  });
+  return { departMs, arriveMs, live: leg.realTime === true, cancelled: [leg, calls[boards], last].some((part) => part?.cancelled === true) };
 }
 
 export function parseTrips(body: Json): TransitTrip[] {
@@ -154,7 +160,7 @@ function parseRide(leg: Json): RideLeg | null {
   const stops: Stop[] = [];
   for (const stop of [...list(leg.intermediateStops), leg.to as Json]) {
     const point = pointOf(stop);
-    if (point) stops.push({ name: feedText(stop?.name), point, arriveMs: time(stop?.arrival ?? stop?.departure) });
+    if (point) stops.push({ name: feedText(stop?.name), stopId: text(stop?.stopId), point, arriveMs: time(stop?.arrival ?? stop?.departure) });
   }
   const departMs = time(leg.startTime);
   const arriveMs = time(leg.endTime);

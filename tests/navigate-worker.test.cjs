@@ -8,7 +8,7 @@ const WINDOW = 'navigate:main';
 const END = CITY.at(-1).at(-1);
 
 /** The real worker with the phone's sensors and the map services stood in for. */
-async function app({ settings = {}, configured = true, Tracker = null } = {}) {
+async function app({ settings = {}, configured = true, Tracker = null, planTransit = null } = {}) {
   const posts = [];
   const gps = { starts: [], stops: 0, activities: [] };
   const compass = { on: false };
@@ -36,7 +36,8 @@ async function app({ settings = {}, configured = true, Tracker = null } = {}) {
   const parse = env.load('apps/navigate/mapkit-parse');
   const errors = env.load('apps/navigate/navigate-error');
   const transit = env.load('apps/navigate/transit');
-  transit.fetchDeparture = async () => null;
+  transit.fetchRide = async () => null;
+  if (planTransit) transit.planTransit = planTransit;
   env.load('apps/navigate/navigate-app.worker');
   const send = async (message) => { globals.onmessage({ data: message }); await flush(); };
   const viewport = env.load('ui/shell/geometry').appViewport('min', 'navigate');
@@ -181,9 +182,9 @@ test('home is a name to go to', async (t) => {
 });
 
 /** Time only passes by `later`. */
-async function waiting(t) {
+async function waiting(t, options) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_790_000_000_000 });
-  const h = await app(); t.after(h.close);
+  const h = await app(options); t.after(h.close);
   return Object.assign(h, { later: async (seconds) => { t.mock.timers.tick(seconds * 1000); await flush(); } });
 }
 
