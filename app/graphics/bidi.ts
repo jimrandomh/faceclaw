@@ -61,6 +61,11 @@ function bidiClass(codePoint: number): number {
   return runClasses![low]!;
 }
 
+/** Whether the character is written on the one before it: accents, vowel signs. */
+export function isMark(codePoint: number): boolean {
+  return bidiClass(codePoint) === NSM;
+}
+
 const MIRROR_PAIRS = "()[]{}<>«»‹›≤≥≪≫⁅⁆⁽⁾₍₎⟦⟧⟨⟩⟪⟫⦃⦄⦅⦆〈〉《》「」『』【】〔〕〖〗（）［］｛｝＜＞";
 /** Pairs of the above that are brackets to rule N0; the others only mirror. */
 const NOT_BRACKETS = "<>«»‹›≤≥≪≫＜＞";

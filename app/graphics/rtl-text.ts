@@ -16,7 +16,7 @@ const LRM = "\u200e";
 const RLM = "\u200f";
 
 /** Characters that only steer layout and have neither ink nor width. */
-function isInvisible(codePoint: number): boolean {
+export function isInvisible(codePoint: number): boolean {
   return (codePoint >= 0x200b && codePoint <= 0x200f) || (codePoint >= 0x202a && codePoint <= 0x202e)
     || (codePoint >= 0x2060 && codePoint <= 0x2069) || codePoint === 0x061c || codePoint === 0xfeff;
 }

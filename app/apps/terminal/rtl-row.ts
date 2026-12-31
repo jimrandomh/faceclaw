@@ -7,8 +7,8 @@
 import type { Glyph } from "../../graphics/bdffont";
 import type { ArabicFace } from "../../graphics/arabic-font";
 import type { GrayImage, UiFont } from "../../graphics/image";
-import { containsRtl } from "../../graphics/bidi";
-import { toCodePoints, visualLine, type LineCharacter } from "../../graphics/rtl-text";
+import { containsRtl, isMark } from "../../graphics/bidi";
+import { isInvisible, toCodePoints, visualLine, type LineCharacter } from "../../graphics/rtl-text";
 
 /** How far Arabic-script words may reach into the space around their cells before the row's text gets smaller, in cells. */
 const OVERHANG = 1;
@@ -25,9 +25,11 @@ export type RowLayout = {
   screenColumn: number[];
 };
 
-/** Box drawing and block elements frame text and stay where they are. */
-const isFrame = (codePoint: number) => codePoint >= 0x2500 && codePoint <= 0x259f;
+/** Box drawing, block elements and the "|" of a plain text table frame text and stay where they are. */
+const isFrame = (codePoint: number) => (codePoint >= 0x2500 && codePoint <= 0x259f) || codePoint === 0x7c;
 const SPACE = 0x20;
+/** What a program puts in front of a line of text: its number, a time, the signs of a diff. */
+const LINE_FRONT = /^[ 0-9+\-:.,/]*/;
 
 /** Lay out a row for which containsRtl holds. */
 export function layoutRtlRow(text: string): RowLayout {
@@ -64,12 +66,19 @@ export function layoutRtlRow(text: string): RowLayout {
     let to = from;
     while (to < codePoints.length && !isFrame(codePoints[to]!) && !(codePoints[to] === SPACE && codePoints[to + 1] === SPACE)) to++;
     if (to === from) to++;
-    const stretch = codePoints.slice(from, to);
-    // What leads up to the text (a prompt, a bullet) stays at the left.
-    const lead = containsRtl(String.fromCodePoint(...stretch)) ? stretch.findIndex((codePoint) => !isLead(codePoint)) : -1;
-    const body = lead < 0 ? to : from + lead;
+    const stretch = String.fromCodePoint(...codePoints.slice(from, to));
+    let body = to;
+    let end = to;
+    if (containsRtl(stretch)) {
+      // What leads up to the text (a line number, a prompt, a bullet) stays at the left, and the space after it at the right.
+      body = from;
+      if (codePoints.slice(0, from).every((codePoint) => codePoint === SPACE)) body += LINE_FRONT.exec(stretch)![0].length;
+      while (isLead(codePoints[body]!)) body++;
+      while (codePoints[end - 1] === SPACE) end--;
+    }
     for (let i = from; i < body; i++) place(i, i + 1);
-    if (body < to) place(body, to);
+    if (body < end) place(body, end);
+    for (let i = end; i < to; i++) place(i, i + 1);
     from = to;
   }
   return { pieces, screenColumn };
@@ -88,10 +97,7 @@ function cellsBefore(codePoints: readonly number[]): number[] {
   return cells;
 }
 
-function takesCell(codePoint: number): boolean {
-  return !/[\u0300-\u036f\u0591-\u05bd\u0610-\u061a\u061c\u064b-\u065f\u0670\u06d6-\u06dc\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
-    .test(String.fromCodePoint(codePoint));
-}
+const takesCell = (codePoint: number) => !isMark(codePoint) && !isInvisible(codePoint);
 
 /** Arabic-script words with one space between each: they share the room their cells give them. */
 type WordRun = { column: number; columns: number; words: (readonly LineCharacter[])[] };

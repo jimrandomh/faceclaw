@@ -283,6 +283,41 @@ test('a terminal row keeps its frame, its columns and its prompt', () => {
   assert.deepEqual([last.column, last.columns, first.column, first.columns], [4, 3, 8, 3]);
 });
 
+const PHRASES = ['سیب سرخ', 'علی', 'تهران'];
+/** The row as it shows, its letters in the form without neighbours; an empty cell is a space. */
+const row = (text) => Array.from(cells(text), (character) => character ?? ' ').join('');
+
+test('the columns of a table drawn with | stay under their names', () => {
+  const [apple, ali, tehran] = PHRASES;
+  assert.equal(row(` ${ali}  | 30 | ${tehran}`), ` ${reversed(ali)}  | 30 | ${reversed(tehran)}`, 'psql');
+  assert.equal(row(`| ${apple} | 30 | ${tehran} |`), `| ${reversed(apple)} | 30 | ${reversed(tehran)} |`, 'mysql, Markdown');
+  assert.equal(row(`|${ali}|30|${tehran}|`), `|${reversed(ali)}|30|${reversed(tehran)}|`);
+});
+
+test('line numbers and the signs of a diff stay in front of their line', () => {
+  const [apple] = PHRASES, shows = reversed(apple);
+  for (const front of [' 12 ', '100 ', '12:', '12-', '+', '- ', '  12 + ', '12 -']) assert.equal(row(front + apple), front + shows, front);
+  assert.equal(row(`۳۰ ${apple}`), `${shows} ۳۰`, 'a number in the text is part of it');
+  assert.equal(row(`${apple} 30`), `30 ${shows}`);
+});
+
+test('the space after a phrase stays after it', () => {
+  assert.equal(row('│ علی │'), `│ ${reversed('علی')} │`);
+  assert.equal(row('| علی |'), `| ${reversed('علی')} |`);
+  assert.equal(rtlScreenColumn('> علی ', 5), 5, 'the cursor after a space just typed');
+});
+
+test('marks take no cell, as in the terminal itself', async () => {
+  const { Terminal } = require('@xterm/headless');
+  for (const text of ['ש\u05c1לום | x', 'بِس\u06e1مِ | x', 'سَلّ\u0670م | x', 'ב\u05bf\u05c7ב | x']) {
+    const terminal = new Terminal({ cols: 40, rows: 2, allowProposedApi: true });
+    await new Promise((done) => terminal.write(text, done));
+    const { column } = layoutRtlRow(text).pieces.find(({ characters }) => characters[0].codePoint === 0x78);
+    assert.equal(column, terminal.buffer.active.cursorX - 1, text);
+    terminal.dispose();
+  }
+});
+
 test('the terminal cursor shows on the letter it is on', () => {
   assert.equal(rtlScreenColumn('ls -la', 3), 3);
   assert.equal(rtlScreenColumn('> سیب', 2), 4);
