@@ -1,3 +1,4 @@
+import CommonCrypto
 import CoreBluetooth
 import CryptoKit
 import Foundation
@@ -9,14 +10,32 @@ import os
  so nothing depends on this link: without it input is only slower. The phone's end is
  App_Resources/iOS/src/FaceclawWatchRadio.m; the frame is described in wear/PROTOCOL.md.
 
- Anyone can write to the phone's characteristic, so each frame is signed with a key that came over
- WatchConnectivity and carries a counter that only goes up.
+ The key comes over WatchConnectivity. What to look for is made from it, and anyone could repeat
+ that, so frames are encrypted as well as signed. They carry a counter that only goes up.
  */
 final class PhoneRadio: NSObject, @unchecked Sendable {
-    // Keep in sync with FaceclawWatchRadio.m.
-    static let service = CBUUID(string: "8B1D2C5E-6F0A-4E57-9C39-2F6A7D10FC01")
-    static let input = CBUUID(string: "8B1D2C5E-6F0A-4E57-9C39-2F6A7D10FC02")
-    static let macLength = 16
+    /** The link's key never does two jobs itself: each has one made from it. Keep in sync with FaceclawWatchRadio.m. */
+    struct Keys: Equatable {
+        let encrypting: SymmetricKey
+        let signing: SymmetricKey
+        let service: CBUUID
+        let input: CBUUID
+
+        init(_ key: Data) {
+            func derive(_ purpose: String) -> Data {
+                Data(HMAC<SHA256>.authenticationCode(for: Data(purpose.utf8), using: SymmetricKey(data: key)))
+            }
+            encrypting = SymmetricKey(data: derive("encrypt"))
+            signing = SymmetricKey(data: derive("sign"))
+            service = CBUUID(data: derive("service").prefix(16))
+            input = CBUUID(data: derive("input").prefix(16))
+        }
+    }
+
+    private static let ivLength = kCCBlockSizeAES128
+    private static let macLength = 16
+    /** Shorter payloads are filled up to this, so that a frame's length doesn't say which gesture it is. */
+    private static let paddedLength = 128
 
     /** What a frame carries, by the message's path; nothing else goes over this link. */
     static func code(for path: String) -> UInt8? {
@@ -43,21 +62,21 @@ final class PhoneRadio: NSObject, @unchecked Sendable {
     private var central: CBCentralManager?
     private var phone: CBPeripheral?
     private var characteristic: CBCharacteristic?
-    private var key: SymmetricKey?
+    private var keys: Keys?
     private var isWanted = false
     private var scanEnds: DispatchWorkItem?
     private var waiting: [Data] = []
     /** When a message last went only the slower way. */
     private var missedAt = -TimeInterval.infinity
 
-    /** Called on the radio's queue when messages begin or cease to get through this way. */
-    var onConnection: (@Sendable (Bool) -> Void)?
-
     /** `mayAsk`: the app is in front, where watchOS can ask the wearer for Bluetooth. */
     func update(key: Data?, wanted: Bool, mayAsk: Bool) {
         queue.async { [self] in
-            self.key = key.map { SymmetricKey(data: $0) }
-            isWanted = wanted && key != nil
+            let keys = key.map(Keys.init)
+            // Another launch of the phone app, which is found by another name.
+            if keys != self.keys { close() }
+            self.keys = keys
+            isWanted = wanted && keys != nil
             guard isWanted else { return close() }
             if central == nil {
                 guard CBManager.authorization == .allowedAlways || (mayAsk && CBManager.authorization == .notDetermined) else { return }
@@ -73,31 +92,49 @@ final class PhoneRadio: NSObject, @unchecked Sendable {
 
     func send(path: String, json: String, counter: Int64) {
         guard let code = Self.code(for: path) else { return }
-        queue.async { [self] in write(code, json, counter) }
+        queue.async { [self] in
+            if !write(code, json, counter) { missedAt = ProcessInfo.processInfo.systemUptime }
+        }
     }
 
-    static func frame(code: UInt8, counter: Int64, json: String, key: SymmetricKey) -> Data {
-        var head = Data([code])
-        withUnsafeBytes(of: counter.bigEndian) { head.append(contentsOf: $0) }
+    static func frame(code: UInt8, counter: Int64, json: String, keys: Keys) -> Data? {
+        var plain = Data([code])
+        withUnsafeBytes(of: counter.bigEndian) { plain.append(contentsOf: $0) }
         let body = Data(json.utf8)
-        let mac = HMAC<SHA256>.authenticationCode(for: head + body, using: key)
-        return head + Data(mac).prefix(macLength) + body
+        plain += body + Data(repeating: UInt8(ascii: " "), count: max(0, paddedLength - body.count))
+        let iv = Data((0..<ivLength).map { _ in UInt8.random(in: .min ... .max) })
+        guard let sealed = encrypt(plain, keys.encrypting, iv) else { return nil }
+        let mac = HMAC<SHA256>.authenticationCode(for: iv + sealed, using: keys.signing)
+        return iv + Data(mac).prefix(macLength) + sealed
     }
 
-    private func write(_ code: UInt8, _ json: String, _ counter: Int64) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard let phone, let characteristic, let key, phone.state == .connected else {
-            missedAt = now
-            return look()
+    /** AES-256 in counter mode, as the phone's end is Objective-C, which CryptoKit's ciphers aren't there for. */
+    private static func encrypt(_ plain: Data, _ key: SymmetricKey, _ iv: Data) -> Data? {
+        var cryptor: CCCryptorRef?
+        let created = key.withUnsafeBytes { key in
+            iv.withUnsafeBytes { iv in
+                CCCryptorCreateWithMode(CCOperation(kCCEncrypt), CCMode(kCCModeCTR), CCAlgorithm(kCCAlgorithmAES), CCPadding(ccNoPadding),
+                                        iv.baseAddress, key.baseAddress, key.count, nil, 0, 0, 0, &cryptor)
+            }
         }
-        let frame = Self.frame(code: code, counter: counter, json: json, key: key)
-        guard now - missedAt > Self.overtakeTime, waiting.count < Self.waitingLimit,
-              frame.count <= phone.maximumWriteValueLength(for: .withoutResponse) else {
-            missedAt = now
-            return
+        guard created == kCCSuccess, let cryptor else { return nil }
+        defer { CCCryptorRelease(cryptor) }
+        var sealed = [UInt8](repeating: 0, count: plain.count), moved = 0
+        let done = plain.withUnsafeBytes { CCCryptorUpdate(cryptor, $0.baseAddress, plain.count, &sealed, sealed.count, &moved) }
+        return done == kCCSuccess && moved == plain.count ? Data(sealed) : nil
+    }
+
+    private func write(_ code: UInt8, _ json: String, _ counter: Int64) -> Bool {
+        guard let phone, let characteristic, let keys, phone.state == .connected else {
+            look()
+            return false
         }
+        guard ProcessInfo.processInfo.systemUptime - missedAt > Self.overtakeTime, waiting.count < Self.waitingLimit,
+              let frame = Self.frame(code: code, counter: counter, json: json, keys: keys),
+              frame.count <= phone.maximumWriteValueLength(for: .withoutResponse) else { return false }
         waiting.append(frame)
         flush(phone, characteristic)
+        return true
     }
 
     private func flush(_ phone: CBPeripheral, _ characteristic: CBCharacteristic) {
@@ -107,16 +144,15 @@ final class PhoneRadio: NSObject, @unchecked Sendable {
     }
 
     private func forget() {
-        if characteristic != nil { onConnection?(false) }
         phone = nil
         characteristic = nil
         waiting = []
     }
 
     private func look() {
-        guard isWanted, phone == nil, let central, central.state == .poweredOn, !central.isScanning else { return }
-        if let known = central.retrieveConnectedPeripherals(withServices: [Self.service]).first { return join(known, central) }
-        central.scanForPeripherals(withServices: [Self.service])
+        guard isWanted, let keys, phone == nil, let central, central.state == .poweredOn, !central.isScanning else { return }
+        if let known = central.retrieveConnectedPeripherals(withServices: [keys.service]).first { return join(known, central) }
+        central.scanForPeripherals(withServices: [keys.service])
         let ends = DispatchWorkItem { [weak self] in self?.rest() }
         scanEnds = ends
         queue.asyncAfter(deadline: .now() + Self.scanTime, execute: ends)
@@ -162,7 +198,8 @@ extension PhoneRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        peripheral.discoverServices([Self.service])
+        guard let keys else { return drop(peripheral) }
+        peripheral.discoverServices([keys.service])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) { lost(peripheral, error) }
@@ -177,12 +214,12 @@ extension PhoneRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let service = peripheral.services?.first(where: { $0.uuid == Self.service }) else { return drop(peripheral) }
-        peripheral.discoverCharacteristics([Self.input], for: service)
+        guard let keys, let service = peripheral.services?.first(where: { $0.uuid == keys.service }) else { return drop(peripheral) }
+        peripheral.discoverCharacteristics([keys.input], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard let found = service.characteristics?.first(where: { $0.uuid == Self.input }) else { return drop(peripheral) }
+        guard let found = service.characteristics?.first(where: { $0.uuid == keys?.input }) else { return drop(peripheral) }
         // Never notified: subscribing is how the phone learns that the watch has gone.
         peripheral.setNotifyValue(true, for: found)
     }
@@ -190,8 +227,7 @@ extension PhoneRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, characteristic.isNotifying else { return drop(peripheral) }
         self.characteristic = characteristic
-        onConnection?(true)
-        write(Self.hello, "{}", InputCounter.next())
+        _ = write(Self.hello, "{}", InputCounter.next())
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {

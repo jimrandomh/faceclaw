@@ -174,7 +174,7 @@ static double ReadNumber(NSString *json, NSString *key) {
     [self sendLive:message];
 }
 
-/** What the watch signs its frames with, or nil while the direct link isn't offered. */
+/** What the watch makes its frames' keys from, or nil while the direct link isn't offered. */
 - (NSString *)radioKey {
     return self.offersDirectLink ? [self.radio.key base64EncodedStringWithOptions:0] : nil;
 }
@@ -188,9 +188,14 @@ static double ReadNumber(NSString *json, NSString *key) {
         }];
     }
     self.offersDirectLink = offered;
-    [self.radio setActive:offered];
+    [self updateRadio];
     // The watch learns of it by the key beside the state.
     if (self.lastState) [self publishState:self.lastState force:YES];
+}
+
+/** Only the watch app looks for the phone, and only while it's open, so nobody else hears of it. */
+- (void)updateRadio {
+    [self.radio setActive:self.offersDirectLink findable:self.offersDirectLink && WCSession.isSupported && WCSession.defaultSession.isReachable];
 }
 
 - (void)sendEvent:(NSString *)json sticky:(BOOL)sticky {
@@ -307,6 +312,7 @@ static double ReadNumber(NSString *json, NSString *key) {
 }
 
 - (void)notifyConnection {
+    [self updateRadio];
     if (self.connectionHandler) self.connectionHandler();
 }
 

@@ -135,25 +135,33 @@ drops.** The watch can wake the phone app, and does so with any message.
 
 WatchConnectivity takes 100 ms or more each way, so with Settings > Watch > Direct Bluetooth
 link on, `/faceclaw/input`, `/faceclaw/press` and `/faceclaw/command` are also sent over a
-Bluetooth link of their own while the glasses are in use:
+Bluetooth link of their own while the glasses are in use and the watch app is in front:
 `apple-watch/Faceclaw/PhoneRadio.swift` is the central,
 `App_Resources/iOS/src/FaceclawWatchRadio.m` the peripheral. Both copies carry the same `id` in
 their payload, and the phone acts on the first. Acks and everything else, typed text and
 assistant queries included, stay on WatchConnectivity, and without the direct link input is
 only slower.
 
+The phone hands the watch a random key, new with each launch of the phone app, as `radioKey`
+(base64) beside `json` in live states and in the application context. A state without it
+withdraws the offer, and the watch closes the link. Everything else is made from that key, as
+HMAC-SHA256 of a word: the service's UUID (`service`, first 16 bytes), the characteristic's
+(`input`, likewise), the key that encrypts (`encrypt`) and the one that signs (`sign`). The
+phone advertises the service only while the watch app is reachable and not connected yet.
+
 A frame is written without response to the one characteristic:
 
 | Bytes | Content |
 | --- | --- |
+| 16 | random, the initial counter block |
+| 16 | the first half of HMAC-SHA256 over the other parts, by the signing key |
+| rest | the parts below, encrypted with AES-256 in counter mode |
+
+| Bytes, decrypted | Content |
+| --- | --- |
 | 1 | 0 hello (says the link works), 1 input, 2 press, 3 command |
 | 8 | counter, big-endian: the payload's `id`, from the watch's clock in ms. The phone drops a frame that isn't higher than every input before it, by either way, or is over 5 s old |
-| 16 | the first half of HMAC-SHA256 over the other parts |
-| rest | the JSON payload, signed but not encrypted |
-
-The key is random, new with each launch of the phone app, and reaches the watch as `radioKey`
-(base64) beside `json` in live states and in the application context. A state without it
-withdraws the offer, and the watch closes the link.
+| rest | the JSON payload, filled up with spaces to 128 bytes so that its length says nothing |
 
 `isReachable` lags a moment behind a wrist raise, so the watch holds gestures for up
 to 1.5 s rather than failing them. Touch-downs (`/faceclaw/press`) are never held.

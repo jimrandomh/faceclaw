@@ -239,6 +239,8 @@ The Faceclaw app for Apple Watch (apple-watch/) talks to the iPhone app over
 Apple's WatchConnectivity, and Faceclaw does not send any of it to a server.
 If you turn on Settings > Watch > Direct Bluetooth link, gestures and commands
 (such as which app to open) also travel over a Bluetooth link between the two
-apps. They are signed, so that nobody else can control your glasses, but not
-encrypted, so someone nearby with radio equipment could read them. Typed text
-and assistant questions never use that link.
+apps. They are encrypted, and signed so that nobody else can control your
+glasses. While the watch app is open and until the watch has connected, your
+iPhone broadcasts an identifier for the watch to find. It is random and changes
+each time the iPhone app starts. Typed text and assistant questions never use
+that link.

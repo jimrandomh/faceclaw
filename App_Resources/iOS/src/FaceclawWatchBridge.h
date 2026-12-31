@@ -55,9 +55,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)sendEvent:(NSString *)json sticky:(BOOL)sticky;
 /** A live message on any phone -> watch path; dropped if the watch app isn't in front. */
 - (void)sendToWatch:(NSString *)path json:(NSString *)json;
-/** Reply to a watch message; `seq` echoes the watch's sequence number. */
 /** Offer the watch the direct Bluetooth link for its input (FaceclawWatchRadio.h), or withdraw it. */
 - (void)setDirectLink:(BOOL)offered;
+/** Reply to a watch message; `seq` echoes the watch's sequence number. */
 - (void)sendAck:(double)seq ok:(BOOL)ok jsReady:(BOOL)jsReady message:(NSString *)message;
 @end
 

@@ -184,7 +184,7 @@ to Public Beta.
 ```bash
 node tests/apple-watch-native.cjs             # gestures, wire format, status line, on the Mac
 node --test tests/ios-watch-remote.test.cjs   # the phone side
-node tests/ios-watch-radio-native.cjs         # both ends of the direct link's signed frames
+node tests/ios-watch-radio-native.cjs         # both ends of the direct link
 ```
 
 The UI tests drive the real app with synthesized touches on a watch simulator. Those
