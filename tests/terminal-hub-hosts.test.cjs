@@ -56,7 +56,7 @@ test('every configured host gets a row in stored order that says its state and i
   h.add('delta', { enabled: false });
   h.add('epsilon', { url: 'bad' });
   assert.deepEqual(rows(h.items()), [
-    '# alpha  (connecting) [x]',
+    '# alpha  (connecting)',
     '# beta [x]',
     'vim',
     '# gamma  (retrying) > Connect now',
@@ -73,7 +73,9 @@ test('a lone host still shows its row; a connected host launches when presets ex
   assert.deepEqual(rows(h.items()), ['# solo > New shell', '(no live sessions; run g2mirror <command>)']);
   const lone = hub();
   lone.add('solo', { phase: 'connecting' });
-  assert.deepEqual(rows(lone.items()), ['# solo  (connecting) [x]']);
+  assert.deepEqual(rows(lone.items()), ['# solo  (connecting)'], 'keeps the highlight of the tap that connected it');
+  lone.items()[0].onSelect();
+  assert.deepEqual(lone.connected, []);
 });
 
 test('a tmux host can always start a shell, and says so instead of explaining an empty list', () => {

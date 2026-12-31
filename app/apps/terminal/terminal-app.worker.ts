@@ -521,7 +521,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         activeViewId = window.windowId;
         maybeReconnectView(window);
       }
-      if (window.foreground && window.kind === "hub") window.sessionOrder = [];
+      if (window.foreground && window.kind === "hub") resortSessions(window);
       if (window.foreground) renderAndSubmit(window, 0);
       updateHubAnimation();
       break;
@@ -532,7 +532,7 @@ global.onmessage = (event: { data: WorkerAppMessage }) => {
         for (const window of windows.values()) {
           if (!window.foreground) continue;
           // Waking counts as becoming visible: let the session list re-sort.
-          if (window.kind === "hub") window.sessionOrder = [];
+          if (window.kind === "hub") resortSessions(window);
           if (window.kind === "view") maybeReconnectView(window);
           renderAndSubmit(window, 0);
         }
@@ -1640,6 +1640,12 @@ function syncHubMenu(window: HubWindow): Menu<HubItem> {
   return list;
 }
 
+/** Sort the sessions anew, as the list is about to be seen. The highlight keeps its place, not its row: a session that rang moves up to it. */
+function resortSessions(window: HubWindow): void {
+  window.sessionOrder = [];
+  hubMenu(window).setItems(hubItems(window));
+}
+
 function isSameHubRow(a: HubItem, b: HubItem): boolean {
   if (a.host || b.host) return a.host?.config.id === b.host?.config.id;
   if (!a.sessionRow || !b.sessionRow) return !a.sessionRow && !b.sessionRow && a.label === b.label;
@@ -1912,8 +1918,10 @@ function disconnectedHostRow(window: HubWindow, control: ControlConnection): Pic
   if (control.sshIssue && enabled) {
     return { detail, action: sshIssueAction(control.sshIssue), onSelect: () => openSshIssuePage(window, control) };
   }
-  const connecting = enabled && control.state?.phase === "connecting";
-  if (connecting || !clientOptionsFor(control.config)) return { detail };
+  if (!clientOptionsFor(control.config)) return { detail };
+  // Nothing to do but wait. It can be selected all the same, or the highlight
+  // would move on to the next host after a tap on Connect.
+  if (enabled && control.state?.phase === "connecting") return { detail, onSelect: () => {} };
   return {
     detail,
     action: control.reconnectTimer ? "Connect now" : "Connect",
@@ -2086,7 +2094,7 @@ function iconItem(control: ControlConnection, icon: ConnectionIcon): MenuItem {
 }
 
 /** A session, by its host's connection and its own id. */
-type SessionRef = { connectionId: string; socket: string };
+type SessionRef = { connectionId: string; socket: string; label: string };
 
 /** Sessions being ended, by recencyKey: out of the list at once, though their host lists them a little longer. */
 const endingSessions = new Set<string>();
@@ -2094,28 +2102,28 @@ const endingSessions = new Set<string>();
 /** The session a window's menu is about, if its host can end it: the one showing, or the one selected in the list. */
 function endableSession(window: TerminalWindow): SessionRef | null {
   const row = window.kind === "hub" ? hubMenu(window).selectedItem?.sessionRow : null;
-  const session = window.kind === "view" ? window : row && { connectionId: row.control.config.id, socket: row.session.socket };
+  const session = window.kind === "view" ? window : row && { connectionId: row.control.config.id, socket: row.session.socket, label: sessionLabel(row.session) };
   return session && controls.get(session.connectionId)?.client?.endSession ? session : null;
 }
 
 /** Ending can't be undone, so it asks first. */
-function endSessionItem(window: TerminalWindow, { connectionId, socket }: SessionRef): MenuItem {
+function endSessionItem(window: TerminalWindow, { connectionId, socket, label }: SessionRef): MenuItem {
   return submenuItem("End session", (ctx) => {
-    ctx.stack.push(new WindowMenuLayer("End session?", [
+    ctx.stack.push(new WindowMenuLayer(`End ${label}?`, [
       { label: "Cancel", onSelect: (inner) => { inner.stack.pop(); } },
       {
         label: "End",
         onSelect: (inner) => {
           inner.stack.clearToBase();
           if (window.kind === "view") leaveView(window);
-          void endSession({ connectionId, socket });
+          void endSession(connectionId, socket);
         },
       },
     ]));
   });
 }
 
-async function endSession({ connectionId, socket }: SessionRef): Promise<void> {
+async function endSession(connectionId: string, socket: string): Promise<void> {
   const key = recencyKey(connectionId, socket);
   endingSessions.add(key);
   renderHubWindows();
