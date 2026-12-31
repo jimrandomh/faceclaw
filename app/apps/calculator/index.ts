@@ -6,7 +6,7 @@ import {
 } from "./calculator-app";
 
 /**
- * A spoken (or typed) problem in, an exact answer on the lens — with
+ * A sum keyed in, spoken or typed, an exact answer on the lens — with
  * step-by-step explanations, graphs, and the advanced spoken-question
  * topics (primality, integrals, digit searches in π, geometry).
  */
