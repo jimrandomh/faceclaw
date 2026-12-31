@@ -1,6 +1,7 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
+import { paragraphDirection, withParagraphDirection } from "../../graphics/rtl-text";
 import { ASSISTANT_MODEL_CHOICES, assistantModelLabel, resolveAssistantModel } from "../../assistant/models";
 import type { AssistantTranscriptEntry } from "../../assistant/session";
 import type { AssistantConversations, ReasoningLevel } from "../../assistant/conversations";
@@ -72,8 +73,9 @@ class AiChatLayer implements Layer {
       if (!entry.text) continue;
       let wrapped = this.wrappedEntries.get(entry);
       if (!wrapped || wrapped.font !== font || wrapped.width !== width || wrapped.text !== entry.text) {
-        wrapped = { font, width, text: entry.text,
-          lines: wrapText(font, `${entry.role === "user" ? "You" : "AI"}: ${entry.text}`, width - 8) };
+        // The message says which way it reads, not the name in front of it.
+        const said = withParagraphDirection(`${entry.role === "user" ? "You" : "AI"}: ${entry.text}`, paragraphDirection(entry.text));
+        wrapped = { font, width, text: entry.text, lines: wrapText(font, said, width - 8) };
         this.wrappedEntries.set(entry, wrapped);
       }
       for (const text of wrapped.lines) {

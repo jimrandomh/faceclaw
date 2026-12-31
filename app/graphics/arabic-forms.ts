@@ -48,13 +48,15 @@ const joinsPrevious = (codePoint: number | undefined) =>
 /** Vowel signs and other marks written over or under the letter before them. */
 export function isArabicMark(codePoint: number): boolean {
   return (codePoint >= 0x064b && codePoint <= 0x065f) || codePoint === 0x0670
-    || (codePoint >= 0x0610 && codePoint <= 0x061a) || (codePoint >= 0x06d6 && codePoint <= 0x06dc);
+    || (codePoint >= 0x0610 && codePoint <= 0x061a) || (codePoint >= 0x06d6 && codePoint <= 0x06dc)
+    || (codePoint >= 0x06df && codePoint <= 0x06e4) || codePoint === 0x06e7 || codePoint === 0x06e8
+    || (codePoint >= 0x06ea && codePoint <= 0x06ed);
 }
 
 /** Of the marks, those that go under the letter. */
 export function isMarkBelow(codePoint: number): boolean {
   return codePoint === 0x064d || codePoint === 0x0650 || codePoint === 0x0655 || codePoint === 0x0656
-    || codePoint === 0x065c || codePoint === 0x065f;
+    || codePoint === 0x065c || codePoint === 0x065f || codePoint === 0x06e3 || codePoint === 0x06ea || codePoint === 0x06ed;
 }
 
 /** Whether an Arabic face draws the character: the Arabic script's letters, digits and punctuation. */

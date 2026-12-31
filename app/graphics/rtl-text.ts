@@ -5,6 +5,7 @@
  */
 import { isArabicScript, shapeArabic, type ShapedCharacter } from "./arabic-forms";
 import { baseLevel, bidiLevels, containsRtl, mirrored, visualOrder } from "./bidi";
+import { RecentMap } from "../util/recent-map";
 
 export type LineCharacter = ShapedCharacter & {
   /** Drawn by the Arabic face; the others by the line's own font. */
@@ -25,8 +26,7 @@ export function toCodePoints(text: string): number[] {
 }
 
 /** Laid-out lines by text: a line is measured, wrapped and drawn from the same one, frame after frame. */
-const lines = new Map<string, readonly LineCharacter[]>();
-const MAX_LINES = 256;
+const lines = new RecentMap<string, readonly LineCharacter[]>(256);
 
 /** The characters of one line (no "\n") from left to right. */
 export function visualLine(text: string): readonly LineCharacter[] {
@@ -43,7 +43,6 @@ export function visualLine(text: string): readonly LineCharacter[] {
     const codePoint = !arabic && levels[character.index]! & 1 ? mirrored(character.codePoint) : character.codePoint;
     line.push({ ...character, codePoint, arabic });
   }
-  if (lines.size >= MAX_LINES) lines.clear();
   lines.set(text, line);
   return line;
 }

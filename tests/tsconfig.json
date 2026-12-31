@@ -37,6 +37,7 @@
     "../app/graphics/bidi.ts",
     "../app/graphics/arabic-forms.ts",
     "../app/graphics/rtl-text.ts",
+    "../app/util/recent-map.ts",
     "../app/graphics/lvgl-wrap.ts",
     "../app/graphics/battery.ts",
     "../app/graphics/plane.ts",
