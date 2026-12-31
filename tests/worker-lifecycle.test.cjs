@@ -144,3 +144,13 @@ test('both controllers remove only the retiring host and create a fresh worker o
     first.options.onStopping(); assert.equal(host.appHosts.get('flappy'), next);
   }
 });
+
+test('a worker window holds the screen on only while it asks to, and never after closing', () => {
+  const f = fixture(); f.ready(); const a = f.open('a'), b = f.open('b');
+  assert.equal(a.keepsScreenOn(), false);
+  f.reply({ type: 'set-keeps-screen-on', windowId: 'a', on: true });
+  assert.equal(a.keepsScreenOn(), true); assert.equal(b.keepsScreenOn(), false);
+  f.reply({ type: 'set-keeps-screen-on', windowId: 'a', on: false }); assert.equal(a.keepsScreenOn(), false);
+  f.reply({ type: 'set-keeps-screen-on', windowId: 'a', on: true }); a.close(); assert.equal(a.keepsScreenOn(), false);
+  f.reply({ type: 'set-keeps-screen-on', windowId: 'a', on: true }); assert.equal(f.open('a').keepsScreenOn(), false);
+});

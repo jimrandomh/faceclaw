@@ -13,6 +13,13 @@
 @interface FaceclawLocationUpdates : NSObject
 @property(nonatomic, copy) void (^eventHandler)(NSString *json);
 - (void)startOnce;
-- (void)startTracking:(NSInteger)intervalMs;
+/**
+ * activity: "drive", "bike" or "walk", navigation's travel mode.
+ * A stream asked for behind a locked phone with only While Using permission can't start:
+ * it reports {"waiting":"open-phone"} and starts by itself once the app is opened.
+ */
+- (void)startTracking:(NSInteger)intervalMs activity:(NSString *)activity;
+/** Change the activity of a running stream in place: stopping and starting one behind a locked phone may not be allowed. */
+- (void)changeActivity:(NSString *)activity;
 - (void)stop;
 @end

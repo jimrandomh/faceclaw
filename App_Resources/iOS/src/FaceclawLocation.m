@@ -1,5 +1,6 @@
 #import "FaceclawLocation.h"
 #import <CoreLocation/CoreLocation.h>
+#import <UIKit/UIKit.h>
 #import <math.h>
 
 @interface FaceclawLocation () <CLLocationManagerDelegate>
@@ -118,11 +119,50 @@
 @property(nonatomic) BOOL once;
 @property(nonatomic) NSTimeInterval interval;
 @property(nonatomic) NSTimeInterval lastTimestamp;
+@property(nonatomic, copy) NSString *activity;
+@property(nonatomic, strong) id activationObserver;
 @end
 
 @implementation FaceclawLocationUpdates
 - (void)startOnce { [self start:YES interval:0]; }
-- (void)startTracking:(NSInteger)intervalMs { [self start:NO interval:MAX(500, intervalMs) / 1000.0]; }
+- (void)startTracking:(NSInteger)intervalMs activity:(NSString *)activity {
+    self.activity = activity;
+    [self start:NO interval:MAX(500, intervalMs) / 1000.0];
+}
+- (void)changeActivity:(NSString *)activity {
+    self.activity = activity;
+    if (self.running && !self.once) [self configureForActivity];
+}
+- (void)configureForActivity {
+    BOOL driving = [self.activity isEqualToString:@"drive"];
+    self.manager.desiredAccuracy = driving ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest;
+    self.manager.activityType = driving ? CLActivityTypeAutomotiveNavigation : CLActivityTypeFitness;
+}
+/** While Using permission only lets a stream start with the app in front; once started it goes on behind the lock screen. */
+- (BOOL)mustWaitForForeground {
+    return self.manager.authorizationStatus == kCLAuthorizationStatusAuthorizedWhenInUse &&
+        UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+}
+- (void)startWhenOpened {
+    __weak typeof(self) weakSelf = self;
+    self.activationObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        __strong typeof(self) self = weakSelf;
+        if (!self.running) return;
+        [self stopWaitingForForeground];
+        [self beginTracking];
+    }];
+    [self emit:@{@"waiting": @"open-phone"}];
+}
+- (void)stopWaitingForForeground {
+    if (self.activationObserver) [NSNotificationCenter.defaultCenter removeObserver:self.activationObserver];
+    self.activationObserver = nil;
+}
+- (void)beginTracking {
+    // Asked once by iOS: Always lets the next trip start from the glasses with the phone locked.
+    if (self.manager.authorizationStatus == kCLAuthorizationStatusAuthorizedWhenInUse) [self.manager requestAlwaysAuthorization];
+    [self.manager startUpdatingLocation];
+}
 - (void)start:(BOOL)once interval:(NSTimeInterval)interval {
     if (self.running) return;
     self.once = once; self.interval = interval; self.lastTimestamp = 0;
@@ -130,27 +170,31 @@
     self.manager.delegate = self;
     CLAuthorizationStatus status = self.manager.authorizationStatus;
     if (status != kCLAuthorizationStatusAuthorizedAlways && status != kCLAuthorizationStatusAuthorizedWhenInUse) {
-        [self fail:@"Location permission is required. Allow location in the phone's Settings, then retry."]; return;
+        [self fail:@"Location permission is required. Allow location in the phone's Settings, then retry." code:@"denied"]; return;
     }
     if (!once && self.manager.accuracyAuthorization != CLAccuracyAuthorizationFullAccuracy) {
-        [self fail:@"Precise location is required for navigation. Enable Precise Location in the phone's Settings."]; return;
+        [self fail:@"Precise location is required for navigation. Enable Precise Location in the phone's Settings." code:@"denied"]; return;
     }
     self.running = YES;
-    self.manager.desiredAccuracy = once ? kCLLocationAccuracyKilometer : kCLLocationAccuracyBestForNavigation;
+    self.manager.desiredAccuracy = kCLLocationAccuracyKilometer;
     self.manager.distanceFilter = kCLDistanceFilterNone;
     if (!once) {
-        self.manager.activityType = CLActivityTypeOtherNavigation;
+        [self configureForActivity];
         self.manager.pausesLocationUpdatesAutomatically = NO;
         self.manager.allowsBackgroundLocationUpdates = YES;
         self.manager.showsBackgroundLocationIndicator = YES;
+        if ([self mustWaitForForeground]) [self startWhenOpened];
+        else [self beginTracking];
+        return;
     }
     [self.manager startUpdatingLocation];
-    if (once) self.timeout = [NSTimer scheduledTimerWithTimeInterval:20 repeats:NO block:^(NSTimer *timer) {
-        [self fail:@"Couldn't get a current location. Check Location Services and retry."];
+    self.timeout = [NSTimer scheduledTimerWithTimeInterval:20 repeats:NO block:^(NSTimer *timer) {
+        [self fail:@"Couldn't get a current location. Check Location Services and retry." code:@"failed"];
     }];
 }
 - (void)stop {
     self.running = NO;
+    [self stopWaitingForForeground];
     [self.timeout invalidate]; self.timeout = nil;
     [self.manager stopUpdatingLocation];
     self.manager.delegate = nil; self.manager = nil;
@@ -160,10 +204,12 @@
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (data && self.eventHandler) self.eventHandler([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
 }
-- (void)fail:(NSString *)message {
+/** code: "denied" when the phone's Settings are what stands in the way, else "failed". Kept in step with
+    LocationErrorCode in app/native/location-types.ts. */
+- (void)fail:(NSString *)message code:(NSString *)code {
     void (^handler)(NSString *) = self.eventHandler;
     [self stop];
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"error": message} options:0 error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"error": message, @"code": code} options:0 error:nil];
     if (handler) handler([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
 }
 - (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
@@ -171,7 +217,7 @@
     CLAuthorizationStatus status = manager.authorizationStatus;
     if (status == kCLAuthorizationStatusDenied || status == kCLAuthorizationStatusRestricted ||
         (!self.once && manager.accuracyAuthorization != CLAccuracyAuthorizationFullAccuracy))
-        [self fail:@"Location permission changed. Allow precise location in the phone's Settings, then retry."];
+        [self fail:@"Location permission changed. Allow precise location in the phone's Settings, then retry." code:@"denied"];
 }
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
     if (!self.running) return;
@@ -192,6 +238,7 @@
     } else [self emit:event];
 }
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
-    if (self.running && error.code != kCLErrorLocationUnknown) [self fail:error.localizedDescription];
+    if (self.running && error.code != kCLErrorLocationUnknown)
+        [self fail:error.localizedDescription code:error.code == kCLErrorDenied ? @"denied" : @"failed"];
 }
 @end
