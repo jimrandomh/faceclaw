@@ -310,7 +310,7 @@ function queueGlyph(state: FontWireState, group: RegistrationGroup, glyph: Glyph
  */
 function queueRest(state: FontWireState, group: RegistrationGroup): void {
   for (let encoding = FIRST_CACHED_GLYPH; encoding <= LAST_CACHED_GLYPH; encoding++) {
-    const glyph = group.font.getGlyph(encoding);
+    const glyph = group.font.getGlyph?.(encoding);
     // A font's fallback for a missing character may carry another encoding.
     if (glyph?.encoding === encoding && representableGlyph(group.font, glyph)) queueGlyph(state, group, glyph);
   }

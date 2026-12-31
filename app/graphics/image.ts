@@ -57,7 +57,8 @@ export interface GlyphFont {
   readonly atlasKey: string | null;
   readonly ascent: number;
   readonly lineHeight: number;
-  getGlyph(codePoint: number): Glyph | undefined;
+  /** Absent when the font can't look up a character, only draw glyphs it is handed. */
+  getGlyph?(codePoint: number): Glyph | undefined;
 }
 
 /**
@@ -69,6 +70,7 @@ export interface GlyphFont {
 export interface UiFont extends GlyphFont {
   readonly descent: number;
   measureText(text: string): number;
+  getGlyph(codePoint: number): Glyph | undefined;
   hasGlyph(codePoint: number): boolean;
   drawText(image: GrayImage, x: number, y: number, text: string, value: number): void;
 }

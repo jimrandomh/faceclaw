@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
 
 /** Draws text with a stand-in font and returns the encodings each draw registers. */
-function wire({ missing = [] } = {}) {
+function wire({ missing = [], lookup = true } = {}) {
   const registered = [];
   const { prepareFrameDraws } = loader({ ArrayBuffer, DataView, TextEncoder }, {
     './presentation-wire': { DrawRecordKind: { GLYPH: 0, TEXTURE_IMAGE: 1, FIRMWARE_TEXT: 2 }, encodePresentation() {} },
@@ -14,10 +14,11 @@ function wire({ missing = [] } = {}) {
   })('app/graphics/glyph-wire.ts');
   const glyph = (encoding) => ({ encoding, bbxWidth: 5, bbxHeight: 7, bbxX: 0, bbxY: 0, dwidthX: 6, bitmapRows: [1, 2, 3, 4, 5, 6, 7] });
   const fallback = glyph('?'.charCodeAt(0));
-  const font = { atlasKey: 'test-font', lineHeight: 12, ascent: 10, getGlyph: (code) => (missing.includes(code) ? fallback : glyph(code)) };
+  const getGlyph = (code) => (missing.includes(code) ? fallback : glyph(code));
+  const font = { atlasKey: 'test-font', lineHeight: 12, ascent: 10, ...(lookup ? { getGlyph } : {}) };
   return (text) => {
     registered.length = 0;
-    prepareFrameDraws([...text].map((char, index) => ({ kind: 'glyph', font, glyph: font.getGlyph(char.codePointAt(0)), x: index * 6, y: 0, value: 255 })));
+    prepareFrameDraws([...text].map((char, index) => ({ kind: 'glyph', font, glyph: getGlyph(char.codePointAt(0)), x: index * 6, y: 0, value: 255 })));
     return [...registered].sort((a, b) => a - b);
   };
 }
@@ -54,6 +55,12 @@ test('characters spread over several screens add up to a text font', () => {
   assert.deepEqual(draw('0123456789'), codes('0123456789'));
   assert.equal(draw('abcdef').length, 96 - 10);
   assert.deepEqual(draw('ghij'), []);
+});
+
+test('a font that only hands over glyphs it has drawn sends those', () => {
+  const draw = wire({ lookup: false });
+  assert.deepEqual(draw('Settings, Weather and Calendar'), codes('Settings, Weather and Calendar'));
+  assert.deepEqual(draw('Settings, Weather, XY'), codes('XY'));
 });
 
 test('a character the font lacks is not registered under its fallback\'s glyph', () => {
