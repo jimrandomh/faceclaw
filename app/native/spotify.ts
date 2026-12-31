@@ -4,6 +4,7 @@ import { downloadBinary } from "./binary-http";
 import { grayImageFromPacket, PHOTO_TONE } from "./image-files";
 import { copyToJavaByteBuffer } from "./java-direct-buffer";
 import type { WebSignIn } from "./spotify-auth";
+import { SpotifyOpener } from "./spotify-opener";
 import { SPOTIFY_ANDROID_PACKAGE } from "./spotify-player";
 import { SpotifyService } from "./spotify-service";
 
@@ -11,6 +12,7 @@ declare const android: any;
 declare const com: any;
 
 const ART_DOWNLOAD_TIMEOUT_MS = 10_000;
+const SPOTIFY_URL = "spotify:";
 
 /** The sign-in's listener proxy, held while Java may still call it. */
 let signInListener: unknown = null;
@@ -71,6 +73,21 @@ const webSignIn: WebSignIn = {
   cancel: () => com.faceclaw.app.FaceclawWebSignIn.shared().cancel(),
 };
 
+const opener = new SpotifyOpener(
+  () => foregroundActivity() !== null,
+  async () => {
+    const intent = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(SPOTIFY_URL));
+    intent.setPackage(SPOTIFY_ANDROID_PACKAGE);
+    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+    try {
+      Utils.android.getApplicationContext().startActivity(intent);
+      return true;
+    } catch {
+      return false; // ActivityNotFoundException: not installed.
+    }
+  },
+);
+
 /** The phone's media-stream volume, for Spotify playing on this phone (as the session bridge reports it). */
 function audioManager(): any {
   return Utils.android.getApplicationContext()?.getSystemService(android.content.Context.AUDIO_SERVICE) ?? null;
@@ -119,6 +136,7 @@ export function spotifyService(): SpotifyService | null {
       );
     },
     systemVolume,
+    opener,
   });
   return service;
 }

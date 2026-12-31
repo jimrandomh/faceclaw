@@ -21,7 +21,7 @@ import { isLocalModelReady } from "../native/local-llm";
 import { shouldShowNotificationOnGlasses } from "../native/notification-sources";
 import { normalizeWhisperServerUrl } from "../native/whisper-server-stt";
 import { normalizeOpenAiCompatibleUrl } from "../native/openai-chat";
-import { isValidSpotifyClientId, SPOTIFY_CLIENT_ID_KEY } from "../native/spotify-auth";
+import { isValidSpotifyClientId, SPOTIFY_CLIENT_ID_KEY, SPOTIFY_DASHBOARD_URL, SPOTIFY_REDIRECT_URI } from "../native/spotify-auth";
 import { drawRightValueMenuItem, drawToggleMenuItem, MenuItem, openModalMenu } from "./menu";
 import { ANIMATION_SPEEDS, animationSpeedLabel, scaleAnimationDuration, type AnimationSpeed } from "./animation-speed";
 import { MENU_ANIMATION_KEY } from "./menu-animation-pref";
@@ -232,6 +232,8 @@ export class ConfigSettingEnum<TValue extends string, TId extends string = strin
 
 type ConfigSettingStringOptions<TId extends string> = ConfigSettingOptions<string, TId> & {
   editorTitle?: string;
+  /** Where to find the value, shown with the phone's editor. */
+  editorHelp?: string;
   glassesEditTitle?: string;
   inputKind?: "text" | "email" | "password";
   normalize?: (value: string | null | undefined) => string;
@@ -251,6 +253,7 @@ export function getStringSettingById(id: string): ConfigSettingString | null {
 
 export class ConfigSettingString<TId extends string = string> extends ConfigSetting<string, TId> {
   readonly editorTitle: string;
+  readonly editorHelp: string;
   readonly glassesEditTitle: string;
   readonly inputKind: "text" | "email" | "password";
   private readonly normalizer: (value: string | null | undefined) => string;
@@ -260,6 +263,7 @@ export class ConfigSettingString<TId extends string = string> extends ConfigSett
   constructor(options: ConfigSettingStringOptions<TId>) {
     super(options);
     this.editorTitle = options.editorTitle ?? options.label;
+    this.editorHelp = options.editorHelp ?? "";
     this.glassesEditTitle = options.glassesEditTitle ?? `Edit ${options.label}`;
     this.inputKind = options.inputKind ?? "text";
     this.normalizer = options.normalize ?? ((value) => value ?? "");
@@ -1393,13 +1397,14 @@ export const mapboxApiKeySetting = new ConfigSettingString({
   description: "Mapbox public token (pk. prefix), used by the Navigate app for maps, geocoding, and directions.",
 });
 
-/** Edited from the Music app's Spotify menu; a sign-in is tied to the client ID it was made with. */
+/** Edited from the Spotify menu of the Music app and the Spotify player; a sign-in is tied to the client ID it was made with. */
 export const spotifyClientIdSetting = new ConfigSettingString({
   id: "spotify-client-id",
   label: "Client ID",
   storageKey: SPOTIFY_CLIENT_ID_KEY,
   defaultValue: "",
-  editorTitle: "Spotify client ID (from your app in the Spotify Developer Dashboard)",
+  editorTitle: "Spotify client ID",
+  editorHelp: `Create an app of your own at ${SPOTIFY_DASHBOARD_URL} (it takes a Premium account), with Web API ticked and this Redirect URI:\n${SPOTIFY_REDIRECT_URI}\nThen paste its Client ID here.`,
   glassesEditTitle: "Edit Spotify client ID",
   normalize: (value) => (value ?? "").trim(),
   validate: (value) => (!value || isValidSpotifyClientId(value) ? null

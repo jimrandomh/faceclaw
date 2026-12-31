@@ -29,6 +29,8 @@ export const SPOTIFY_SCOPES = [
   "user-read-recently-played",
   "playlist-read-private",
   "playlist-read-collaborative",
+  "playlist-modify-private",
+  "playlist-modify-public",
   "user-library-read",
   "user-library-modify",
   "user-follow-read",
@@ -173,10 +175,10 @@ export async function requestSpotifyTokens(
   const error = typeof parsed?.error === "string" ? parsed.error : "";
   const description = typeof parsed?.error_description === "string" ? parsed.error_description : "";
   if (error === "invalid_grant" && params.grant_type === "refresh_token") {
-    throw new SpotifyApiError("Spotify no longer accepts this sign-in. Sign in again from the Music app menu.", status, error);
+    throw new SpotifyApiError("Spotify no longer accepts this sign-in. Sign in again.", status, error);
   }
   if (error === "invalid_client") {
-    throw new SpotifyApiError("Spotify doesn't recognize the client ID. Check it under Spotify in the Music app menu.", status, error);
+    throw new SpotifyApiError("Spotify doesn't recognize the client ID. Check it in the Spotify menu.", status, error);
   }
   throw new SpotifyApiError(`Spotify sign-in failed: ${description || error || `HTTP ${status}`}`, status, error);
 }

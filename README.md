@@ -169,6 +169,41 @@ adb, and needs no Play Store. The phone side requires Google Play services.
 The iOS app has the same remote for Apple Watch, with the same pad and screens;
 see [apple-watch/README.md](apple-watch/README.md).
 
+## Player for Spotify
+
+**Player for Spotify** shows and controls Spotify playing on any of your
+devices: what is on, your library, search, the queue, and which device plays.
+It talks to Spotify's Web API, so it needs a Spotify developer app of your own.
+Faceclaw comes with none, and your client ID stays on your phone:
+
+1. Sign in at <https://developer.spotify.com/dashboard> and choose **Create app**.
+   Any name and description will do.
+2. Add this Redirect URI exactly: `http://127.0.0.1:43823/spotify-callback`
+3. Tick **Web API**, then save.
+4. Copy the **Client ID** from the app's settings. On the glasses, open **Player
+   for Spotify**, tap **set up**, choose **Client ID** and paste it on the phone.
+   The client secret is not needed.
+5. Choose **Sign in** and finish on the phone.
+
+Spotify asks for Premium twice: the owner of the developer app must have it, and
+so must anyone who controls playback. Someone without it whom you add under
+**User Management** (up to five people) can sign in, browse and see what is
+playing, but play, pause and skip answer that they need Premium.
+
+Spotify can only play where it is open, and Faceclaw can open it for you. **Play
+on** also lists:
+
+- The computers you connect to over SSH in **Terminal** (macOS, and Linux with a
+  desktop signed in). Choosing one runs a fixed command there that opens Spotify,
+  hidden on a Mac and in a window on Linux. Spotify has to be installed and signed
+  in on it.
+- This phone. If Faceclaw is in the background you have to bring it to the front
+  first; the music then starts by itself.
+
+Its search is typed on the phone. Spotify's
+[developer policy](https://developer.spotify.com/policy) does not allow
+controlling it by voice.
+
 ## Connecting an external agent (OpenClaw)
 
 Instead of calling an LLM API directly from the phone, the voice assistant

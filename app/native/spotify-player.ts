@@ -35,16 +35,33 @@ const POLL_ERROR_MS = 30_000;
 /** Re-read soon after a command: Spotify takes a moment to report its effect. */
 const SETTLE_POLL_MS = 600;
 const SETTLE_POLLS = 2;
+/**
+ * How long a command's expected effect outranks what Spotify reports: it goes
+ * on reporting the old state for a moment, which would flick the screen back.
+ */
+const EXPECTED_MS = 2_000;
 const NOTICE_MS = 8_000;
 /** Re-read the queue this often while the Music app shows it, besides on every track change. */
 const QUEUE_MAX_AGE_MS = 30_000;
 /** At most this often, even on track changes (and after a failed read). */
 const QUEUE_MIN_INTERVAL_MS = 5_000;
+/** Spotify's answer for a device that went away. */
+const HTTP_NOT_FOUND = 404;
 /** Album art: the smallest of Spotify's sizes (640/300/64) at least this wide. */
 const ART_MIN_WIDTH = 128;
 
+const ARTIST_URI_PREFIX = "spotify:artist:";
+
 const REPEAT_NEXT: Record<SpotifyRepeat, SpotifyRepeat> = { off: "context", context: "track", track: "off" };
 const REPEAT_LABEL: Record<SpotifyRepeat, string> = { off: "Repeat: off", context: "Repeat: all", track: "Repeat: one" };
+
+/** What the latest commands should lead to (see EXPECTED_MS). */
+type ExpectedPlayback = Partial<Pick<SpotifyPlayback, "playing" | "shuffle" | "repeat">> & {
+  /** The items skipped past, any of which Spotify may still report. */
+  skippedUris?: string[];
+  /** The item sought in: its shown position stands. */
+  soughtUri?: string;
+};
 
 export type SpotifyPlayerDeps = {
   client: SpotifyClient;
@@ -60,6 +77,12 @@ export type SpotifyPlayerDeps = {
   now?: () => number;
 };
 
+/** What to show as playing between picking something and Spotify reporting it. */
+export type SpotifyStarting = { title: string; subtitle: string };
+
+/** Something to play, and what to call it meanwhile. */
+export type SpotifyPick = SpotifyStarting & { request: SpotifyPlayRequest; shuffle?: boolean };
+
 /**
  * Spotify Connect playback (on this phone or any of the user's devices)
  * through the Web API: state from polling GET /me/player while something
@@ -67,7 +90,7 @@ export type SpotifyPlayerDeps = {
  * become a short notice in the state.
  */
 export class SpotifyPlayer implements MediaControllerBridge {
-  readonly accessPrompt = "Sign in to Spotify from the Music app menu to show and control Spotify.";
+  readonly accessPrompt = "Sign in to Spotify to show and control it.";
   readonly accessLabel = "Spotify sign-in needed";
   readonly accessAction = "open the menu";
   /** Jumping skips forward through the queue, so the chosen track ends up first. */
@@ -83,6 +106,12 @@ export class SpotifyPlayer implements MediaControllerBridge {
   private polling: Promise<void> | null = null;
   private pollAgain = false;
   private settlePolls = 0;
+  private expected: ExpectedPlayback = {};
+  private expectedUntilMs = 0;
+  /** Bumped by each command; what was asked for before it is out of date. */
+  private commandSerial = 0;
+  /** Counts what Spotify reported that was shown. */
+  private reports = 0;
   private lastSignature = "";
   private notice = "";
   private noticeUntilMs = 0;
@@ -98,6 +127,7 @@ export class SpotifyPlayer implements MediaControllerBridge {
   private liked: { uri: string; value: boolean | null } | null = null;
   private volumeTarget: number | null = null;
   private volumeSending = false;
+  private deviceMissing = false;
 
   constructor(private readonly deps: SpotifyPlayerDeps) {
     this.now = deps.now ?? Date.now;
@@ -166,18 +196,67 @@ export class SpotifyPlayer implements MediaControllerBridge {
       return;
     }
     await this.command(() => this.deps.client.pause(), () => {
-      playback.progressMs = this.snapshot().positionMs;
-      playback.playing = false;
+      playback.progressMs = Math.max(0, this.snapshot().positionMs);
+      setPlaying(playback, false);
       this.fetchedAtMs = this.now();
+      this.expect({ playing: false });
     });
   }
 
   async skipNext(): Promise<void> {
-    await this.command(() => this.deps.client.next());
+    await this.command(() => this.deps.client.next(), () => {
+      // Only a queue known to follow this item says what comes next.
+      if (this.queueFetchedAtMs && this.queueCurrentUri === this.playback?.item?.uri) this.showUpcoming(1);
+    });
   }
 
   async skipPrevious(): Promise<void> {
-    await this.command(() => this.deps.client.previous());
+    // Going back may lead to an item just skipped.
+    await this.command(() => this.deps.client.previous(), () => this.expect({ skippedUris: [] }));
+  }
+
+  /** Jump within the current item. */
+  async seekTo(positionMs: number): Promise<void> {
+    const playback = this.playback;
+    if (!playback?.item) return;
+    const progressMs = Math.max(0, Math.min(Math.round(positionMs), Math.max(0, playback.item.durationMs - 1)));
+    await this.command(() => this.deps.client.seek(progressMs), () => {
+      playback.progressMs = progressMs;
+      this.fetchedAtMs = this.now();
+      this.expect({ soughtUri: playback.item?.uri });
+    });
+  }
+
+  /** Queue a track or episode right after the current one. Resolves to whether it worked. */
+  async addToQueue(uri: string): Promise<boolean> {
+    const ok = await this.command(() => this.deps.client.addToQueue(uri));
+    this.queueFetchedAtMs = 0;
+    this.emit(true);
+    return ok;
+  }
+
+  /** The item playing or paused now, with its album and artist pages. */
+  currentItem(): SpotifyItem | null {
+    return this.playback?.item ?? null;
+  }
+
+  /** The device it plays or would go on on. */
+  currentDevice(): SpotifyDevice | null {
+    return this.playback?.device ?? null;
+  }
+
+  /** The player's modes for controls that draw them; null while nothing is playing. */
+  modes(): { shuffle: boolean; repeat: SpotifyRepeat; liked: boolean | null; canShuffle: boolean; canRepeat: boolean } | null {
+    const playback = this.playback;
+    if (!playback) return null;
+    const offered = playback.device?.restricted ? [] : this.customActions(playback).map((custom) => custom.action);
+    return {
+      shuffle: playback.shuffle,
+      repeat: playback.repeat,
+      liked: this.liked?.uri === playback.item?.uri ? this.liked?.value ?? null : null,
+      canShuffle: offered.includes("shuffle"),
+      canRepeat: offered.includes("repeat"),
+    };
   }
 
   /** Signed in; whether anything is playing is in the state. */
@@ -199,17 +278,7 @@ export class SpotifyPlayer implements MediaControllerBridge {
     if (steps <= 0 || steps > this.upcoming.length) return;
     await this.command(async () => {
       for (let step = 0; step < steps; step++) await this.deps.client.next();
-    }, () => {
-      const target = this.upcoming[steps - 1];
-      if (this.playback && target) {
-        this.playback.item = target;
-        this.playback.progressMs = 0;
-        this.fetchedAtMs = this.now();
-        this.upcoming = this.upcoming.slice(steps);
-        this.queueCurrentUri = target.uri;
-        this.itemChanged(target);
-      }
-    });
+    }, () => this.showUpcoming(steps));
   }
 
   getMediaVolumePercent(): number {
@@ -268,6 +337,11 @@ export class SpotifyPlayer implements MediaControllerBridge {
     }));
   }
 
+  /** The queue's first read is still under way, so an empty getQueue means nothing yet. */
+  get queuePending(): boolean {
+    return this.queueLoading && !this.queueCurrentUri;
+  }
+
   async sendCustomAction(action: string): Promise<void> {
     const playback = this.playback;
     if (!playback) return;
@@ -276,13 +350,16 @@ export class SpotifyPlayer implements MediaControllerBridge {
       const shuffle = !playback.shuffle;
       await this.command(() => client.setShuffle(shuffle), () => {
         playback.shuffle = shuffle;
-        // Shuffling reorders what comes next.
-        this.queueFetchedAtMs = 0;
+        this.expect({ shuffle });
       });
+      // Shuffling reorders what comes next.
+      this.queueFetchedAtMs = 0;
+      this.emit(true);
     } else if (action === "repeat") {
       const repeat = REPEAT_NEXT[playback.repeat];
       await this.command(() => client.setRepeat(repeat), () => {
         playback.repeat = repeat;
+        this.expect({ repeat });
       });
     } else if (action === "like") {
       const liked = this.liked;
@@ -298,39 +375,98 @@ export class SpotifyPlayer implements MediaControllerBridge {
     await this.poll();
   }
 
+  /** The song or episode behind a getQueue row. */
+  queueItem(id: number): SpotifyItem | null {
+    return (id === 0 ? this.playback?.item : this.upcoming[id - 1]) ?? null;
+  }
+
+  /** startPlayback with shuffle on. Shuffle comes second: it needs a device that is already playing. */
+  async startShuffled(request: SpotifyPlayRequest, device: SpotifyDevice | null = null): Promise<boolean> {
+    const ok = await this.startPlayback(request, device);
+    if (ok) {
+      await this.command(() => this.deps.client.setShuffle(true), () => {
+        if (this.playback) this.playback.shuffle = true;
+        this.expect({ shuffle: true });
+      });
+    }
+    return ok;
+  }
+
+  /** The last startPlayback failed for want of a device to play on. */
+  get needsDevice(): boolean {
+    return this.deviceMissing;
+  }
+
   /**
    * Play something (a browsed item, a search result) or, with an empty
-   * request, resume. With no active device, starts on one the account has
-   * open (preferring a phone). Resolves to whether it worked; a failure is
-   * left as the state's notice.
+   * request, resume. Without a device named, plays on the active one, else on
+   * one the account has open (preferring a phone). Resolves to whether it
+   * worked; a failure is left as the state's notice.
    */
-  async startPlayback(request: SpotifyPlayRequest): Promise<boolean> {
+  async startPlayback(request: SpotifyPlayRequest, device: SpotifyDevice | null = null): Promise<boolean> {
     const client = this.deps.client;
     const playback = this.playback;
+    this.deviceMissing = false;
     const ok = await this.command(async () => {
+      if (device) {
+        try {
+          if (isEmptyRequest(request) && playback) await client.transfer(device.id, true);
+          else await this.playOn(request, device.id);
+        } catch (error) {
+          if (!(error instanceof SpotifyApiError) || error.status !== HTTP_NOT_FOUND) throw error;
+          this.deviceMissing = true;
+          throw new SpotifyApiError(`${device.name} is no longer there.`, error.status, error.reason);
+        }
+        return;
+      }
       try {
         await client.play(request);
       } catch (error) {
         if (!(error instanceof SpotifyApiError) || error.reason !== "NO_ACTIVE_DEVICE") throw error;
-        const device = pickDevice(await client.devices());
-        if (!device) throw error;
-        await client.play(request, device.id);
+        const open = pickDevice(await client.devices());
+        this.deviceMissing = !open;
+        if (!open) throw error;
+        await this.playOn(request, open.id);
       }
     }, () => {
       this.lastPlayingAtMs = this.now();
-      if (playback && this.playback === playback && !request.contextUri && !request.uris) {
-        playback.playing = true;
+      if (device && playback) playback.device = { ...device, active: true };
+      if (request.contextUri || request.uris) {
+        // Something new: earlier commands' effects end here.
+        this.expected = {};
+      } else if (playback && this.playback === playback) {
+        setPlaying(playback, true);
         this.fetchedAtMs = this.now();
+        this.expect({ playing: true });
       }
     });
     return ok;
   }
 
+  /** Play on a device that is open but idle; with nothing to resume, what played last. */
+  private async playOn(request: SpotifyPlayRequest, deviceId: string): Promise<void> {
+    await this.deps.client.play(isEmptyRequest(request) && !this.playback ? await this.lastPlayed() : request, deviceId);
+  }
+
+  private async lastPlayed(): Promise<SpotifyPlayRequest> {
+    try {
+      const [last] = await this.deps.client.recentlyPlayed();
+      return last ? songRequest(last.item.uri, last.contextUri) : {};
+    } catch (error) {
+      // The device may still remember for itself.
+      console.warn(`[spotify] history read failed: ${error}`);
+      return {};
+    }
+  }
+
   /** The account changed (signed in, out, or as someone else): forget the old account's state. */
   accountChanged(): void {
     this.playback = null;
+    this.expected = {};
+    this.commandSerial++;
     this.upcoming = [];
     this.queueCurrentUri = "";
+    this.queueFetchedAtMs = 0;
     this.art = null;
     this.artVersion++;
     this.liked = null;
@@ -371,20 +507,77 @@ export class SpotifyPlayer implements MediaControllerBridge {
     return actions;
   }
 
-  /** Run a command; on success apply its expected effect at once, then re-read to confirm. */
-  private async command(run: () => Promise<void>, applied?: () => void): Promise<boolean> {
+  /**
+   * Run a command: show its expected effect at once, so the glasses answer the
+   * gesture and not the network, then re-read to confirm. A failure puts back
+   * what was shown before, unless a later command or report has changed it since.
+   */
+  private async command(run: () => Promise<void>, apply?: () => void): Promise<boolean> {
+    const serial = ++this.commandSerial;
+    const reports = this.reports;
+    const before = apply ? this.shown() : null;
+    apply?.();
+    if (apply) this.emit(true);
     let ok = false;
+    let rereadMs = SETTLE_POLL_MS;
     try {
       await run();
       ok = true;
-      applied?.();
       this.emit(true);
     } catch (error) {
+      this.expected = {};
+      // A report since then is newer than what was shown before, but was shown with the effect that didn't come.
+      if (reports !== this.reports) rereadMs = 0;
+      else if (before && serial === this.commandSerial) this.restore(before);
       this.showNotice(errorMessage(error));
     }
     this.settlePolls = SETTLE_POLLS;
-    this.schedulePoll(SETTLE_POLL_MS);
+    this.schedulePoll(rereadMs);
     return ok;
+  }
+
+  /** Everything a command's expected effect may change. */
+  private shown() {
+    return {
+      playback: this.playback ? { ...this.playback } : null,
+      fetchedAtMs: this.fetchedAtMs,
+      upcoming: this.upcoming,
+      queueCurrentUri: this.queueCurrentUri,
+      lastPlayingAtMs: this.lastPlayingAtMs,
+      liked: this.liked ? { ...this.liked } : null,
+    };
+  }
+
+  private restore(before: ReturnType<SpotifyPlayer["shown"]>): void {
+    const itemWas = this.playback?.item?.uri;
+    this.playback = before.playback;
+    this.fetchedAtMs = before.fetchedAtMs;
+    this.upcoming = before.upcoming;
+    this.queueCurrentUri = before.queueCurrentUri;
+    this.lastPlayingAtMs = before.lastPlayingAtMs;
+    if (before.playback?.item?.uri !== itemWas) this.itemChanged(before.playback?.item ?? null);
+    else this.liked = before.liked;
+  }
+
+  private expect(effect: ExpectedPlayback): void {
+    const current = this.now() < this.expectedUntilMs ? this.expected : {};
+    this.expected = { ...current, ...effect };
+    this.expectedUntilMs = this.now() + EXPECTED_MS;
+  }
+
+  /** Show the item `steps` ahead in the queue as the current one. */
+  private showUpcoming(steps: number): void {
+    const target = this.upcoming[steps - 1];
+    if (!this.playback || !target) return;
+    const passed = [this.playback.item, ...this.upcoming.slice(0, steps - 1)].map((item) => item?.uri ?? "");
+    const earlier = this.now() < this.expectedUntilMs ? this.expected.skippedUris ?? [] : [];
+    this.playback.item = target;
+    this.playback.progressMs = 0;
+    this.fetchedAtMs = this.now();
+    this.upcoming = this.upcoming.slice(steps);
+    this.queueCurrentUri = target.uri;
+    this.expect({ skippedUris: [...earlier, ...passed].filter((uri) => uri !== target.uri) });
+    this.itemChanged(target);
   }
 
   private async sendVolume(deviceId: string): Promise<void> {
@@ -429,10 +622,11 @@ export class SpotifyPlayer implements MediaControllerBridge {
       return;
     }
     let delay: number;
+    const serial = this.commandSerial;
     try {
       const playback = await this.deps.client.playback();
-      this.fetchedAtMs = this.now();
-      this.applyPlayback(playback);
+      // An answer from before a command says nothing about its effect; the command's own re-read follows.
+      if (serial === this.commandSerial) this.applyPlayback(playback);
       delay = this.nextPollDelay(playback);
     } catch (error) {
       if (!(error instanceof SpotifyApiError) || error.reason !== "signed_out") {
@@ -450,6 +644,19 @@ export class SpotifyPlayer implements MediaControllerBridge {
   }
 
   private applyPlayback(playback: SpotifyPlayback | null): void {
+    const expected = this.now() < this.expectedUntilMs ? this.expected : {};
+    // Still an item skipped past: keep showing the one skipped to.
+    if (playback?.item && expected.skippedUris?.includes(playback.item.uri)) return;
+    if (playback?.item && playback.item.uri === expected.soughtUri) {
+      playback.progressMs = Math.max(0, this.snapshot().positionMs);
+    }
+    this.reports++;
+    this.fetchedAtMs = this.now();
+    if (playback) {
+      if (expected.playing !== undefined && expected.playing !== playback.playing) setPlaying(playback, expected.playing);
+      playback.shuffle = expected.shuffle ?? playback.shuffle;
+      playback.repeat = expected.repeat ?? playback.repeat;
+    }
     const previousUri = this.playback?.item?.uri ?? "";
     this.playback = playback;
     if (playback?.playing) this.lastPlayingAtMs = this.now();
@@ -500,13 +707,13 @@ export class SpotifyPlayer implements MediaControllerBridge {
       this.upcoming = queue.upcoming;
       this.queueCurrentUri = queue.current?.uri ?? "";
       this.queueFetchedAtMs = this.now();
-      this.emit(true);
     } catch (error) {
       console.warn(`[spotify] queue read failed: ${error}`);
       this.queueFetchedAtMs = this.now();
     } finally {
       this.queueLoading = false;
     }
+    this.emit(true);
   }
 
   private nextPollDelay(playback: SpotifyPlayback | null): number {
@@ -541,6 +748,28 @@ export class SpotifyPlayer implements MediaControllerBridge {
     this.lastSignature = signature;
     for (const listener of this.listeners) listener(state);
   }
+}
+
+/**
+ * Pause or resume the shown playback. Which of the two Spotify allows goes with
+ * it: it reports the one that would change nothing as disallowed.
+ */
+function setPlaying(playback: SpotifyPlayback, playing: boolean): void {
+  playback.playing = playing;
+  playback.disallows = [
+    ...playback.disallows.filter((action) => action !== "pausing" && action !== "resuming"),
+    playing ? "resuming" : "pausing",
+  ];
+}
+
+function isEmptyRequest(request: SpotifyPlayRequest): boolean {
+  return !request.contextUri && !request.uris?.length;
+}
+
+/** Plays a song within its playlist, album or show; an artist's songs can't be started at one of them. */
+export function songRequest(uri: string, contextUri: string): SpotifyPlayRequest {
+  if (!contextUri || contextUri.startsWith(ARTIST_URI_PREFIX)) return { uris: [uri] };
+  return { contextUri, offsetUri: uri };
 }
 
 /** "Spotify", or "Spotify · <device>" when it plays elsewhere than a phone. */

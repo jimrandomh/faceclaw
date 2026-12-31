@@ -11,6 +11,7 @@ import {
   type WebSignIn,
 } from "./spotify-auth";
 import { SpotifyLibrary } from "./spotify-library";
+import type { SpotifyOpener } from "./spotify-opener";
 import { errorMessage, SpotifyPlayer } from "./spotify-player";
 import { SpotifyClient, type SpotifyFetch, type SpotifySearchType } from "./spotify-web-api";
 
@@ -26,6 +27,7 @@ export type SpotifyPlatform = {
   download(url: string): Promise<Uint8Array | null>;
   decodeArt(bytes: Uint8Array, maxSize: number): GrayImage | null;
   systemVolume: { get(): number; set(percent: number): void };
+  opener: Pick<SpotifyOpener, "open" | "cancel">;
 };
 
 export type SpotifySignInState =
@@ -74,6 +76,11 @@ export class SpotifyService {
       }
       this.emit();
     });
+  }
+
+  /** Opens Spotify on this phone. */
+  get opener(): SpotifyPlatform["opener"] {
+    return this.platform.opener;
   }
 
   account(): SpotifyAccount | null {
