@@ -3148,7 +3148,7 @@ class DashboardController {
       if (wokeScreen) {
         this.appendLog("android notification woke the screen");
       }
-      shell.openNotificationModal(notificationKey, wokeScreen);
+      shell.showPhoneNotification(notificationKey, wokeScreen);
       this.requestShellRender();
     } catch (error) {
       this.appendLog(`notification popup failed: ${this.formatError(error)}`);

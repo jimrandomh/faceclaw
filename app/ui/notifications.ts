@@ -675,7 +675,7 @@ function buildDetailMenu(notification: AndroidNotification, origin: SingleNotifi
   ];
 }
 
-function primaryNotificationBody(notification: AndroidNotification): string {
+export function primaryNotificationBody(notification: AndroidNotification): string {
   const title = notificationTitle(notification);
   const body = notification.bigText || notification.text || notification.lines.join(" / ") || notification.summaryText || "";
   return body === title ? "" : body;
@@ -686,7 +686,7 @@ function detailNotificationBody(notification: AndroidNotification): string {
   return [notification.bigText || notification.text, lines].filter(Boolean).join("\n");
 }
 
-function notificationTitle(notification: AndroidNotification): string {
+export function notificationTitle(notification: AndroidNotification): string {
   return notification.title || notification.text || notification.customText?.join(" ") || notification.summaryText
     || notification.appName || notification.packageName || "(untitled)";
 }

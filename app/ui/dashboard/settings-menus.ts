@@ -79,6 +79,7 @@ import {
   firmwareDebugFlagsSetting,
   lockScreenEnabledSetting,
   menuAnimationSetting,
+  notificationStyleSetting,
   newNotificationDisplaySetting,
   showBleBandwidthSetting,
   suspendEvenHubWhenScreenOffSetting,
@@ -175,6 +176,7 @@ function settingsSections(): SettingsSection[] {
       items: [
         enumSettingMenuItem(newNotificationDisplaySetting),
         notificationFilterMenuItem(),
+        enumSettingMenuItem(notificationStyleSetting),
       ],
     },
     {

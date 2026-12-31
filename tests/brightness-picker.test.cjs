@@ -135,6 +135,7 @@ test('the System entries hide Brightness in Auto, and picking it opens the picke
     '../../graphics/image': graphics, '../layers': layers, '../menu': menu, '../gestures': gestures,
     '../dashboard-settings': f.settings, './geometry': f.geometry, './brightness-picker-layer': f.picker,
     '../system-menu': systemMenu,
+    './incoming-notices': { IncomingNotices: class { post() { return false; } over(planes) { return planes; } takeInput() { return false; } keepsScreenOn() { return false; } clear() {} } },
     './chrome-layer': { ShellChromeLayer: class {} },
     './notification-modal-queue': load('app/ui/shell/notification-modal-queue.ts'),
   });

@@ -765,6 +765,18 @@ export const newNotificationDisplaySetting = new ConfigSettingEnum<NewNotificati
     "the notification stays on the phone and in the status bar.",
 });
 
+/** How new phone notifications show: the popup in a window, which gets all input, or a banner over the app in use. */
+export type NotificationStyle = "window" | "banner";
+export const notificationStyleSetting = new ConfigSettingEnum<NotificationStyle>({
+  id: "notification-style",
+  label: "New notification style",
+  storageKey: "notifications.style",
+  defaultValue: "window",
+  values: ["window", "banner"],
+  formatValue: (value) => value === "banner" ? "Banner" : "Window",
+  description: "A banner lies over the app, which keeps the input. After a second without any, a tap opens it and a double tap hides it.",
+});
+
 /** Whether a newly posted phone notification from this app pops up on the glasses (the global setting, then the app's filter toggle). */
 export function shouldPopUpNewNotification(packageName: string): boolean {
   return newNotificationDisplaySetting.get() !== "off" && shouldShowNotificationOnGlasses(packageName);
