@@ -3,6 +3,7 @@ import { phoneSpeechLanguages } from "../../native/phone-languages";
 import { voiceControlBridge } from "../../native/voice-control";
 import { cannotHear, chooseEngine, defaultEngine, onSettingsSettled } from "../../speech/engine";
 import { languageMenuItem } from "../../speech/language-menu";
+import { READABLE_LANGUAGE_CODES } from "../../speech/languages";
 import { enumSettingMenuItem, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
 import { type ContinuousCaptureOptions } from "../../ui/layers";
 import { withRecordingIcon } from "../../ui/listening-header";
@@ -113,6 +114,7 @@ export function createTranscribeAppWindow(options: TranscribeAppOptions): InProc
       enumSettingMenuItem(transcribeMicsSetting, { onChange: syncCapture }),
       languageMenuItem({
         label: transcribeLanguageSetting.label,
+        languages: READABLE_LANGUAGE_CODES,
         current: () => transcribeLanguageSetting.get(),
         other: { value: DEFAULT_LANGUAGE, label: transcribeLanguageSetting.displayValue(DEFAULT_LANGUAGE) },
         understood: (language) => chooseEngine(language) !== null,

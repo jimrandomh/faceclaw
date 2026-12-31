@@ -140,13 +140,13 @@ third-party service (or Whisper server) you have set up instead, even though
 an on-device model is selected, and Transcribe shows its name. Everything that
 listens while Transcribe is open shares its microphone, so this then also
 covers push-to-talk, the voice assistant, Calculator and Teleprompter. Without
-such a service, nothing is transcribed. Translate always listens through such a
-service, with the same effect while it is open. On iPhones, which languages the
+such a service, nothing is transcribed. On iPhones, which languages the
 on-device model knows is up to Apple; its model for a language is downloaded
 from Apple the first time it is used, and audio is not sent.
 
-Translate listens the same way when it is told which languages are spoken; set
-to any language, it always uses a third-party service (or Whisper server). The
+On iPhones, Translate listens the same way when it is told which languages are
+spoken. Set to any language, and always on Android, it uses a third-party
+service (or Whisper server), with the same effect while it is open. The
 text of what was said goes to the language model set in Settings > Assistant,
 as described below. On iPhones, without one or when it fails, the phone
 translates by itself, with Apple's on-device translation or Apple

@@ -23,7 +23,7 @@ export const translateToSetting = new ConfigSettingEnum<SpokenLanguage>({
   label: "I speak",
   storageKey: "translate.to",
   defaultValue: "en",
-  values: SPOKEN_LANGUAGE_CODES,
+  values: READABLE_LANGUAGE_CODES,
   formatValue: (value) => SPOKEN_LANGUAGES[value].name,
 });
 
@@ -41,9 +41,10 @@ export const translateDirectionSetting = new ConfigSettingEnum<Direction>({
   isDisabled: (value) => !directions().includes(value),
 });
 
-/** The directions there are: nothing can be translated into "any language". */
-function directions(): readonly Direction[] {
-  return translateLanguageSetting.get() === ANY_LANGUAGE ? ["to-me"] : DIRECTIONS;
+/** The directions there are: nothing can be translated into "any language", or shown in one the glasses can't write. */
+export function directions(): readonly Direction[] {
+  const they = translateLanguageSetting.get();
+  return they === ANY_LANGUAGE || !isReadable(they) ? ["to-me"] : DIRECTIONS;
 }
 
 export function currentDirection(): Direction {
@@ -92,7 +93,6 @@ export const translateProviderSetting = new ConfigSettingEnum<TranslateProvider>
 
 const spokenLanguages = (direction: Direction): SpokenLanguage[] => spokenRoutes(direction).flatMap(({ from }) => from || []);
 
-/** What transcribes the languages spoken (any one, when none are named), or null when nothing here can. */
 /**
  * Android's own recognizers are left out: in a continuous capture they send
  * everything since its start as one text that never settles, and Translate
@@ -101,6 +101,7 @@ const spokenLanguages = (direction: Direction): SpokenLanguage[] => spokenRoutes
 const autoEngine = (languages: readonly SpokenLanguage[]): TranscriptionChoice | null =>
   global.isAndroid ? chooseService(...languages) : chooseEngine(...languages);
 
+/** What transcribes the languages spoken (any one, when none are named), or null when nothing here can. */
 export function translateEngine(languages: readonly SpokenLanguage[]): TranscriptionChoice | null {
   const chosen = translateProviderSetting.get();
   if (chosen === "auto") return autoEngine(languages);
@@ -112,8 +113,8 @@ export const directionEngine = (direction: Direction): TranscriptionChoice | nul
 /** Why nothing transcribes a direction, and what would change that. */
 export function cannotListen(direction: Direction): string {
   const chosen = translateProviderSetting.get();
-  if (chosen === "auto") return cannotHear(...spokenLanguages(direction));
   if (chosen === "auto" && global.isAndroid) return `Translate can't listen without a transcription service on Android.\n\n${ADD_A_SERVICE}`;
+  if (chosen === "auto") return cannotHear(...spokenLanguages(direction));
   return `${voiceProviderSetting.displayValue(chosen)} isn't set up.\n\nAdd its API key or URL in Settings, or choose another provider under Translate settings.`;
 }
 

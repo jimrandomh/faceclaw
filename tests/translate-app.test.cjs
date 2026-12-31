@@ -3,14 +3,16 @@ const assert = require('node:assert/strict');
 const { listeningApp } = require('./helpers/listening-app.cjs');
 
 const KEY = { openai: 'voice.openAiApiKey', soniox: 'voice.sonioxApiKey' };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+// Settings tell their listeners one turn of the event loop later, and the app waits until nothing changes any more.
+test.beforeEach(({ mock }) => mock.timers.enable({ apis: ['setTimeout'] }));
+const settle = ({ mock }) => { mock.timers.tick(1); mock.timers.tick(1000); };
 
 // Windows left open keep their clocks running.
 const open = new Set();
 test.afterEach(() => { for (const app of open) app.window.close(); open.clear(); });
 
 /** `phone`: what it hears, the pairs it translates, whether its language model is ready, and what it takes a text for. */
-function translate({ settings = {}, phone = {} } = {}) {
+function translate({ settings = {}, phone = {}, isIOS = true } = {}) {
   const state = { hears: ['en', 'es', 'fr'], pairs: {}, model: false, detects: null, ...phone };
   const requests = [], downloads = [], known = new Set();
   /** Each way to translate takes its requests here; the test answers them. */
@@ -20,7 +22,7 @@ function translate({ settings = {}, phone = {} } = {}) {
     requests.push(request);
     return { cancel() { request.cancelled = true; } };
   };
-  const h = listeningApp('apps/translate/translate-app', 'createTranslateAppWindow', { settings, native: {
+  const h = listeningApp('apps/translate/translate-app', 'createTranslateAppWindow', { settings, isIOS, native: {
     'native/phone-languages': {
       phoneSpeechLanguages: () => state.hears,
       detectLanguage: () => state.detects,
@@ -89,7 +91,7 @@ test('without a key: the phone hears and translates, its language model only fin
   assert.equal(h.screen().status, 'English → Spanish');
 });
 
-test('a direction that does not work says why, and a tap goes on to the next', async () => {
+test('a direction that does not work says why, and a tap goes on to the next', async (t) => {
   const h = translate({ settings: { 'translate.language': 'fa' }, phone: { model: true } });
   assert.deepEqual(h.captures, ['stop']);
   assert.equal(h.screen().status, 'Farsi → English');
@@ -99,16 +101,16 @@ test('a direction that does not work says why, and a tap goes on to the next', a
   await h.tap();
   assert.equal(h.captures.at(-1), 'onboard:en');
   h.set('translate.to', 'fa');
-  await settle();
+  settle(t);
   assert.equal(h.captures.at(-1), 'stop');
   assert.match(h.text(), /same language twice/);
 });
 
-test('any language with nothing to hear it: says what it takes, and a key put in starts it', async () => {
+test('any language with nothing to hear it: says what it takes, and a key put in starts it', async (t) => {
   const h = translate({ phone: { model: true } });
   assert.match(h.text(), /which language is spoken.*Choose it in the app menu.*Tap to check again/);
   h.set(KEY.openai, 'k');
-  await settle();
+  settle(t);
   assert.equal(h.captures.at(-1), 'whisper:');
 });
 
@@ -122,17 +124,17 @@ test('the header goes by the capture that runs, not by the one asked for', () =>
   assert.equal(h.screen().status, 'Listening (Soniox)...', 'another window decides what is listened for');
 });
 
-test('a key that goes away moves the capture at once, in a conversation too; other settings leave it alone', async () => {
+test('a key that goes away moves the capture, in a conversation too; other settings leave it alone', async (t) => {
   const h = translate({ settings: { ...BOTH, [KEY.openai]: 'k', [KEY.soniox]: 'k', 'voice.provider': 'soniox' }, phone: { hears: ['en'] } });
   h.set('display.brightness', '3');
   h.set('translate.showOriginal', true);
-  await settle();
+  settle(t);
   assert.deepEqual(h.captures, ['soniox:es,en']);
   h.set(KEY.soniox, '');
-  await settle();
+  settle(t);
   assert.equal(h.captures.at(-1), 'whisper:es,en');
   h.set(KEY.openai, '');
-  await settle();
+  settle(t);
   assert.equal(h.captures.at(-1), 'stop');
   assert.equal(h.captures.length, 3);
 });
@@ -148,6 +150,125 @@ test('goes on to the next translator when one fails, and passes it over for a wh
   assert.equal(h.screen().status, 'Spanish → English');
   h.hear('Gracias');
   assert.equal(h.requests[3].id, 'local', 'the only one that has not just failed');
+});
+
+test('Android: a service that fails does not start the model on the phone, and tries again with the next words', () => {
+  const h = translate({ isIOS: false, settings: { 'translate.language': 'es', [KEY.openai]: 'k' }, phone: { hears: ['en'], model: true } });
+  h.hear('Hola');
+  h.requests[0].options.onError('no network');
+  assert.match(h.screen().status, /no network/);
+  h.hear('Gracias');
+  assert.deepEqual(h.requests.map(({ id }) => id), ['openai', 'openai']);
+  // Chosen in Settings, or all there is, it translates.
+  const alone = translate({ isIOS: false, settings: { 'translate.language': 'es', [KEY.soniox]: 'k' }, phone: { hears: ['en'], model: true } });
+  alone.hear('Hola');
+  assert.equal(alone.requests[0].id, 'local');
+});
+
+test('Android: its own recognizers never settle a phrase, so Translate listens through a service or says what it takes', (t) => {
+  const h = translate({ isIOS: false, settings: { 'translate.language': 'en', 'translate.to': 'es' }, phone: { hears: ['en'], model: true } });
+  assert.deepEqual(h.captures, ['stop']);
+  assert.match(h.text(), /^.*Translate can't listen without a transcription service on Android.*Add an ElevenLabs, OpenAI or Soniox key/);
+  h.set(KEY.soniox, 'k');
+  settle(t);
+  assert.equal(h.captures.at(-1), 'soniox:en');
+});
+
+const STATION = '¿Dónde está la estación';
+test('a tap ends the phrase in progress, which stays translated the way it was spoken', async () => {
+  const h = translate({ settings: { 'translate.language': 'es', [KEY.openai]: 'k', 'voice.provider': 'whisper' } });
+  h.hear(STATION, false);
+  h.requests[0].done('Where is the station');
+  await h.tap();
+  await h.tap();
+  assert.equal(h.screen().status, 'English → Spanish via OpenAI');
+  // Next words, without a final for the last ones.
+  h.hear('Over there', false);
+  assert.match(h.requests[1].text, /this English speech into Spanish:/);
+  h.requests[1].done('Allí');
+  assert.match(h.text(), /Where is the station Allí/);
+});
+
+test('a final that comes in while the capture changes belongs to the direction it was spoken in', async () => {
+  for (const running of [null, { provider: 'whisper', language: 'es' }]) {
+    const h = translate({ settings: { 'translate.language': 'es', [KEY.openai]: 'k', 'voice.provider': 'whisper' } });
+    h.hear(STATION, false);
+    h.requests[0].done('Where is the station');
+    // The old capture goes on for a moment, or drains, through both taps.
+    for (let taps = 0; taps < 2; taps++) { await h.tap(); h.runs(running); }
+    h.hear(`${STATION}?`);
+    assert.match(h.requests[1].text, /this Spanish speech into English:/);
+    h.requests[1].done('Where is the station?');
+    // Words nobody saw before the tap, too.
+    h.hear('Gracias');
+    assert.match(h.requests[2].text, /this Spanish speech into English:/);
+    h.requests[2].done('Thank you');
+    h.runs({ provider: 'whisper', language: 'en' });
+    h.hear('Over there');
+    assert.match(h.requests[3].text, /this English speech into Spanish:/);
+    h.requests[3].done('Allí');
+    assert.match(h.text(), /Where is the station\? Thank you Allí$/);
+  }
+});
+
+test('a second tap before anything was heard: what still comes is of the direction in between', async () => {
+  const h = translate({ settings: { 'translate.language': 'es', [KEY.openai]: 'k', 'voice.provider': 'whisper' } });
+  await h.tap();
+  await h.tap();
+  h.runs(null);
+  h.hear('Hola', true, { language: 'es' });
+  h.runs({ provider: 'whisper', language: 'es' });
+  await h.tap();
+  assert.equal(h.screen().status, 'Spanish → English via OpenAI');
+  h.requests[0].done('Hello');
+  await h.tap();
+  h.runs({ provider: 'whisper', language: 'es,en' });
+  await h.tap();
+  h.runs(null);
+  h.hear('Good morning', true, { language: 'en' });
+  assert.match(h.requests[1].text, /this English speech into Spanish:/);
+});
+
+test('the dots of a phrase whose language was not known yet do not stay behind', async () => {
+  const h = translate({ settings: BOTH, phone: { pairs: PAIRS('installed') } });
+  h.hear('…', false);
+  await h.tap();
+  assert.doesNotMatch(h.text(), /…/);
+  h.runs(null);
+  h.hear('Hola', true, { language: 'es' });
+  assert.equal(h.requests[0].text, 'Hola');
+});
+
+test('another language to translate into leaves a capture that goes on, and its phrase, alone', async () => {
+  const h = translate({ settings: { [KEY.openai]: 'k' } });
+  h.hear('Hola', false);
+  await h.choose('I speak', 'Français');
+  assert.deepEqual([...new Set(h.captures)], ['whisper:']);
+  h.hear('Hola amigo');
+  assert.match(h.requests.at(-1).text, /into French:/);
+  h.requests.at(-1).done('Salut');
+  assert.doesNotMatch(h.text(), /Hola/);
+});
+
+test('with two windows on one capture, what is heard for the other one is translated in the direction shown', async () => {
+  const h = translate({ settings: { ...BOTH, [KEY.openai]: 'k', 'voice.provider': 'whisper' } });
+  await h.tap();
+  h.runs({ provider: 'soniox', language: 'ja' });
+  h.hear('Over there');
+  assert.match(h.requests[0].text, /this English speech into Spanish:/);
+});
+
+test('a language the glasses cannot write can be spoken to the wearer, not chosen to read', async () => {
+  const h = translate({ settings: { [KEY.openai]: 'k' } });
+  await h.choose('They speak', 'Hindi');
+  assert.equal(h.screen().status, 'Hindi → English via OpenAI');
+  assert.equal(h.captures.at(-1), 'whisper:hi');
+  await h.tap();
+  assert.equal(h.screen().status, 'Hindi → English via OpenAI');
+  await h.choose();
+  assert.ok(!h.rows().some(({ label }) => label === 'Direction'));
+  await h.rows().find(({ label }) => label === 'I speak').onSelect({ stack: h.app.stack, actions: {} });
+  assert.ok(!h.rows().some(({ label }) => /^Hindi$|[\u0900-\u0eff]/.test(label)));
 });
 
 test('a declined text goes to the next translator without passing over the first', () => {
@@ -182,7 +303,7 @@ test('what the phone finds out after the window closed does not turn the microph
   assert.equal(h.captures.length, before);
 });
 
-test('the languages and the direction are set in the app menu', async () => {
+test('the languages and the direction are set in the app menu', async (t) => {
   const h = translate({ settings: { [KEY.openai]: 'k' } });
   await h.choose();
   assert.ok(!h.rows().some(({ label }) => label === 'Direction'), 'nothing goes into any language');
@@ -190,7 +311,7 @@ test('the languages and the direction are set in the app menu', async () => {
   await h.choose('They speak', 'Deutsch');
   await h.choose('I speak', 'Français');
   await h.choose('Direction', 'German ↔ French');
-  await settle();
+  settle(t);
   assert.equal(h.screen().status, 'German ↔ French via OpenAI');
   assert.equal(h.captures.at(-1), 'whisper:de,fr');
 });

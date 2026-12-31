@@ -5,6 +5,7 @@ import {
   currentDirection,
   directionEngine,
   directionLabel,
+  directions,
   nextDirection,
   spokenRoutes,
   translateDirectionSetting,
@@ -17,14 +18,16 @@ import {
 } from "./translate-settings";
 import { cannotTranslate, translatorsFor } from "./translators";
 import { downloadPhoneTranslation, phoneTranslationStatus } from "../../native/phone-languages";
+import { onSettingsSettled } from "../../speech/engine";
 import { languageMenuItem } from "../../speech/language-menu";
+import { READABLE_LANGUAGE_CODES, SPOKEN_LANGUAGE_CODES } from "../../speech/languages";
 import type { MenuItem } from "../../ui/menu";
 import { micTrayIcon } from "../transcribe/transcribe-app";
 import { transcriptTimestamp } from "../transcribe/transcribe";
 import { voiceControlBridge } from "../../native/voice-control";
 import { type ContinuousCaptureOptions } from "../../ui/layers";
 import { openSettingsSubMenu } from "../../ui/dashboard/settings-panel";
-import { enumSettingMenuItem, onAnySettingChanged, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
+import { enumSettingMenuItem, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -126,18 +129,26 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     menuItems: () => [
       languageMenuItem<typeof ANY_LANGUAGE>({
         label: translateLanguageSetting.label,
+        languages: SPOKEN_LANGUAGE_CODES,
         current: () => translateLanguageSetting.get(),
         other: { value: ANY_LANGUAGE, label: translateLanguageSetting.displayValue(ANY_LANGUAGE) },
         understood: (language) => translateEngine([language]) !== null,
-        onPick: (language) => translateLanguageSetting.set(language),
+        onPick: (language) => {
+          translateLanguageSetting.set(language);
+          setUp();
+        },
       }),
       languageMenuItem({
         label: translateToSetting.label,
+        languages: READABLE_LANGUAGE_CODES,
         current: () => translateToSetting.get(),
         understood: () => true,
-        onPick: (language) => translateToSetting.set(language),
+        onPick: (language) => {
+          translateToSetting.set(language);
+          setUp();
+        },
       }),
-      ...(translateLanguageSetting.get() === ANY_LANGUAGE ? [] : [enumSettingMenuItem(translateDirectionSetting)]),
+      ...(directions().length < 2 ? [] : [enumSettingMenuItem(translateDirectionSetting, { onChange: setUp })]),
       ...downloadItem(),
       {
         label: "Save",
@@ -153,7 +164,7 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
         onSelect: (ctx) => {
           ctx.stack.pop();
           openSettingsSubMenu(ctx, "Translate settings", [
-            enumSettingMenuItem(translateProviderSetting),
+            enumSettingMenuItem(translateProviderSetting, { onChange: setUp }),
             toggleSettingMenuItem(translateShowOriginalSetting),
           ]);
         },
@@ -179,7 +190,7 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     syncTrayIcon();
     app.requestRender();
   });
-  const unsubscribeSettings = onAnySettingChanged(setUp);
+  const unsubscribeSettings = onSettingsSettled(setUp);
   setUp();
   return app;
 }

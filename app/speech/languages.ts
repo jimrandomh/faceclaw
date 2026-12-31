@@ -78,8 +78,12 @@ export const SPOKEN_LANGUAGE_CODES = Object.keys(SPOKEN_LANGUAGES) as SpokenLang
 /** Written in scripts whose letters combine and move, which the text renderer can't do yet. */
 const NOT_DRAWN: ReadonlySet<string> = new Set<SpokenLanguage>(["bn", "gu", "hi", "kn", "ml", "mr", "pa", "ta", "te", "th"]);
 
-/** The languages whose transcript can be read on the glasses. */
-export const READABLE_LANGUAGE_CODES = SPOKEN_LANGUAGE_CODES.filter((code) => !NOT_DRAWN.has(code));
+export function isReadable(language: SpokenLanguage): boolean {
+  return !NOT_DRAWN.has(language);
+}
+
+/** The languages whose text can be read on the glasses. */
+export const READABLE_LANGUAGE_CODES = SPOKEN_LANGUAGE_CODES.filter(isReadable);
 
 export function isSpokenLanguage(code: string): code is SpokenLanguage {
   return Object.prototype.hasOwnProperty.call(SPOKEN_LANGUAGES, code);
