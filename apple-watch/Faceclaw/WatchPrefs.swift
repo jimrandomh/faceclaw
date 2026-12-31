@@ -52,7 +52,9 @@ final class WatchPrefs {
 
     private enum Keys {
         static let crown = "crownSensitivity"
+        #if FACECLAW_CROWN_PRESS
         static let crownPressSelects = "crownPressSelects"
+        #endif
     }
 
     init(link: PhoneLink) {
