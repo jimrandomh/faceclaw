@@ -1,10 +1,9 @@
 import { KeyboardInputViewModel } from './keyboard-input-view-model'
 import { Application, Builder, Button, Color, Dialogs, Frame, GridLayout, Image, Label, Page, TextView, type PropertyChangeData, type TouchGestureEventData, type View } from '@nativescript/core'
 import { isPreviewOnlyMode } from './onboarding-state'
-import { isAutoReconnectSuppressed, resumeAutoReconnect, suppressAutoReconnect } from '../g2/reconnect-policy'
+import { resumeAutoReconnect, suppressAutoReconnect } from '../g2/reconnect-policy'
 import { RemoteControlsViewModel } from './remote-controls-view-model'
-import { IosPreviewController } from '../g2/ios-preview-controller'
-import { BLE_STATE_POWERED_ON, iosBluetooth } from '../native/ios-bluetooth'
+import { autoConnect, showGlassesOn } from '../g2/ios-glasses-connection'
 import { PhoneGestureRecognizer } from './phone-gestures'
 import { BleBandwidthMeter } from './ble-bandwidth-meter'
 import { sampleBleTraffic } from '../native/ble-traffic'
@@ -61,15 +60,15 @@ export function createMainPage(): Page {
   GridLayout.setRow(keyboardPanel, 1); root.addChild(keyboardPanel)
   let focusTimer: ReturnType<typeof setTimeout> | null = null
   const keyboardField = () => keyboardPanel.getViewById<TextView>('keyboardInputField')
-  const controller = new IosPreviewController((image, pad) => {
+  const controller = showGlassesOn({ onFrame: (image, pad) => {
     mirror.imageSource = image; model.setPadStatus(pad)
-  }, message => {
+  }, onError: message => {
     void Dialogs.alert({ title: 'Faceclaw', message, okButtonText: 'OK' })
-  }, connection => {
+  }, onConnectionState: connection => {
     state.text = ({ connected: 'Connected', disconnected: 'Preview', connecting: 'Connecting',
       retrying: 'Reconnecting', disconnecting: 'Disconnecting', error: 'Failed' })[connection.phase]
     warning.visibility = connection.firmwareWarning ? 'visible' : 'collapse'
-  }, session => {
+  }, onKeyboardInputChanged: session => {
     keyboardModel.setSession(session)
     controls.visibility = session ? 'collapse' : 'visible'
     if (focusTimer !== null) clearTimeout(focusTimer)
@@ -77,10 +76,10 @@ export function createMainPage(): Page {
     if (session) {
       focusTimer = setTimeout(() => { focusTimer = null; keyboardField()?.focus() }, 0)
     } else keyboardField()?.dismissSoftInput()
-  }, button => {
+  }, onEvenHubPhoneUiChanged: button => {
     // The foreground EvenHub app's button in the bar under the mirror.
     model.evenHubPhoneUi = button
-  })
+  } })
   model.showEvenHubPhoneUi = windowId => controller.showEvenHubPhoneUi(windowId)
   async function navigateDevicePage(moduleName: string, context?: object): Promise<void> {
     suppressAutoReconnect()
@@ -244,13 +243,6 @@ export function createMainPage(): Page {
     cancelGestures(); controller.pause()
   }
   const resume = () => { foreground = true; controller.resume(); syncBandwidth() }
-  const autoConnect = (fromBackground = false) => {
-    if (!isPreviewOnlyMode() && !isAutoReconnectSuppressed() && !deviceAddressError(loadDeviceAddresses())) void controller.connect(fromBackground)
-  }
-  // Started by iOS (a glasses connection landed, see IosBleCentral) or by the watch: the page doesn't load until the app is opened.
-  if (UIApplication.sharedApplication.applicationState === UIApplicationState.Background) autoConnect(true)
-  // A connect asked for while Bluetooth was off failed before there was a session to retry it.
-  iosBluetooth().onEvent(event => { if (event.kind === 'state' && event.state === BLE_STATE_POWERED_ON) autoConnect(true) })
   let keyboardObserver: any = null
   let offSettings: (() => void) | null = null
   page.on('loaded', () => {
