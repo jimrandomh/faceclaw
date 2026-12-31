@@ -4,7 +4,7 @@
     python3 scripts/build_arabic_font.py <vazirmatn-arabic-wght-normal.woff2>
 
 The source is the Arabic subset of the variable Vazirmatn (SIL OFL 1.1) as the npm package
-@fontsource-variable/vazirmatn ships it. Text is shaped by the app, to the code points of the
+@fontsource-variable/vazirmatn ships it; the bundled faces come from version 33.003 of the font. Text is shaped by the app, to the code points of the
 joined forms (graphics/arabic-forms.ts), so the faces keep only the glyphs a code point names
 and none of the layout tables. Needs fontTools and brotli.
 """
