@@ -59,10 +59,6 @@ export class SummaryLayer implements Layer {
     private readonly open: (ctx: LayerContext) => void,
   ) {}
 
-  get clickOnlyOpens(): boolean {
-    return !isNotice(healthView(this.source, Date.now()));
-  }
-
   handleInput(event: InputEvent, ctx: LayerContext): void {
     if (isNotice(healthView(this.source, Date.now()))) {
       if (event.type === "click" && this.source.phase() === "ask") this.source.requestAccess();
