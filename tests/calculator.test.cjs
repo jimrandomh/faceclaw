@@ -343,6 +343,32 @@ test('listening all the time only answers what sounds like maths, and stops in t
   assert.deepEqual(c.microphone, ['stays on', 'no longer on', 'stays on', 'no longer on']);
 });
 
+test('while it listens all the time, the keypad says so', async (t) => {
+  for (const [listening, isShown] of [['continuous', true], ['tap', false]]) {
+    const c = opened({ settings: { 'calculator.listening': listening } });
+    const { GrayImage } = c.env.load('graphics/image');
+    const drawText = t.mock.method(GrayImage.prototype, 'drawText');
+    for (const text of ['clear', '45 times 12', 'hello there']) {
+      c.app.window.receiveTextInput(text); await settle();
+      drawText.mock.resetCalls();
+      c.layer.paint({ stack: c.app.stack });
+      assert.equal(drawText.mock.calls.some((call) => call.arguments[3] === 'mic on'), isShown, `${listening}: ${text}`);
+    }
+    drawText.mock.restore();
+  }
+});
+
+test('a sum begun with the arms can be finished by voice', async () => {
+  const c = opened();
+  await enter(c, '45×', 'arms');
+  assert.equal(c.lit(), 'row');
+  await c.arms('double-click');
+  assert.deepEqual([c.lit(), c.env.shell.getFocus()], ['nothing', 'window']);
+  await c.arms('click');
+  c.hear('twelve');
+  assert.equal(c.answer(), '540');
+});
+
 test('left of the keys are the earlier sums, and left of them the way out', async () => {
   const c = opened();
   c.app.window.receiveTextInput('2+2'); c.app.window.receiveTextInput('10/4'); c.app.window.receiveTextInput('6*7');
@@ -373,7 +399,7 @@ test('the edges of the keypad hold', async () => {
   assert.equal(c.key(), '=');
 });
 
-test('a double tap goes back a step: from the key to the rows, then out, the sum kept', async () => {
+test('a double tap goes back a step: from the key to the rows, to nothing lit, then out, the sum kept', async () => {
   const c = opened();
   await c.arms('scroll-down', 'click', 'click');
   assert.equal(c.answer(), '2');
@@ -383,9 +409,14 @@ test('a double tap goes back a step: from the key to the rows, then out, the sum
   assert.equal(c.lit(), 'row');
   await settle(5);
   await c.ring('double-click');
+  assert.deepEqual([c.lit(), c.env.shell.getFocus()], ['nothing', 'window'], 'ready to speak again');
+  await settle(5);
+  await c.ring('double-click');
   assert.equal(c.env.shell.getFocus(), 'sidebar');
   c.env.shell.focusWindow('calculator');
-  assert.deepEqual([c.answer(), c.lit()], ['2', 'row'], 'a sum half entered goes on');
+  assert.equal(c.answer(), '2');
+  await c.watch('swipe-up', 'double-click');
+  assert.deepEqual([c.lit(), c.env.shell.getFocus()], ['nothing', 'window'], 'on the watch there are no rows to go back to');
 });
 
 test('coming back to a finished sum, it is ready to listen', async () => {
@@ -524,7 +555,7 @@ test('"explain it" is about what stands there, never about an older problem', as
 });
 
 test('everything it can show fits, in every size of window', async (t) => {
-  const c = opened();
+  const c = opened({ settings: { 'calculator.listening': 'continuous' } });
   const { viewportWith, uniformEdges } = c.env.load('ui/viewport');
   const { GrayImage } = c.env.load('graphics/image');
   const drawText = GrayImage.prototype.drawText;
@@ -544,6 +575,8 @@ test('everything it can show fits, in every size of window', async (t) => {
         drawn = [];
         c.layer.paint({ stack: c.app.stack });
         assert.ok(drawn.length >= 20, 'the keys at least');
+        const [sign, sum] = drawn;
+        assert.ok(sign.text === 'mic on' && (sum.top > sign.top || sum.left > sign.right), `"${sum.text}" beside "${sign.text}"`);
         for (const { text: shown, left, right, top, bottom } of drawn) {
           assert.ok(left >= 0 && right <= width && top >= 0 && bottom <= height, `"${shown}" for "${text}" at ${width}x${height}: ${left}-${right}, ${top}-${bottom}`);
         }

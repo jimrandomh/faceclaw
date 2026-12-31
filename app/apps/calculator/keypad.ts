@@ -6,7 +6,7 @@
  * tap speaks. Four-way input moves from key to key, starting at the 5 in the
  * middle; a watch crown runs through the keys in reading order; the glasses'
  * arms and the ring, which only go up and down, pick a row first and then
- * the key in it, as in the launcher.
+ * the key in it, as in the launcher. A double tap goes back the same way.
  */
 import { getFont } from "../../graphics/bdffont";
 import { renderSvgIcon } from "../../graphics/icons";
@@ -33,7 +33,7 @@ import {
   EQUALS,
 } from "./calculator-model";
 import { isWorthAnswering } from "./calculator-commands";
-import { type CalculatorMicrophone } from "./microphone";
+import { type CalculatorMicrophone, MICROPHONE_ON } from "./microphone";
 import { DIVIDE, isDigit, MINUS, PERCENT, PLUS, TIMES } from "./sum";
 
 const KEYS: readonly (readonly CalculatorKey[])[] = [
@@ -266,6 +266,8 @@ export class KeypadLayer implements Layer {
   private goBack(event: InputEvent): void {
     if (this.lit === "history") this.leaveHistory();
     else if (this.lit === "key" && !isWatchInput(event)) this.lit = "row";
+    // With nothing lit a tap speaks again.
+    else if (this.lit !== "nothing") this.unlight();
     else shell.yieldFocusToSidebar();
   }
 
@@ -341,7 +343,13 @@ export class KeypadLayer implements Layer {
       image.drawText(sumFont, right - sumFont.measureText(LISTENING), display.y, LISTENING, ANSWER_VALUE);
       return;
     }
-    const sum = truncateLeft(sumFont, this.model.sumLine, display.width);
+    let sumWidth = display.width;
+    if (this.microphone.isListening) {
+      const font = getDefaultSmallFont();
+      image.drawText(font, display.x, display.y, MICROPHONE_ON, HINT_VALUE);
+      sumWidth -= font.measureText(MICROPHONE_ON) + HISTORY_GAP;
+    }
+    const sum = truncateLeft(sumFont, this.model.sumLine, sumWidth);
     if (sum) image.drawText(sumFont, right - sumFont.measureText(sum), display.y, sum, SUM_VALUE);
 
     const answer = this.model.answer;

@@ -19,7 +19,7 @@ import { type LongRunOffer, type LongRunProgress, offerGlassesPrompt, progressTe
 import { plain } from "./math/text-renderer";
 import { drawGraph } from "./calculator-graph";
 import { type CalculatorListening, type CalculatorMode, CALCULATOR_MODES, cycleMode, isWorthAnswering, listeningLabel, modeCommand, modeLabel } from "./calculator-commands";
-import { type CalculatorMicrophone } from "./microphone";
+import { type CalculatorMicrophone, MICROPHONE_ON } from "./microphone";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -359,7 +359,7 @@ export class CalculatorLayer implements Layer {
     const chips: string[] = [];
     if (calculatorDegreesSetting.get()) chips.push("deg");
     if (this.microphone.isDictating) chips.push("listening…");
-    else if (this.microphone.isListening) chips.push("mic on");
+    else if (this.microphone.isListening) chips.push(MICROPHONE_ON);
     if (chips.length > 0) {
       const text = chips.join(" · ");
       image.drawText(font, column.x + column.width - font.measureText(text), y, text, this.microphone.isDictating ? 220 : 110);

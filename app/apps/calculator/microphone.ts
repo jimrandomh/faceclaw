@@ -12,6 +12,9 @@ import { type CalculatorListening, isDictationCancellation } from "./calculator-
 const CONTINUOUS_CLIENT = "calculator";
 const DICTATION_HOLDER = "calculator-dictation";
 
+/** Shown the whole time everything said is heard. */
+export const MICROPHONE_ON = "mic on";
+
 /** What a view does with a finalized utterance. */
 export type UtteranceHandler = (text: string, isDictated: boolean) => void;
 
