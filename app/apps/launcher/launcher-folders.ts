@@ -105,11 +105,12 @@ export function renameFolder(from: string, to: string): void {
 /**
  * Match an existing folder name case-insensitively (so "games" reuses
  * "Games" instead of creating a near-duplicate), else the trimmed input.
+ * A folder being renamed is not its own match, so its case can be corrected.
  */
-export function resolveFolderName(input: string): string {
+export function resolveFolderName(input: string, renaming?: string): string {
   const trimmed = input.trim();
   for (const name of getFolders().keys()) {
-    if (name.toLowerCase() === trimmed.toLowerCase()) return name;
+    if (name !== renaming && name.toLowerCase() === trimmed.toLowerCase()) return name;
   }
   return trimmed;
 }

@@ -306,7 +306,9 @@ class LauncherGridLayer implements Layer {
 
   private folderItems(name: string): MenuItem[] {
     return [
-      actionItem("Rename", (ctx) => this.askFolderName(ctx, getFolders().get(name) ?? [], (newName) => {
+      actionItem("Rename", (ctx) => this.askFolderName(ctx, getFolders().get(name) ?? [], (typedName) => {
+        const newName = resolveFolderName(typedName, name);
+        if (newName === name) return;
         change(() => {
           renameFolder(name, newName);
           renameInOrder(folderKey(name), folderKey(newName));
@@ -320,7 +322,7 @@ class LauncherGridLayer implements Layer {
 
   private askFolderName(ctx: LayerContext, appIds: readonly string[], onNamed: (name: string, ctx: LayerContext) => void): void {
     ctx.stack.push(new FolderNameLayer(suggestedFolderNames(appIds, Array.from(getFolders().keys())),
-      (name, nameCtx) => onNamed(resolveFolderName(name), nameCtx), () => this.onAcceptsTextChanged(false)));
+      onNamed, () => this.onAcceptsTextChanged(false)));
     this.onAcceptsTextChanged(true);
   }
 
@@ -412,7 +414,8 @@ class LauncherGridLayer implements Layer {
         },
       });
     }
-    items.push(actionItem("New folder", (ctx) => this.askFolderName(ctx, [appId], (name, nameCtx) => {
+    items.push(actionItem("New folder", (ctx) => this.askFolderName(ctx, [appId], (typedName, nameCtx) => {
+      const name = resolveFolderName(typedName);
       const undoGroup = {};
       change(() => {
         // In an arranged grid, the folder stands where the app did.

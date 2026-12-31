@@ -543,6 +543,25 @@ test('rename and ungroup keep the place; an app taken out stands beside its fold
   assert.deepEqual(a.labels().slice(0, 3), ['App01', 'Box', 'App00']);
 });
 
+test('renaming a folder to the name it has keeps its place, and the case of its letters can be corrected', async () => {
+  const order = ['app01', 'folder:Road trip', 'app00'];
+  const a = arranger('ring', { folders: { app03: 'Road trip', app05: 'Work' }, order });
+  const rename = async (name) => {
+    a.goTo(a.labels().find((label) => label.toLowerCase() === 'road trip'));
+    await a.pick('Rename');
+    a.state.window.receiveTextInput(name);
+  };
+  await rename('road trip');
+  assert.deepEqual(a.stored('launcher.order'), order);
+  assert.ok(!a.rows().includes('Undo'), 'nothing changed');
+  await rename('road Trip');
+  assert.deepEqual(a.stored('launcher.order'), ['app01', 'folder:Road Trip', 'app00']);
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'Road Trip', app05: 'Work' });
+  assert.equal(a.selected(), 'Road Trip');
+  await rename('work');
+  assert.deepEqual(a.stored('launcher.folders'), { app03: 'Work', app05: 'Work' }, 'the name of another folder still means that one');
+});
+
 test('a folder name can be spoken or typed, and only while one is asked for', async () => {
   const a = arranger('ring', { folders: { app03: 'Box' } });
   assert.equal(a.state.window.receiveTextInput, undefined);
