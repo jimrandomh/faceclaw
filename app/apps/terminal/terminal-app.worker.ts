@@ -65,7 +65,7 @@ import type { KeyEvent } from "../../g2/keyboard/keys";
 import { encodeTerminalKey, terminalScrollbackKey } from "./terminal-keys";
 import { G2MirrorClient, type G2MirrorSession, type G2MirrorState } from "../../native/g2mirror-client";
 import type { TerminalClient } from "./terminal-client";
-import { highlightedChoice } from "./choice-prompt";
+import { choicePrompt, type ChoicePrompt } from "./choice-prompt";
 import { TmuxClient, type OpenLineChannel } from "./tmux-client";
 import {
   copyToPhoneClipboard,
@@ -248,11 +248,10 @@ type ViewWindow = BaseWindow & {
   /** Created at the first snapshot, replaced on every resync. */
   scrollback: TerminalScrollback | null;
   attachRequested: boolean;
-  /**
-   * What gestures last sent to a question: the choice the arrows lead to, or
-   * null for Enter, which holds until another frame is submitted.
-   */
-  sentChoice: { target: number | null; atMs: number } | null;
+  /** The question on the last frame submitted, its highlighted choice, and since when it has been up unchanged or answered. */
+  shownPrompt: { text: string; choice: number; sinceMs: number; isAnswered: boolean } | null;
+  /** The choice the arrows that gestures sent should lead to, until a click. */
+  sentArrow: { target: number; atMs: number } | null;
   status: string;
   unsubscribers: Array<() => void>;
   /**
@@ -1153,7 +1152,8 @@ function createViewWindow(
     emulator: new TerminalEmulator(gridCols, gridRows),
     scrollback: null,
     attachRequested: false,
-    sentChoice: null,
+    shownPrompt: null,
+    sentArrow: null,
     status: "Connecting...",
     unsubscribers: [],
     needsReconnect: false,
@@ -1162,7 +1162,8 @@ function createViewWindow(
   };
   window.unsubscribers.push(
     client.onSnapshot((historyNext, historyOldest, source) => {
-      window.sentChoice = null;
+      window.sentArrow = null;
+      if (window.shownPrompt) window.shownPrompt.isAnswered = false;
       window.scrollback = new TerminalScrollback(window.emulator, window.gridRows, (before, limit) => {
         client.requestHistory(before, limit);
       });
@@ -1401,45 +1402,68 @@ function sendKey(window: ViewWindow, key: SendableKey): void {
   window.client.sendInput(bytes[key]);
 }
 
-/** The highlighted choice, if what the view shows is the live screen and waits for one that gestures may make. */
-function offeredChoice(window: ViewWindow): number | null {
-  if (!window.scrollback?.following()) return null;
+/** What the program asks, if the view is on its live screen and gestures may answer. */
+function offeredPrompt(window: ViewWindow): ChoicePrompt | null {
+  if (!terminalAnswerPromptsSetting.get() || !window.scrollback?.following()) return null;
   const state = window.client.state();
   if (state.phase !== "attached" || state.readonly) return null;
   const view = window.scrollback.viewport();
   const shown = Array.from({ length: window.gridRows }, (_, row) => view.line(row).slice(0, window.gridCols));
-  return highlightedChoice(shown, window.emulator.cursorVisible());
+  return choicePrompt(shown, window.emulator.cursorVisible());
+}
+
+/** Keep track of what the frame just submitted asks, and since when. */
+function noteShownPrompt(window: ViewWindow): void {
+  const prompt = window.menu?.isOpen() ? null : offeredPrompt(window);
+  const shown = window.shownPrompt;
+  if (prompt && shown?.text === prompt.text) {
+    shown.choice = prompt.choice;
+    return;
+  }
+  window.shownPrompt = prompt && { text: prompt.text, choice: prompt.choice, sinceMs: Date.now(), isAnswered: false };
+  window.sentArrow = null;
 }
 
 /**
- * Whether the view would draw exactly the frame it last submitted, so that a
- * click answers what the wearer was shown. It can't cover the way to the
- * glasses: they may show a submitted frame some tens of milliseconds later, and
- * only the main thread hears when one was delivered.
+ * How long a question must have been up before a click answers it. A program
+ * can ask the next thing milliseconds after an answer, the glasses show a frame
+ * some hundreds of milliseconds after it was submitted, and a second click must
+ * not approve what nobody has read. It is also how long an answered question
+ * gets to go away before gestures count again.
  */
-function isShowingLatest(window: ViewWindow): boolean {
-  return planesFingerprint(paint(window)) === window.lastSubmittedFingerprint;
-}
-
-/** How long a click waits for the highlight to follow the arrows. After that they did nothing, as at the end of a list. */
+const PROMPT_READ_MS = 1000;
+/** How long a click waits for the highlight to follow the arrows. */
 const ARROW_REPLY_MS = 1000;
 
 /** Answer the question on the screen with a gesture's key. False if there is none, and the gesture means what it always does. */
-function answerChoice(window: ViewWindow, key: SendableKey): boolean {
-  const choice = offeredChoice(window);
-  if (choice === null) return false;
-  const sent = window.sentChoice;
-  if (sent?.target === null) return true; // answered, and not redrawn yet
-  const target = sent && Date.now() - sent.atMs < ARROW_REPLY_MS ? sent.target : choice;
+function answerPrompt(window: ViewWindow, key: SendableKey, gestureAtMs: number): boolean {
+  const prompt = offeredPrompt(window);
+  if (!prompt) return false;
+  const { choice } = prompt;
+  const shown = window.shownPrompt?.text === prompt.text ? window.shownPrompt : null;
+  const isNew = !shown || gestureAtMs - shown.sinceMs < PROMPT_READ_MS;
+  // An arrow the highlight has not followed is still under way, or did nothing, as at the end of a list.
+  const arrow = window.sentArrow?.target === choice ? null : window.sentArrow;
+  const isArrowUnderWay = arrow !== null && Date.now() - arrow.atMs < ARROW_REPLY_MS;
   if (key === "Enter") {
-    if (target !== choice || !isShowingLatest(window)) return true;
-    window.sentChoice = { target: null, atMs: Date.now() };
-  } else {
-    window.sentChoice = { target: target + (key === "ArrowUp" ? -1 : 1), atMs: Date.now() };
+    if (isNew || isArrowUnderWay || shown?.choice !== choice) return true;
+    window.shownPrompt = { ...shown, sinceMs: Date.now(), isAnswered: true };
+    window.sentArrow = null;
+    // A late arrow would take Enter to a choice that is not on the screen yet; a digit names the one that is.
+    if (arrow && prompt.isNumbered && choice <= LAST_DIGIT) window.client.sendInput(String(choice));
+    else sendKey(window, key);
+    return true;
   }
+  if (shown?.isAnswered && isNew) return true;
+  const target = (isArrowUnderWay ? arrow.target : choice) + (key === "ArrowUp" ? -1 : 1);
+  // Up from the first choice looks back at what led to the question.
+  if (target < 1) return isArrowUnderWay;
+  window.sentArrow = { target, atMs: Date.now() };
   sendKey(window, key);
   return true;
 }
+
+const LAST_DIGIT = 9;
 
 const CHOOSING_KEYS: Partial<Record<InputEvent["type"], SendableKey>> = {
   "scroll-up": "ArrowUp",
@@ -1517,7 +1541,7 @@ function handleInput(window: TerminalWindow, event: InputEvent, frameId: number)
     emulator.afterWrites(() => {
       if (emulator !== window.emulator || windows.get(window.windowId) !== window) {
         frameTimings.finishFrame(frameId, "discarded: terminal view replaced");
-      } else if (answerChoice(window, choosingKey)) {
+      } else if (answerPrompt(window, choosingKey, event.timestampMs)) {
         frameTimings.finishFrame(frameId, "terminal gesture went to a prompt");
       } else {
         handleViewGesture(window, event, frameId);
@@ -2519,6 +2543,9 @@ function drawGridRow(
   }
 }
 
+/** How bright the mark behind a highlighted choice is; its text is drawn over it. */
+const CHOICE_MARK_VALUE = 60;
+
 function paintView(window: ViewWindow): GrayImage {
   const image = new GrayImage(window.viewportWidth, window.viewportHeight, 0);
   if (!window.scrollback) {
@@ -2544,6 +2571,10 @@ function paintView(window: ViewWindow): GrayImage {
   const statusBannerY = window.client.state().phase !== "attached"
     ? window.viewportHeight - statusBannerHeight
     : null;
+
+  // A question that gestures answer has its highlighted choice marked, so it shows where they go.
+  const prompt = offeredPrompt(window);
+  if (prompt) image.fillRect(0, prompt.row * window.cellHeight, window.viewportWidth, window.cellHeight, CHOICE_MARK_VALUE);
 
   for (let row = 0; row < rows; row++) {
     const rowY = row * window.cellHeight;
@@ -2619,7 +2650,7 @@ function renderAndSubmit(window: TerminalWindow, inputFrameId: number): void {
       frameTimings.span(frameId, "prepareFrameDraws", () => prepareFrameDraws(draws)),
     );
     window.lastSubmittedFingerprint = fingerprint;
-    if (window.kind === "view" && window.sentChoice?.target === null) window.sentChoice = null;
+    if (window.kind === "view") noteShownPrompt(window);
   } catch (error) {
     frameTimings.finishFrame(frameId, "discarded: terminal render failed");
     console.error(`terminal worker render failed: ${error}`);

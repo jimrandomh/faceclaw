@@ -1,12 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loader } = require('./helpers/load-typescript.cjs');
-const { highlightedChoice } = loader({}, {})('app/apps/terminal/choice-prompt.ts');
+const { choicePrompt } = loader({}, {})('app/apps/terminal/choice-prompt.ts');
 
 const HIDDEN = false, VISIBLE = true;
 /** A drawing of a screen, with the blank rows a terminal has under it. */
 const screen = (text) => [...text.replace(/^\n/, '').split('\n'), '', ''];
-const choiceIn = (text, cursor = HIDDEN) => highlightedChoice(screen(text), cursor);
+const prompt = (text, cursor = HIDDEN) => choicePrompt(screen(text), cursor);
+const choiceIn = (text, cursor) => prompt(text, cursor)?.choice ?? null;
 const asks = (text, cursor) => choiceIn(text, cursor) !== null;
 
 const PERMISSION = `
@@ -146,4 +147,65 @@ test('parts of a question', () => {
 test('an agent at work, or waiting for words', () => {
   assert.equal(asks('✻ Thinking… (esc to interrupt)\n\n❯ \n  ? for shortcuts'), false);
   assert.equal(asks('❯ fix the bug\n\n✻ Working… (esc to interrupt)'), false);
+});
+
+// As Claude Code 2.1.358 draws it, with the line it keeps over a question.
+const SEVERAL = `
+✻ Working
+────────────────────────────────
+  Ask · Parts
+
+  Which parts should I build?
+  ❯ 1. [ ] Search
+           Find items by name
+    2. [ ] Export
+           Save the list as a file
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel`;
+const ON_SUBMIT = SEVERAL.replace('❯ 1.', '  1.').replace('       Submit', '  ❯    Submit').replace('space to toggle', 'enter to confirm');
+
+test('a question with several answers, down to the row that submits them', () => {
+  assert.equal(choiceIn(SEVERAL), 1);
+  assert.equal(choiceIn(SEVERAL.replace('❯ 1.', '  1.').replace('  3.', '❯ 3.')), 3);
+  assert.equal(choiceIn(ON_SUBMIT), 4);
+  assert.equal(choiceIn(ON_SUBMIT.replace('something else\n', 'something else\n           and more of it\n')), 4, 'under text that wraps');
+  assert.equal(choiceIn(ON_SUBMIT.replace('❯    Submit', '❯  Submit')), null, 'not in the column of the texts');
+  assert.deepEqual([prompt(SEVERAL).isNumbered, prompt(ON_SUBMIT).isNumbered], [true, false]);
+});
+
+test('the text of a question leaves out the highlight and what is above the line over it', () => {
+  const { text } = prompt(SEVERAL);
+  assert.equal(prompt(ON_SUBMIT).text, text);
+  assert.equal(prompt(SEVERAL.replace('✻', '✶')).text, text);
+  assert.notEqual(prompt(SEVERAL.replace('build?', 'delete?')).text, text);
+  assert.notEqual(prompt(SEVERAL.replace('1. [ ]', '1. [x]')).text, text);
+  // A line among the choices is not the one over the question.
+  const divided = (question, pointer) => prompt(`
+────────────────────────────────
+ ${question}
+ ${pointer === 1 ? '❯' : ' '} 1. Yes
+   2. No
+────────────────────────────────
+ ${pointer === 3 ? '❯' : ' '} 3. Something else
+
+ Esc to cancel`).text;
+  assert.equal(divided('Run it?', 3), divided('Run it?', 1));
+  assert.notEqual(divided('Run it?', 3), divided('Wipe it?', 3));
+  const plain = (question) => prompt(`
+ ${question}
+   Yes
+────────────────────────────────
+ ❯ No
+   Later
+
+ Esc to cancel`).text;
+  assert.notEqual(plain('Run it?'), plain('Wipe it?'));
+  // With no line at all, everything on the screen counts.
+  assert.notEqual(prompt(TRUST).text, prompt(TRUST.replace('/project', '/other')).text);
+});
+
+test('the row of the highlighted choice', () => {
+  assert.equal(prompt(TRUST).row, TRUST.replace(/^\n/, '').split('\n').findIndex((line) => line.includes('❯')));
 });
