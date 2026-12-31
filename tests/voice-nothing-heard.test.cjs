@@ -123,7 +123,7 @@ function iphone(provider = 'onboard') {
     setTimeout: (callback) => { timers.push(callback); return callback; }, clearTimeout: (callback) => { timers.splice(timers.indexOf(callback) >>> 0, 1); },
   }, {
     './cloud-stt-provider': {
-      usesCloudStt: () => provider !== 'onboard',
+      ...loader()('app/native/cloud-stt-provider.ts'),
       createCloudSttClient: (_voice, options) => {
         if (provider === 'onboard') return null;
         clouds.push(options);
@@ -137,7 +137,7 @@ function iphone(provider = 'onboard') {
   const session = { setMicrophone: async (enabled, listener) => { if (enabled) packet = listener; } };
   const event = (value) => native.eventHandler(JSON.stringify(value));
   return {
-    bridge, clouds, event, start: () => { void bridge.startGlassesCapture(session, { provider }, () => {}, true); },
+    bridge, clouds, event, start: () => { void bridge.startGlassesCapture(session, { provider, sonioxApiKey: 'key' }, () => {}, true); },
     hear: () => { event({ kind: 'status', message: 'Listening on glasses (en-US, on-device)…' }); packet(new Uint8Array(1)); },
     seconds: (seconds) => event({ kind: 'audio', seconds }),
     silence: () => { event({ kind: 'finishing' }); event({ kind: 'ended', message: 'Ready to send' }); },
