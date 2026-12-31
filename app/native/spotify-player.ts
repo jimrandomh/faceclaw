@@ -110,6 +110,8 @@ export class SpotifyPlayer implements MediaControllerBridge {
   private expectedUntilMs = 0;
   /** Bumped by each command; what was asked for before it is out of date. */
   private commandSerial = 0;
+  /** Counts what Spotify reported that was shown. */
+  private reports = 0;
   private lastSignature = "";
   private notice = "";
   private noticeUntilMs = 0;
@@ -195,7 +197,7 @@ export class SpotifyPlayer implements MediaControllerBridge {
     }
     await this.command(() => this.deps.client.pause(), () => {
       playback.progressMs = Math.max(0, this.snapshot().positionMs);
-      playback.playing = false;
+      setPlaying(playback, false);
       this.fetchedAtMs = this.now();
       this.expect({ playing: false });
     });
@@ -335,6 +337,11 @@ export class SpotifyPlayer implements MediaControllerBridge {
     }));
   }
 
+  /** The queue's first read is still under way, so an empty getQueue means nothing yet. */
+  get queuePending(): boolean {
+    return this.queueLoading && !this.queueCurrentUri;
+  }
+
   async sendCustomAction(action: string): Promise<void> {
     const playback = this.playback;
     if (!playback) return;
@@ -428,7 +435,7 @@ export class SpotifyPlayer implements MediaControllerBridge {
         // Something new: earlier commands' effects end here.
         this.expected = {};
       } else if (playback && this.playback === playback) {
-        playback.playing = true;
+        setPlaying(playback, true);
         this.fetchedAtMs = this.now();
         this.expect({ playing: true });
       }
@@ -459,6 +466,7 @@ export class SpotifyPlayer implements MediaControllerBridge {
     this.commandSerial++;
     this.upcoming = [];
     this.queueCurrentUri = "";
+    this.queueFetchedAtMs = 0;
     this.art = null;
     this.artVersion++;
     this.liked = null;
@@ -502,25 +510,29 @@ export class SpotifyPlayer implements MediaControllerBridge {
   /**
    * Run a command: show its expected effect at once, so the glasses answer the
    * gesture and not the network, then re-read to confirm. A failure puts back
-   * what was shown before, unless a later command has changed it since.
+   * what was shown before, unless a later command or report has changed it since.
    */
   private async command(run: () => Promise<void>, apply?: () => void): Promise<boolean> {
     const serial = ++this.commandSerial;
+    const reports = this.reports;
     const before = apply ? this.shown() : null;
     apply?.();
     if (apply) this.emit(true);
     let ok = false;
+    let rereadMs = SETTLE_POLL_MS;
     try {
       await run();
       ok = true;
       this.emit(true);
     } catch (error) {
       this.expected = {};
-      if (before && serial === this.commandSerial) this.restore(before);
+      // A report since then is newer than what was shown before, but was shown with the effect that didn't come.
+      if (reports !== this.reports) rereadMs = 0;
+      else if (before && serial === this.commandSerial) this.restore(before);
       this.showNotice(errorMessage(error));
     }
     this.settlePolls = SETTLE_POLLS;
-    this.schedulePoll(SETTLE_POLL_MS);
+    this.schedulePoll(rereadMs);
     return ok;
   }
 
@@ -638,9 +650,10 @@ export class SpotifyPlayer implements MediaControllerBridge {
     if (playback?.item && playback.item.uri === expected.soughtUri) {
       playback.progressMs = Math.max(0, this.snapshot().positionMs);
     }
+    this.reports++;
     this.fetchedAtMs = this.now();
     if (playback) {
-      playback.playing = expected.playing ?? playback.playing;
+      if (expected.playing !== undefined && expected.playing !== playback.playing) setPlaying(playback, expected.playing);
       playback.shuffle = expected.shuffle ?? playback.shuffle;
       playback.repeat = expected.repeat ?? playback.repeat;
     }
@@ -694,13 +707,13 @@ export class SpotifyPlayer implements MediaControllerBridge {
       this.upcoming = queue.upcoming;
       this.queueCurrentUri = queue.current?.uri ?? "";
       this.queueFetchedAtMs = this.now();
-      this.emit(true);
     } catch (error) {
       console.warn(`[spotify] queue read failed: ${error}`);
       this.queueFetchedAtMs = this.now();
     } finally {
       this.queueLoading = false;
     }
+    this.emit(true);
   }
 
   private nextPollDelay(playback: SpotifyPlayback | null): number {
@@ -735,6 +748,18 @@ export class SpotifyPlayer implements MediaControllerBridge {
     this.lastSignature = signature;
     for (const listener of this.listeners) listener(state);
   }
+}
+
+/**
+ * Pause or resume the shown playback. Which of the two Spotify allows goes with
+ * it: it reports the one that would change nothing as disallowed.
+ */
+function setPlaying(playback: SpotifyPlayback, playing: boolean): void {
+  playback.playing = playing;
+  playback.disallows = [
+    ...playback.disallows.filter((action) => action !== "pausing" && action !== "resuming"),
+    playing ? "resuming" : "pausing",
+  ];
 }
 
 function isEmptyRequest(request: SpotifyPlayRequest): boolean {

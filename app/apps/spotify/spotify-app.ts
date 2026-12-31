@@ -78,7 +78,7 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
     const isPage = top instanceof SpotifyListLayer || top instanceof SpotifySearchLayer;
     // None over a panel or a text, which a menu may have led to: menus would pile up.
     if (!isPage && !app.stack.isAtBase() && !isWindowMenuLayer(top)) return [];
-    const account = spotifyMenuItem(service, "Account");
+    const account = spotifyMenuItem(service, "Account", true);
     if (!service.account()) return [account];
     const row = isPage ? top.selectedRow : null;
     if (row?.item) return pages.itemMenu(row.item, false);
@@ -96,7 +96,7 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
     }),
     leave: () => shell.yieldFocusToSidebar(),
     deviceStart: () => playOn.starter.status(),
-    openSetup: (ctx) => ctx.stack.push(new SpotifyMenuLayer(service)),
+    openSetup: (ctx) => ctx.stack.push(new SpotifyMenuLayer(service, true)),
   });
 
   /** Follow Spotify only while the wearer can see it: each look costs a request and a repaint. */
@@ -111,6 +111,8 @@ export function createSpotifyAppWindow(options: InProcessAppOptions, service: Sp
     if (service.account()) pages.warm();
     unsubscribePlayer = player.onStateChange((state) => {
       nowPlaying.playerChanged();
+      // Kept read, so that Next can name the song it leads to at once.
+      player.getQueue();
       // Music that came on another way makes up for a device that wouldn't start.
       if (state.playbackState === "playing" && playOn.starter.status()?.failed) playOn.cancel();
       if (state.playbackState === "playing") progressTimer ??= setInterval(() => app.requestRender(), PROGRESS_INTERVAL_MS);

@@ -55,17 +55,21 @@ export class SpotifyPages {
     this.push(ctx, {
       title: "Queue",
       empty: "Nothing is queued.",
-      rows: () => player.getQueue().map((queued) => ({
-        key: `${queued.id}:${queued.title}`,
-        title: queued.title,
-        subtitle: queued.subtitle,
-        active: queued.active,
-        item: player.queueItem(queued.id) ?? undefined,
-        onSelect: (rowCtx) => {
-          rowCtx.stack.clearToBase();
-          void player.skipToQueueItem(queued.id);
-        },
-      })),
+      rows: () => {
+        const queue = player.getQueue();
+        if (player.queuePending) return null;
+        return queue.map((queued) => ({
+          key: `${queued.id}:${queued.title}`,
+          title: queued.title,
+          subtitle: queued.subtitle,
+          active: queued.active,
+          item: player.queueItem(queued.id) ?? undefined,
+          onSelect: (rowCtx) => {
+            rowCtx.stack.clearToBase();
+            void player.skipToQueueItem(queued.id);
+          },
+        }));
+      },
       error: () => "",
       load: (changed) => void player.refresh().then(changed),
     });
@@ -80,7 +84,7 @@ export class SpotifyPages {
         if (ok) player.showNotice("Plays next");
       })));
       if (item.type === "track") {
-        rows.push(menuRow("Add to Liked Songs", () => void this.run(() => client.saveToLibrary([item.uri]), "Added to Liked Songs", "liked")));
+        rows.push(menuRow("Add to Liked Songs", (ctx) => void this.run(ctx, () => client.saveToLibrary([item.uri]), "Added to Liked Songs", "liked")));
       }
     }
     rows.push(menuRow("Add to playlist", (ctx) => this.openAddToPlaylist(ctx, item)));
@@ -187,7 +191,7 @@ export class SpotifyPages {
         onSelect: (rowCtx) => {
           rowCtx.stack.pop();
           const id = row.mediaId.slice(row.mediaId.indexOf(":") + 1);
-          void this.run(() => this.service.client.addToPlaylist(id, [item.uri]), `Added to ${row.title}`, row.mediaId);
+          void this.run(rowCtx, () => this.service.client.addToPlaylist(id, [item.uri]), `Added to ${row.title}`, row.mediaId);
         },
       })) ?? null,
       error: () => this.listings.get("playlists")?.error ?? "",
@@ -209,13 +213,18 @@ export class SpotifyPages {
     return this.service.player.currentItem()?.uri === item.uri;
   }
 
-  /** Change something on Spotify, say so (or why not), and drop the listing it changed. */
-  private async run(change: () => Promise<void>, done: string, changedListing: string): Promise<void> {
+  /** Change something on Spotify, say so (or why not), and read the listing it changed again. */
+  private async run(ctx: LayerContext, change: () => Promise<void>, done: string, changedListing: string): Promise<void> {
     const player = this.service.player;
     try {
       await change();
-      this.listings.delete(changedListing);
       player.showNotice(done);
+      const rows = this.listings.get(changedListing)?.rows;
+      if (!rows) return;
+      // The page may be open, so its rows stay up meanwhile. A read already under way may miss the change.
+      this.listings.set(changedListing, { rows, readAtMs: 0, error: "", loading: null });
+      await this.read(changedListing);
+      ctx.actions.requestRender();
     } catch (error) {
       player.showNotice(errorMessage(error));
     }

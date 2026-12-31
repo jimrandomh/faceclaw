@@ -58,7 +58,7 @@ export class SpotifyLibrary implements MediaBrowserBridge {
   connect(app: MediaBrowserApp): Promise<string> {
     this.disconnect();
     if (app.packageName !== this.app.packageName) return Promise.reject(new Error("Not a Spotify library"));
-    if (!this.deps.isSignedIn()) return Promise.reject(new Error("Sign in to Spotify first."));
+    if (!this.deps.isSignedIn()) return Promise.reject(new Error("Sign in under Spotify in the Music app menu first."));
     this.connected = true;
     return Promise.resolve("root");
   }
