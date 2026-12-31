@@ -200,6 +200,17 @@ class ResourceCacheTest {
         assertContentEquals(second.resource.bytes, uploaded(commands).getValue(0))
     }
 
+    @Test fun textFontsAreSentWholeAndDigitFontsAsNeeded() {
+        val digits = registerFont("resource-font-digits", (48..90).toList())
+        assertEquals((48..57).toSet(), FontResourceAtlas.get(digits, (48..57).toSet()).encodings)
+        val text = registerFont("resource-font-text", (48..90).toList())
+        val whole = FontResourceAtlas.get(text, (48..63).toSet())
+        assertEquals((48..90).toSet(), whole.encodings)
+        assertSame(whole, FontResourceAtlas.get(text, setOf(90)))
+        // Outgrown once: it takes all there is rather than be sent for every new letter.
+        assertEquals((48..90).toSet(), FontResourceAtlas.get(digits, setOf(65)).encodings)
+    }
+
     @Test fun oversizedFontsPrioritizeTheCurrentFrameWithin64KiB() {
         val id = registerFont("resource-font-limit", listOf(65, 66), 255)
         val a = FontResourceAtlas.get(id, setOf(65))

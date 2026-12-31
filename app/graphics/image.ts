@@ -58,6 +58,8 @@ export interface GlyphFont {
   readonly atlasKey: string | null;
   readonly ascent: number;
   readonly lineHeight: number;
+  /** Absent when the font can't look up a character, only draw glyphs it is handed. */
+  getGlyph?(codePoint: number): Glyph | undefined;
 }
 
 /**

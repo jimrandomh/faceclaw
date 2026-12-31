@@ -30,6 +30,15 @@ const IMAGE_RECORD_BYTES = 9;    // [1][imageId u32][x s16][y s16]
 const FWTEXT_HEADER_BYTES = 7;   // [2][x s16][y s16][value u8][count u8]
 const FWTEXT_MEMBER_BYTES = 7;   // [cp u32][dx s16][ink u8]
 
+/** Encodings the glasses' font resources index (the mode-20 char table). */
+const FIRST_CACHED_GLYPH = 32;
+const LAST_CACHED_GLYPH = 127;
+/**
+ * A font that has shown this many characters is for text, not a clock's or a timer's digits, and
+ * will need the rest. Mirrored by FontResourceAtlas.kt.
+ */
+const TEXT_FONT_GLYPHS = 16;
+
 type FontWireState = {
   fontId: number;
   cellHeight: number;
@@ -69,7 +78,7 @@ function fontWireState(font: GlyphFont): FontWireState | null {
  * inkTop), and metrics that fit the wire fields.
  */
 function representableGlyph(font: GlyphFont, glyph: Glyph): boolean {
-  if (glyph.encoding < 32 || glyph.encoding > 127) return false;
+  if (glyph.encoding < FIRST_CACHED_GLYPH || glyph.encoding > LAST_CACHED_GLYPH) return false;
   if (glyph.bbxWidth <= 0 || glyph.bbxWidth > 255) return false;
   if (glyph.bbxHeight <= 0 || glyph.bbxHeight > 255) return false;
   if (glyph.bbxX < -128 || glyph.bbxX > 127) return false;
@@ -278,15 +287,33 @@ function queueRegistration(
   placed: PlacedGlyph,
 ): Map<FontWireState, RegistrationGroup> | null {
   if (state.registered.has(placed.glyph.encoding)) return registration;
-  state.registered.add(placed.glyph.encoding);
   registration ??= new Map();
   let group = registration.get(state);
   if (!group) {
     group = { font: placed.font, glyphs: [], aaGlyphs: [] };
     registration.set(state, group);
   }
-  (placed.glyph.coverage ? group.aaGlyphs : group.glyphs).push(placed.glyph);
+  queueGlyph(state, group, placed.glyph);
+  if (state.registered.size >= TEXT_FONT_GLYPHS) queueRest(state, group);
   return registration;
+}
+
+function queueGlyph(state: FontWireState, group: RegistrationGroup, glyph: Glyph): void {
+  if (state.registered.has(glyph.encoding)) return;
+  state.registered.add(glyph.encoding);
+  (glyph.coverage ? group.aaGlyphs : group.glyphs).push(glyph);
+}
+
+/**
+ * Queue every other glyph the glasses can cache. A font resource holds all its glyphs, so
+ * otherwise each screen with one new character uploads the whole font again.
+ */
+function queueRest(state: FontWireState, group: RegistrationGroup): void {
+  for (let encoding = FIRST_CACHED_GLYPH; encoding <= LAST_CACHED_GLYPH; encoding++) {
+    const glyph = group.font.getGlyph?.(encoding);
+    // A font's fallback for a missing character may carry another encoding.
+    if (glyph?.encoding === encoding && representableGlyph(group.font, glyph)) queueGlyph(state, group, glyph);
+  }
 }
 
 function registerQueued(registration: Map<FontWireState, RegistrationGroup> | null): void {

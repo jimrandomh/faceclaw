@@ -5,6 +5,8 @@ class FontResourceAtlas {
     class Font(val resource: CachedResource, val encodings: Set<Int>)
 
     companion object {
+        /** Mirrors TEXT_FONT_GLYPHS in app/graphics/glyph-wire.ts. */
+        private const val TEXT_FONT_GLYPHS = 16
         private val lock = protocolPlatform().createLock()
         private val fonts = HashMap<Int, Font>()
 
@@ -14,8 +16,10 @@ class FontResourceAtlas {
                 if (old != null && old.encodings.containsAll(requested)) return old
                 val glyphs = HashMap<Int, GlyphAtlas.Glyph>()
                 var size = 193
-                // Current-frame glyphs take precedence if the entire font cannot fit.
-                for (encoding in requested.sorted() + (old?.encodings ?: emptySet()).sorted()) {
+                // Current-frame glyphs take precedence if the entire font cannot fit. A text font takes
+                // every registered glyph: each time it outgrew its snapshot it would be sent again.
+                val rest = if (old != null || requested.size >= TEXT_FONT_GLYPHS) 32..127 else IntRange.EMPTY
+                for (encoding in requested.sorted() + (old?.encodings ?: emptySet()).sorted() + rest) {
                     if (encoding !in 32..127 || glyphs.containsKey(encoding)) continue
                     val glyph = GlyphAtlas.get(fontId, encoding) ?: continue
                     if (size + glyph.cachedBytes.size > ResourceCacheState.MAX_RESOURCE_SIZE) continue
