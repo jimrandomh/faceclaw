@@ -164,6 +164,18 @@ test('the list: Default, the language in use and English, then all by their own 
   assert.ok(shade('فارسی') < shade('Français'));
 });
 
+test("the iPhone's language detection is only asked about languages it knows", () => {
+  const asked = [];
+  const { detectLanguage } = loader({ FaceclawTranslation: { languageOfAmong: (_text, among) => { asked.push(among.join()); return among[1]; } } }, {
+    './settings-store': {}, './speech-analyzer-stt.ios': {},
+  })('app/native/phone-languages.ios.ts');
+  assert.equal(detectLanguage('How are you?', ['es', 'en']), 'en');
+  assert.equal(detectLanguage('Hvordan går det?', ['en', 'no']), 'no');
+  // Given Swahili and English it says English, whatever the text.
+  assert.equal(detectLanguage('Habari za asubuhi', ['sw', 'en']), null);
+  assert.deepEqual(asked, ['es,en', 'en,nb']);
+});
+
 test("the iPhone's languages are asked for once, kept for the next launch, and in our codes", () => {
   const values = new Map(), writes = [];
   const store = { getStringSetting: (key, fallback) => values.get(key) ?? fallback, setStringSetting: (key, value) => { writes.push(value); values.set(key, value); } };

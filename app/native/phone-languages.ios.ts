@@ -1,5 +1,5 @@
 import type { LlmStreamHandle } from "../assistant/llm-protocol";
-import { fromAppleLanguage, toAppleLanguage } from "./apple-languages";
+import { appleDetects, fromAppleLanguage, toAppleLanguage } from "./apple-languages";
 import type { PhoneTranslationRequest, PhoneTranslationStatus } from "./phone-languages";
 import { getStringSetting, setStringSetting } from "./settings-store";
 import { loadSpeechAnalyzerLanguages, speechAnalyzerSupported } from "./speech-analyzer-stt.ios";
@@ -60,6 +60,6 @@ export function downloadPhoneTranslation(from: string, to: string, done: (proble
 }
 
 export function detectLanguage(text: string, languages: readonly string[]): string | null {
-  if (!translationAvailable()) return null;
+  if (!translationAvailable() || !languages.every(appleDetects)) return null;
   return fromAppleLanguage(String(FaceclawTranslation.languageOfAmong(text, languages.map(toAppleLanguage)))) || null;
 }
