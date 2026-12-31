@@ -42,7 +42,7 @@ const picker = load('app/ui/font-picker.ts', {
   '../graphics/ttf-font': { TtfFont: { load: () => preview } },
   '../graphics/installed-fonts': { listInstalledFonts: () => [{ path: '/fonts/Roboto-Light.ttf', fileName: 'Roboto-Light.ttf',
     family: 'Roboto', style: 'Light', weightOrder: 300, monospace: false }] },
-  '../graphics/ui-fonts': { fontSelectionLabel: () => 'Roboto Light 20', getDefaultSmallFont: () => font, uiFontSizeAllowed: () => true,
+  '../graphics/ui-fonts': { fontSelectionLabel: () => 'Roboto Light 20', getDefaultSmallFont: () => font, uiFontSizeAllowed: () => true, scaledTtfSize: (_path, size) => size,
     getTerminalFontSelection: () => null, getUiFontSelection: () => ({ kind: 'ttf', file: 'Roboto-Light.ttf', size: 20 }),
     setTerminalFontSelection() {}, setUiFontSelection() {} },
   './gestures': {}, './menu': menu, './menu-core': menuCore, './metrics': metrics,

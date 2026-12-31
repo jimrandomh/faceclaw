@@ -4,7 +4,7 @@ import {
   type AppSwitcherPosition,
   BAND_WINDOW_HEIGHT,
   displayLayoutSetting,
-  type DisplayLayout,
+  type WindowLayout,
   navigateDisplayLayoutSetting,
   terminalDisplayLayoutSetting,
   statusBarPositionSetting,
@@ -100,18 +100,20 @@ function appDisplayLayout(appId?: string) {
 }
 
 /**
- * The display mode an app's windows use (see dashboard-settings.ts
- * DisplayLayout): its own, or the global one. Full Screen needs the width a
- * side strip takes, so beside one it is Tall.
+ * Where an app's windows go (see dashboard-settings.ts WindowLayout): in its
+ * own display mode, or the global one. Immersive places them as Full Screen
+ * does, which needs the width a side strip takes, so beside one either is
+ * Tall.
  */
-export function displayLayout(appId?: string): DisplayLayout {
+export function displayLayout(appId?: string): WindowLayout {
   const own = appDisplayLayout(appId);
   const layout = own === "global" || own === "default" ? displayLayoutSetting.get() : own;
-  return layout === "fullscreen" && sideStrip() ? "tall" : layout;
+  if (layout !== "fullscreen" && layout !== "immersive") return layout;
+  return sideStrip() ? "tall" : "fullscreen";
 }
 
 /** Fraction of the slack above a window band in each band display mode. */
-const BAND_FRACTIONS: Partial<Record<DisplayLayout, number>> = {
+const BAND_FRACTIONS: Partial<Record<WindowLayout, number>> = {
   "band-top": 0,
   "band-high": 0.25,
   "band-middle": 0.5,
@@ -120,7 +122,7 @@ const BAND_FRACTIONS: Partial<Record<DisplayLayout, number>> = {
 };
 
 /** A band display mode's fraction of the slack above the band; undefined for Tall and Full Screen. */
-function bandFraction(layout: DisplayLayout): number | undefined {
+function bandFraction(layout: WindowLayout): number | undefined {
   return BAND_FRACTIONS[layout];
 }
 
@@ -141,6 +143,7 @@ export function setAppImmersive(appId: string, immersive: boolean): boolean {
   return true;
 }
 
+/** Whether a window covers the whole panel, as its app asked. (The Immersive display mode's don't: see displayLayout.) */
 export function isImmersive(appId?: string): boolean {
   return appId !== undefined && immersiveApps.has(appId);
 }

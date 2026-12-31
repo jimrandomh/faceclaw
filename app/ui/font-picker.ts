@@ -20,6 +20,7 @@ import {
   uiFontSizeAllowed,
   getTerminalFontSelection,
   getUiFontSelection,
+  scaledTtfSize,
   setTerminalFontSelection,
   setUiFontSelection,
   type BitmapFace,
@@ -127,7 +128,7 @@ export class FontPickerLayer implements Layer {
   private previewFont(): UiFont {
     if (this.draft.kind === "inherit") return getDefaultSmallFont();
     if (this.draft.kind === "ttf") {
-      const font = TtfFont.load(this.draft.font.path, this.draft.size);
+      const font = TtfFont.load(this.draft.font.path, scaledTtfSize(this.draft.font.path, this.draft.size));
       if (font) return font;
     }
     return this.draft.kind === "bitmap" && this.draft.face === "terminusv"

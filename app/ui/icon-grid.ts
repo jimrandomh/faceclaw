@@ -5,6 +5,7 @@ import { GrayImage, type UiFont } from "../graphics/image";
 import { slidingCoordinate } from "../graphics/menu-scroll-list";
 import { isRayNeoIoConfigured } from "../graphics/screen-size";
 import { getDefaultSmallFont } from "../graphics/ui-fonts";
+import { scaledUi, uiScale } from "../graphics/ui-scale";
 import { truncateText } from "../graphics/textwrap";
 import { clamp } from "../util/numeric-util";
 import { isWatchInput, type InputEvent } from "./gestures";
@@ -28,7 +29,7 @@ const LABEL_GAP = 2;
 
 /** Size of the square each grid cell reserves for its icon on the paired glasses; render icons at this size. */
 export function iconGridIconSize(): number {
-  return isRayNeoIoConfigured() ? RAYNEO_IO_ICON_SIZE : ICON_SIZE;
+  return scaledUi(isRayNeoIoConfigured() ? RAYNEO_IO_ICON_SIZE : ICON_SIZE);
 }
 
 /** The height of a grid row in `font`, for a host sizing itself to a number of rows. */
@@ -36,6 +37,8 @@ export function iconGridRowHeight(font: UiFont): number {
   return iconGridMinRowHeight(font, iconGridIconSize(), LABEL_GAP);
 }
 const DEFAULT_COLUMNS = 5;
+/** At a larger UI scale (graphics/ui-scale.ts), so that labels keep their room. */
+const DEFAULT_COLUMNS_SCALED_UP = 4;
 const DEFAULT_LABEL_VALUE = 210;
 /** Wide rows: text inset from the grid's left and right edges. */
 const WIDE_TEXT_X = 20;
@@ -61,7 +64,7 @@ export type IconGridCell = {
 export type IconGridOptions<T> = {
   /** The items to show, fetched fresh at every paint, input, and selection call. */
   items: () => readonly T[];
-  /** Columns per grid row. Default 5. */
+  /** Columns per grid row. Default 5, or 4 at a larger UI scale. */
   columns?: number;
   /** Animate the ring's switch between the full row and a single cell. */
   animateModeChange?: boolean;
@@ -171,7 +174,7 @@ export class IconGrid<T> {
 
   /** Cells per grid row. */
   get columns(): number {
-    return this.options.columns ?? DEFAULT_COLUMNS;
+    return this.options.columns ?? (uiScale() > 1 ? DEFAULT_COLUMNS_SCALED_UP : DEFAULT_COLUMNS);
   }
 
   /** Back to row mode on the first row, scrolled to the top (e.g. after entering a directory). */

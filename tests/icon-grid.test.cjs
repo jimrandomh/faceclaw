@@ -55,6 +55,7 @@ function loadIconGrid({ lastInputWasWatch = false, rayNeoIo = false, crownStepsI
     '../graphics/image': build('graphics/image'),
     '../graphics/textwrap': build('graphics/textwrap'),
     '../graphics/ui-fonts': { getDefaultSmallFont: () => font },
+    '../graphics/ui-scale': { scaledUi: (size) => size, uiScale: () => 1 },
     '../util/numeric-util': build('util/numeric-util'),
     './gestures': build('ui/gestures'),
     './menu-core': build('ui/menu-core'),

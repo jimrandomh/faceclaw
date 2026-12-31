@@ -4,6 +4,7 @@ import { getDefaultSmallFont } from "../graphics/ui-fonts";
 import { truncateText, wrapText } from "../graphics/textwrap";
 import { GrayImage, type UiFont } from "../graphics/image";
 import { LIST_ROW_TEXT_INSET, centeredTextY, lineStep, listRowHeight } from "./metrics";
+import { scaledUi } from "../graphics/ui-scale";
 import {
   ALL_NOTIFICATIONS,
   dismissNotification,
@@ -588,7 +589,7 @@ function drawClippedLines(
 /**
  * Where a notification detail view's parts go in its viewport: a content
  * column from the padding suggested for the left edge, and an action column
- * of DETAIL_MENU_WIDTH ending at the right edge's. The content keeps inside
+ * of DETAIL_MENU_WIDTH (scaled with its text) ending at the right edge's. The content keeps inside
  * the top and bottom padding (`top`, `bottom`). The action menu scrolls, so
  * its box runs to the top and bottom edges with their padding inside it.
  */
@@ -602,13 +603,14 @@ export type NotificationDetailLayout = {
 
 export function notificationDetailLayout(viewport: Viewport): NotificationDetailLayout {
   const { width, height, padding } = viewport;
-  const menuX = width - padding.right - DETAIL_MENU_WIDTH;
+  const menuWidth = scaledUi(DETAIL_MENU_WIDTH);
+  const menuX = width - padding.right - menuWidth;
   return {
     contentX: padding.left,
     contentWidth: menuX - DETAIL_MENU_GAP - padding.left,
     top: padding.top,
     bottom: height - padding.bottom,
-    menuBox: { x: menuX, y: 0, width: DETAIL_MENU_WIDTH, height, padTop: padding.top, padBottom: padding.bottom },
+    menuBox: { x: menuX, y: 0, width: menuWidth, height, padTop: padding.top, padBottom: padding.bottom },
   };
 }
 

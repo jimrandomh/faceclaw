@@ -126,7 +126,7 @@ test('Full Screen is offered only with a bottom or popup app switcher', () => {
     assert.equal(api.displayLayoutSetting.isDisabled('tall'), false);
   }
   assert.deepEqual(Array.from(api.DISPLAY_LAYOUT_VALUES, (value) => api.displayLayoutLabel(value)),
-    ['Band · Top', 'Band · High', 'Band · Middle', 'Band · Low', 'Band · Bottom', 'Tall', 'Full Screen']);
+    ['Band · Top', 'Band · High', 'Band · Middle', 'Band · Low', 'Band · Bottom', 'Tall', 'Full Screen', 'Immersive']);
 });
 
 test('a RayNeo iO defaults the app switcher to the left, and keeps a chosen position', () => {
@@ -181,7 +181,7 @@ test('a screen with no rows to spare round a band has no Band modes: a RayNeo iO
   // A G2: every band, and Full Screen with the default bottom switcher.
   assert.equal(api.bandModesAvailable(), true);
   assert.equal(api.displayLayoutSetting.get(), 'band-middle');
-  assert.deepEqual(offered(api.displayLayoutSetting), [...bands, 'tall', 'fullscreen']);
+  assert.deepEqual(offered(api.displayLayoutSetting), [...bands, 'tall', 'fullscreen', 'immersive']);
 
   // A RayNeo iO's 220 rows are fewer than the band's 288: unset, the mode is Tall, which is what a band is there.
   api.glassesTypeSetting.set('rayneo-io');

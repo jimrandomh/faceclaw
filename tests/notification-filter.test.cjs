@@ -110,6 +110,7 @@ function ui(fontSize = 12, iconSize = 25) {
     '../graphics/image': { ...graphics, GrayImage: RecordingImage },
     '../graphics/textwrap': textwrap,
     '../graphics/ui-fonts': { getDefaultSmallFont: () => font },
+    '../graphics/ui-scale': { scaledUi: (size) => size },
     '../util/numeric-util': { clamp: (n, lo, hi) => Math.max(lo, Math.min(hi, n)) },
     '~/util/numeric-util': { clamp: (n, lo, hi) => Math.max(lo, Math.min(hi, n)) },
     '~/util/date-util': { formatRelativeTime: () => '' },
