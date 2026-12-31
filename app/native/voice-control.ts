@@ -176,7 +176,8 @@ export class FaceclawVoiceControlBridge {
   private captureEndpointing = false;
   // Non-null while a cloud provider owns the transcript; Java only decodes PCM.
   private cloudClient: CloudSttClient | null = null;
-  // What the cloud provider has heard of a sentence it hasn't settled yet.
+  // What the running cloud client has heard, for a continuous holder, of a
+  // sentence it hasn't settled yet.
   private unsettledText = "";
   // What the running STT stream captures from and transcribes with
   // (streamKey); a holder asking for something else restarts the stream
@@ -551,6 +552,7 @@ export class FaceclawVoiceControlBridge {
     // process's lifetime.
     const micLive = this.micIsLive();
     this.suspendedHolders.delete(holder);
+    const moves = micLive && holder === "continuous" && this.captureHolders.has(holder);
     this.captureHolders.add(holder);
     if (micLive && this.streamProvider === streamKey(options)) {
       // Mic already running; the new holder just shares the existing stream
@@ -558,18 +560,22 @@ export class FaceclawVoiceControlBridge {
       this.syncRecordingEnabled();
       return;
     }
+    // A window that was listening moves to another language or provider: its
+    // sentence in progress ends here, as the client that heard it is dropped.
+    // Not with "my voice only", whose verdict on it hasn't come.
+    const unsettled = moves && !this.verificationActive ? this.unsettledText : "";
+    if (unsettled) {
+      this.teardownCapture();
+      this.emitTranscript(unsettled, true);
+    }
     this.startStream(options);
   }
 
   /** Start the capture that every current holder shares, in place of whatever was running. */
   private startStream(options: PushToTalkOptions): void {
     // Any leftover capture is dead, or captures or transcribes otherwise than
-    // its holders need; drop it before starting the new one. The sentence in
-    // progress ends there: the provider that heard it is not asked any more.
-    const unsettled = this.unsettledText;
+    // its holders need; drop it before starting the new one.
     if (this.started) this.teardownCapture();
-    this.unsettledText = "";
-    if (unsettled) this.emitTranscript(unsettled, true);
     this.cancelRestart();
     this.streamProvider = streamKey(options);
     this.streamOptions = options;
@@ -648,6 +654,7 @@ export class FaceclawVoiceControlBridge {
   /** Stop the controller's capture as this bridge's own doing (not a capture that died). */
   private stopNative(): void {
     this.liveCaptureId = 0;
+    this.unsettledText = "";
     if (global.isAndroid) this.controller?.stop();
     this.started = false;
   }
@@ -708,7 +715,9 @@ export class FaceclawVoiceControlBridge {
   private createCloudClient(options: PushToTalkOptions): CloudSttClient | null {
     const client: CloudSttClient | null = createCloudSttClient(options, {
       onTranscript: (event: CloudSttTranscriptEvent) => {
-        this.unsettledText = event.isFinal ? "" : event.text;
+        if (this.cloudClient === client) {
+          this.unsettledText = !event.isFinal && this.captureHolders.has("continuous") ? event.text : "";
+        }
         this.emitTranscript(event.text, event.isFinal, event);
       },
       onStatus: (status: string) => this.setStatus(status),
