@@ -1156,13 +1156,13 @@ class Shell {
       return { shell: gesture !== null && this.wakeByGesture(gesture), window: false };
     }
 
-    if (this.notices.takeInput(event)) return { shell: true, window: false };
-
     // A new press: whatever happened to the one the shell last took for
     // itself, the release that follows this one is not it.
     if (event.type === "long-press" || event.type === "short-then-long-press") {
       this.shellPressHeld = false;
     }
+
+    if (this.notices.takeInput(event)) return { shell: true, window: false };
 
     if (event.type === "short-then-long-press") {
       return this.routeContextMenuGesture(event, frameId);
