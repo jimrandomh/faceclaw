@@ -9,19 +9,25 @@ import SwiftUI
 struct RemoteScreen: View {
     let link: PhoneLink
     let prefs: WatchPrefs
+    /** No other screen is pushed over the pad. */
+    let isOnTop: Bool
     let open: (Destination) -> Void
 
     @Environment(\.isLuminanceReduced) private var isDimmed
     @Environment(\.scenePhase) private var scenePhase
     @State private var pad: PadController
     @State private var crownValue = 0.0
+    #if FACECLAW_CROWN_PRESS
+    @State private var crownPress = CrownPress()
+    #endif
     /** When the touch in progress began; nil once it's over, however it ended. */
     @GestureState private var touchStart: Date?
     @FocusState private var crownFocused: Bool
 
-    init(link: PhoneLink, prefs: WatchPrefs, open: @escaping (Destination) -> Void) {
+    init(link: PhoneLink, prefs: WatchPrefs, isOnTop: Bool, open: @escaping (Destination) -> Void) {
         self.link = link
         self.prefs = prefs
+        self.isOnTop = isOnTop
         self.open = open
         _pad = State(initialValue: PadController(link: link, prefs: prefs))
     }
@@ -62,11 +68,25 @@ struct RemoteScreen: View {
         .onChange(of: touchStart) { old, new in
             if new == nil, let old { pad.touchWentAway(startedAt: old) }
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { old, phase in
             if phase == .active { crownFocused = true } else { pad.touchCancelled() }
+            #if FACECLAW_CROWN_PRESS
+            trackCrownPress(from: old, to: phase)
+            #endif
         }
         .onAppear { crownFocused = true }
     }
+
+    #if FACECLAW_CROWN_PRESS
+    /** With the buttons showing or another screen open, a press leaves the app as it does everywhere else. */
+    private func trackCrownPress(from old: ScenePhase, to phase: ScenePhase) {
+        if phase == .active { crownPress.becameActive() }
+        if old == .active { crownPress.resigned(inUse: prefs.crownPressSelects && isOnTop && !pad.controlsVisible && !isDimmed) }
+        guard phase == .background, crownPress.wasPressed(), !isDimmed else { return }
+        pad.click()
+        crownPress.reopen()
+    }
+    #endif
 
     private var padSurface: some View {
         Color.black

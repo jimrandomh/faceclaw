@@ -49,18 +49,31 @@ final class WatchPrefs {
         didSet { store.set(crownSensitivity.rawValue, forKey: Keys.crown) }
     }
 
+    #if FACECLAW_CROWN_PRESS
+    /** A crown press selects and the remote comes back, instead of leaving it; see CrownPress. */
+    var crownPressSelects: Bool {
+        didSet { store.set(crownPressSelects, forKey: Keys.crownPressSelects) }
+    }
+    #endif
+
     @ObservationIgnored private let link: PhoneLink
     @ObservationIgnored private let store = UserDefaults.standard
 
     private enum Keys {
         static let doubleTapBack = "doubleTapBack"
         static let crown = "crownSensitivity"
+        #if FACECLAW_CROWN_PRESS
+        static let crownPressSelects = "crownPressSelects"
+        #endif
     }
 
     init(link: PhoneLink) {
         self.link = link
         doubleTapBack = store.object(forKey: Keys.doubleTapBack) as? Bool ?? true
         crownSensitivity = store.string(forKey: Keys.crown).flatMap(CrownSensitivity.init(rawValue:)) ?? .normal
+        #if FACECLAW_CROWN_PRESS
+        crownPressSelects = store.object(forKey: Keys.crownPressSelects) as? Bool ?? true
+        #endif
     }
 }
 

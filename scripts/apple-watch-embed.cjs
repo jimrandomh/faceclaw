@@ -23,6 +23,20 @@ function embedEnabled() {
   return process.env.FACECLAW_EMBED_WATCH === '1';
 }
 
+/**
+ * Compile in CrownPress.swift, which needs a private call that App Review rejects.
+ * Only for Debug: a Release build, the one that goes to TestFlight, never has it.
+ */
+const CROWN_PRESS_CONDITION = 'SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug] = $(inherited) FACECLAW_CROWN_PRESS';
+
+/** The settings that come from build_paths.sh. */
+function environmentConfig(env) {
+  const lines = [`FACECLAW_IOS_BUNDLE_ID = ${env.IOS_BUNDLE_ID || 'com.faceclaw.app'}`];
+  if (env.IOS_TEAM_ID) lines.push(`DEVELOPMENT_TEAM = ${env.IOS_TEAM_ID}`);
+  if (env.FACECLAW_WATCH_CROWN_PRESS === '1') lines.push(CROWN_PRESS_CONDITION);
+  return lines;
+}
+
 /** Xcode's own builds of the watch project read this too, so they sign the same way. */
 function writeLocalConfig() {
   const version = /FACECLAW_VERSION = "(.*)"/.exec(fs.readFileSync(path.join(root, 'app/version.ts'), 'utf8'))[1];
@@ -30,12 +44,11 @@ function writeLocalConfig() {
     '-c', 'Print :CFBundleVersion', path.join(root, 'App_Resources/iOS/Info.plist'),
   ], { encoding: 'utf8' }).trim();
   const lines = [
-    `FACECLAW_IOS_BUNDLE_ID = ${process.env.IOS_BUNDLE_ID || 'com.faceclaw.app'}`,
+    ...environmentConfig(process.env),
     // An embedded watch app has to carry the phone app's version.
     `MARKETING_VERSION = ${version}`,
     `CURRENT_PROJECT_VERSION = ${build}`,
   ];
-  if (process.env.IOS_TEAM_ID) lines.push(`DEVELOPMENT_TEAM = ${process.env.IOS_TEAM_ID}`);
   fs.writeFileSync(path.join(root, 'apple-watch/Local.xcconfig'), `${lines.join('\n')}\n`);
 }
 
@@ -60,7 +73,7 @@ function syncEmbed() {
   }
 }
 
-module.exports = { embedEnabled, syncEmbed, writeLocalConfig };
+module.exports = { embedEnabled, environmentConfig, syncEmbed, writeLocalConfig };
 
 if (require.main === module) {
   const command = process.argv[2];

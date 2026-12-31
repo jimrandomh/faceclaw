@@ -363,6 +363,13 @@ struct SettingsScreen: View {
                 } label: {
                     RowLabel(title: "Crown sensitivity", detail: prefs.crownSensitivity.rawValue)
                 }
+                #if FACECLAW_CROWN_PRESS
+                Button {
+                    prefs.crownPressSelects.toggle()
+                } label: {
+                    RowLabel(title: "Crown press selects", detail: prefs.crownPressSelects ? "Swipe up first to leave" : "Off, leaves the remote")
+                }
+                #endif
                 Text("Vibration and sound effects are in Settings > Watch on the glasses.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
