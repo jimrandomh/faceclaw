@@ -18,8 +18,8 @@ function load(file, modules = {}, extra = '', globals = {}) {
   return context.exports;
 }
 
-const textwrap = load('app/graphics/textwrap.ts');
-const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} });
+const textwrap = require('../.test-build/app/graphics/textwrap.js');
+const { BdfFont } = require('./helpers/bdf-font.cjs');
 const graphics = require('../.test-build/app/graphics/image.js');
 const { GrayImage } = graphics;
 const font = (size) => BdfFont.parse(fs.readFileSync(

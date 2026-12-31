@@ -1,13 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {
-  containsRtl,
-  paragraphDirection,
-  shapeArabic,
-  stripDirectionMarks,
-  toVisualOrder,
-  withParagraphDirection,
-} = require('../.test-build/app/graphics/rtl-text.js');
+const { bidiLevels, containsRtl, mirrored, visualOrder } = require('../.test-build/app/graphics/bidi.js');
+const { shapeArabic: shape } = require('../.test-build/app/graphics/arabic-forms.js');
+const { paragraphDirection, toCodePoints, withParagraphDirection } = require('../.test-build/app/graphics/rtl-text.js');
+
+/** The two steps of a line's layout, each as text: its letters joined, and its characters from left to right. */
+const shapeArabic = (text) => String.fromCodePoint(...shape(toCodePoints(text)).flatMap(({ codePoint, marks }) => [codePoint, ...marks]));
+const toVisualOrder = (text) => {
+  const codePoints = toCodePoints(text);
+  const levels = bidiLevels(codePoints);
+  return String.fromCodePoint(...visualOrder(levels).map((at) => (levels[at] & 1 ? mirrored(codePoints[at]) : codePoints[at])));
+};
+const stripDirectionMarks = (text) => text.replace(/[\u200e\u200f]/g, '');
 
 const hex = (text) => [...text].map((c) => c.codePointAt(0).toString(16).padStart(4, '0'));
 
@@ -19,21 +23,22 @@ test('text without right-to-left characters is unchanged', () => {
   }
 });
 
+// A letter that joins nothing is drawn from its own code point.
 test('Persian letters take their joined forms', () => {
   // سلام: seen initial, lam-alef final ligature, meem isolated (alef does not join forward).
-  assert.deepEqual(hex(shapeArabic('سلام')), ['feb3', 'fefc', 'fee1']);
+  assert.deepEqual(hex(shapeArabic('سلام')), ['feb3', 'fefc', '0645']);
   // کتاب: keheh initial, teh medial, alef final, beh isolated.
-  assert.deepEqual(hex(shapeArabic('کتاب')), ['fb90', 'fe98', 'fe8e', 'fe8f']);
+  assert.deepEqual(hex(shapeArabic('کتاب')), ['fb90', 'fe98', 'fe8e', '0628']);
   // پیچ: peh initial, Farsi yeh medial, tcheh final.
   assert.deepEqual(hex(shapeArabic('پیچ')), ['fb58', 'fbff', 'fb7b']);
   // گ alone, and ژ after a joining letter.
-  assert.deepEqual(hex(shapeArabic('گ')), ['fb92']);
-  assert.deepEqual(hex(shapeArabic('مژه')), ['fee3', 'fb8b', 'fee9']);
+  assert.deepEqual(hex(shapeArabic('گ')), ['06af']);
+  assert.deepEqual(hex(shapeArabic('مژه')), ['fee3', 'fb8b', '0647']);
 });
 
 test('zero-width non-joiner stops joining', () => {
   // می‌روم: meem initial, yeh final (ZWNJ follows), ZWNJ, reh isolated, waw isolated, meem isolated.
-  assert.deepEqual(hex(shapeArabic('می‌روم')), ['fee3', 'fbfd', '200c', 'fead', 'feed', 'fee1']);
+  assert.deepEqual(hex(shapeArabic('می‌روم')), ['fee3', 'fbfd', '200c', '0631', '0648', '0645']);
 });
 
 test('marks do not break joining', () => {

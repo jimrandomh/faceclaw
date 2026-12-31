@@ -1,4 +1,5 @@
 import { GrayImage } from "../../graphics/image";
+import { lineLeft } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { lineStep } from "../../ui/metrics";
 import { MicLevelMeter, paintListeningHeader, RECORDING_FAILED_NOTICE } from "../../ui/listening-header";
@@ -115,7 +116,7 @@ export class TranscribeLayer implements Layer {
     const firstLine = this.scroll.layout(wrapped.length, layout.pageLines);
     for (let index = firstLine; index < Math.min(wrapped.length, firstLine + layout.drawnLines); index++) {
       const y = bodyTop + (index - firstLine) * step;
-      image.drawText(font, layout.textX, y, wrapped[index]!, 230);
+      image.drawText(font, lineLeft(font, wrapped[index]!, layout.textX, layout.textWidth), y, wrapped[index]!, 230);
     }
 
     if (wrapped.length > layout.pageLines) {

@@ -2,21 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const ts = require('typescript');
 const { GrayImage } = require('../.test-build/app/graphics/image.js');
 const { textInkBounds, textInkHeight, centeredTextY, tightRowHeight } = require('../.test-build/app/ui/metrics.js');
 const { Menu } = require('../.test-build/app/ui/menu-core.js');
-
-function load(file) {
-  const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-  const context = { exports: {}, require: () => ({}) };
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  }).outputText, context);
-  return context.exports;
-}
-const { BdfFont } = load('app/graphics/bdffont.ts');
+const { BdfFont } = require('./helpers/bdf-font.cjs');
 const terminus = (size) => BdfFont.parse(fs.readFileSync(path.join(__dirname, `../app/fonts/terminus/ter-u${size}n.bdf`), 'utf8'));
 const SIZES = [12, 14, 16, 18, 20, 22, 24];
 

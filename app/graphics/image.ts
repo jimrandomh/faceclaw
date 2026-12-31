@@ -3,6 +3,8 @@ import {
   TOGGLE_KNOB_INSET, TOGGLE_KNOB_RADIUS, TOGGLE_KNOB_SIZE, TOGGLE_SWITCH_HEIGHT, TOGGLE_SWITCH_WIDTH, TOGGLE_TRACK_RADIUS,
   toggleSwitchList, toggleSwitchLook, type ToggleSwitchAnimation,
 } from "./toggle-switch-list";
+import type { LineFont } from "./arabic-font";
+import { lineLeft } from "./rtl-text";
 import { encodeDisplayList, dimDisplayList, paintDisplayList, type DisplayList } from "./display-list";
 import type { MenuHighlightAnimation } from "../ui/menu-highlight-motion";
 import { Glyph } from "./bdffont";
@@ -66,7 +68,7 @@ export interface GlyphFont {
  * it. The font owns text layout (drawText) because layout rules differ by
  * kind — BDF advances are integers, TTF advances are fractional and kerned.
  */
-export interface UiFont extends GlyphFont {
+export interface UiFont extends GlyphFont, LineFont {
   readonly descent: number;
   measureText(text: string): number;
   getGlyph(codePoint: number): Glyph | undefined;
@@ -287,7 +289,7 @@ export class GrayImage {
   }): void {
     const lines = wrapText(font, text, width);
     for (let i = 0; i < lines.length; i++) {
-      font.drawText(this, x, y + i * font.lineHeight, lines[i]!, value);
+      font.drawText(this, lineLeft(font, lines[i]!, x, width), y + i * font.lineHeight, lines[i]!, value);
     }
   }
 

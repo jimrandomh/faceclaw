@@ -1,4 +1,4 @@
-import { wrapText, truncateText } from "../../graphics/textwrap";
+import { lineLeft, truncateText, wrapText } from "../../graphics/textwrap";
 import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { TtfFont } from "../../graphics/ttf-font";
 import { GrayImage, type UiFont } from "../../graphics/image";
@@ -55,7 +55,8 @@ export class TextViewerLayer implements Layer {
     const lines = this.getLines(font, bodyWidth);
     const visibleLines = lines.slice(this.firstLine, this.firstLine + this.bodyLineCount);
     for (let index = 0; index < visibleLines.length; index++) {
-      image.drawText(font, bodyX, bodyY + index * lineStep, visibleLines[index]!, 230);
+      const line = visibleLines[index]!;
+      image.drawText(font, lineLeft(font, line, bodyX, bodyWidth), bodyY + index * lineStep, line, 230);
     }
 
     const currentPage = Math.floor(this.firstLine / this.pageStep()) + 1;

@@ -1,5 +1,7 @@
 import { knownFolders } from "@nativescript/core";
 import type { GrayImage } from "./image";
+import { containsRtl } from "./bidi";
+import { drawRtlText, ArabicFace, measureRtlText, rtlAdvances, type LineFont } from "./arabic-font";
 
 export type Glyph = {
   encoding: number;
@@ -31,7 +33,7 @@ export function allocateFontFingerprintId(): number {
   return nextFontFingerprintId++;
 }
 
-export class BdfFont {
+export class BdfFont implements LineFont {
   /**
    * Process-local identity for content fingerprints (fonts are cached
    * singletons, so two draws with the same id + encoding are the same glyph
@@ -176,7 +178,22 @@ export class BdfFont {
     return this.glyphs.has(codePoint) || (this.fallback?.hasGlyph(codePoint) ?? false);
   }
 
+  /** The face for Arabic-script words among this font's text. */
+  get arabic(): ArabicFace | null {
+    return ArabicFace.beside(this.lineHeight, "Regular");
+  }
+
+  advance(codePoint: number): number {
+    return this.getGlyph(codePoint)?.dwidthX ?? 0;
+  }
+
+  /** See WrapFont. */
+  shapedAdvances(text: string): Float64Array {
+    return rtlAdvances(this, text);
+  }
+
   measureText(text: string): number {
+    if (containsRtl(text)) return measureRtlText(this, text);
     let width = 0;
     for (const char of text) {
       width += this.getGlyph(char.codePointAt(0) ?? 32)?.dwidthX ?? 0;
@@ -189,6 +206,7 @@ export class BdfFont {
    * on the image (UiFont contract; y is the top of the line).
    */
   drawText(image: GrayImage, x: number, y: number, text: string, value: number): void {
+    if (containsRtl(text)) return drawRtlText(image, this, x, y, text, value);
     let cursorX = x;
     for (const char of text) {
       if (char === "\n") {
