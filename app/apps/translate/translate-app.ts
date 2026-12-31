@@ -82,7 +82,7 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     if (wanted === applied) return;
     applied = wanted;
     const next = nextDirection();
-    layer.setDirection(direction, engine?.language ?? "",
+    layer.setDirection(direction, engine,
       problem && `${problem}\n\nTap ${next === direction ? "to check again" : `for ${directionLabel(next)}`}.`);
     trayIconShown = engine !== null;
     if (engine) options.startContinuousVoiceCapture({ recordAs: `translate-${stamp}`, transcription: engine });

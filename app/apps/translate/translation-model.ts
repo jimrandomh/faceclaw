@@ -80,6 +80,8 @@ function wantsTranslation(segment: TranslationSegment): boolean {
 export class TranslationModel {
   readonly segments: TranslationSegment[] = [];
   private active: TranslationJob | null = null;
+  // The block endBlock ended, while its capture may still have its last words.
+  private ended: TranslationSegment | null = null;
 
   /** `route` tells which way something said is to be translated, given the language it was heard as if that is known. */
   constructor(private readonly route: (text: string, language?: string) => Route) {}
@@ -88,10 +90,16 @@ export class TranslationModel {
    * Take a transcript event (replace semantics within the live block).
    * Returns true when it made the request in flight moot (its block was
    * finalized as other text, goes the other way, or was dropped); that request is abandoned here, and
-   * the caller should cancel it.
+   * the caller should cancel it. `late`: it comes from the capture whose block
+   * endBlock ended, and belongs to that.
    */
-  accept(event: TranscriptEvent): boolean {
+  accept(event: TranscriptEvent, late = false): boolean {
     const text = event.text.trim();
+    if (this.ended) {
+      if (late && !text && !event.isFinal) return false;
+      this.ended.final = !late;
+      if (!late || event.isFinal) this.ended = null;
+    }
     const last = this.segments[this.segments.length - 1];
     const live = last && !last.final ? last : null;
     if (!event.isFinal) {
@@ -117,6 +125,24 @@ export class TranslationModel {
       return moot;
     }
     live.final = true;
+    return moot;
+  }
+
+  /**
+   * What is being said ends here, as far as it was heard: what comes next is
+   * from another capture. Returns true when that made the request in flight moot.
+   */
+  endBlock(): boolean {
+    const live = this.segments[this.segments.length - 1];
+    if (!live || live.final) return false;
+    const moot = this.active?.segment === live && (this.active.source !== live.source || !hasWords(live.source));
+    if (moot) this.abandonActive();
+    if (!hasWords(live.source)) {
+      this.segments.pop();
+      return moot;
+    }
+    live.final = true;
+    this.ended = live;
     return moot;
   }
 

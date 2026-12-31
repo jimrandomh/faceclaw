@@ -4,11 +4,12 @@ import { getDefaultSmallFont } from "../../graphics/ui-fonts";
 import { lineStep } from "../../ui/metrics";
 import { MicLevelMeter, paintListeningHeader, RECORDING_FAILED_NOTICE } from "../../ui/listening-header";
 import { writeTextToDownloads } from "../../native/file-access";
+import type { Transcription } from "../../native/cloud-stt-provider";
 import { detectLanguage } from "../../native/phone-languages";
 import { voiceControlBridge } from "../../native/voice-control";
 import { listeningStatus } from "../../speech/engine";
 import { languageByScript } from "../../speech/languages";
-import { Layer, type LayerContext } from "../../ui/layers";
+import { Layer, type LayerContext, type TranscriptionChoice } from "../../ui/layers";
 import { type InputEvent } from "../../ui/gestures";
 import { type LlmStreamHandle } from "../../assistant/llm-protocol";
 import { TranscriptScroll, transcriptLayout, wrapTranscribeText } from "../transcribe/transcript-model";
@@ -17,6 +18,10 @@ import { TranslationModel, type Route, type TranslationJob, type TranslationLine
 import { translatorFailed, translatorsFor, type Translator } from "./translators";
 
 const NO_TRANSLATOR_NOTICE = "Nothing here can translate this.";
+
+/** "" when nothing transcribes. */
+const transcriptionId = (transcription: Transcription | null): string =>
+  transcription ? `${transcription.provider}:${transcription.language}` : "";
 
 export type TranslateControls = {
   /** Translate the other way around, or both ways; where there is no other way, check the setup again. */
@@ -43,6 +48,11 @@ export class TranslateLayer implements Layer {
   // shown in place of the transcript.
   private problem: string | null = null;
   private direction: Direction = "to-me";
+  // The languages spoken in that direction, each with what it is translated into.
+  private routes: readonly Route[] = [];
+  // While the capture changes with the direction, what still comes from the
+  // one before: its routes, and what it transcribes with.
+  private leaving: { routes: readonly Route[]; transcription: string } | null = null;
   // What the capture was asked to listen for (TranscriptionChoice.language).
   private language = "";
   private readonly model = new TranslationModel((text, language) => this.route(text, language));
@@ -60,7 +70,7 @@ export class TranslateLayer implements Layer {
 
   /** Which way something said goes: by the language it was heard as, else by its letters, else by what the phone makes of it. */
   private route(text: string, language?: string): Route {
-    const [toMe, toThem] = spokenRoutes(this.direction);
+    const [toMe, toThem] = this.leaving?.routes ?? this.routes;
     if (!toThem) return toMe!;
     const languages = [toMe!.from, toThem.from];
     const spoken = language ?? languageByScript(text, languages) ?? detectLanguage(text, languages);
@@ -78,11 +88,8 @@ export class TranslateLayer implements Layer {
     this.requestRender = requestRender;
     this.meter.start(requestRender, isVisible);
     this.unsubscribeTranscript = voiceControlBridge.onTranscript((event) => {
-      if (this.model.accept(event)) {
-        // The request in flight translates text the transcript has replaced.
-        this.activeHandle?.cancel();
-        this.activeHandle = null;
-      }
+      this.checkLeaving();
+      if (this.model.accept(event, this.leaving !== null)) this.cancelRequest();
       this.pump();
       requestRender();
     });
@@ -95,13 +102,35 @@ export class TranslateLayer implements Layer {
     });
   }
 
-  /** Translate in a direction from here on, listening for `language`, or show why that can't be done. */
-  setDirection(direction: Direction, language: string, problem: string | null): void {
+  /** Translate in a direction from here on, listening with `engine`, or show why that can't be done. */
+  setDirection(direction: Direction, engine: TranscriptionChoice | null, problem: string | null): void {
+    const running = this.checkLeaving();
+    // The capture is about to be replaced: what is being said ends here, in
+    // the direction it was said in. Its last words may still come.
+    if (this.routes.length && (!engine || transcriptionId(engine) !== running)) {
+      this.leaving ??= { routes: this.routes, transcription: running };
+      if (this.model.endBlock()) this.cancelRequest();
+    }
     this.direction = direction;
-    this.language = language;
+    this.routes = spokenRoutes(direction);
+    this.language = engine?.language ?? "";
     this.problem = problem;
     this.translationError = "";
+    this.pump();
     this.requestRender();
+  }
+
+  /** Forget the capture before once another transcribes (none does while it drains). Returns what does. */
+  private checkLeaving(): string {
+    const running = transcriptionId(voiceControlBridge.transcription);
+    if (running && running !== this.leaving?.transcription) this.leaving = null;
+    return running;
+  }
+
+  /** The request in flight translates text the transcript has replaced. */
+  private cancelRequest(): void {
+    this.activeHandle?.cancel();
+    this.activeHandle = null;
   }
 
   /** Say something in the header until the capture's next status. */
