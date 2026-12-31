@@ -39,6 +39,12 @@ https://github.com/coredevices/PebbleOS (also Apache License 2.0).
 Weather data outside the US is by Open-Meteo.com: https://open-meteo.com/. It is
 licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
 
+Public transport trips in the Navigate app are by Transitous:
+https://transitous.org/. Its timetables come from many operators, listed with
+their licenses at https://transitous.org/sources/. Its streets and stops are
+from OpenStreetMap, (c) OpenStreetMap contributors, licensed under the ODbL
+(https://www.openstreetmap.org/copyright).
+
 The Terminus font is by Dimitar Zhekov's Terminus: https://framagit.org/ohnonot/terv-terc
 and is distributed under the SIL Open Font License; see app/fonts/terminus/LICENSE.
 

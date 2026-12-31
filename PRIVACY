@@ -198,8 +198,12 @@ the route drawn on it.
 
 Trips by public transport come from Transitous, a service run by volunteers.
 When Transit is picked in the Navigate app (or asked for by voice), the start,
-the destination and the time of the trip are transmitted to Transitous, and
-during the trip the stop and time of the next ride, to learn about delays.
+the destination and the time of the trip are transmitted to Transitous. During
+the trip, Faceclaw by itself asks once a minute about the ride that is next or
+under way, to learn about delays, which transmits the ride's ID. If a ride is
+missed or cancelled, it also looks for a new trip by itself, which transmits the
+user's current location: at most once a minute, less often each time, and no more
+than 6 times until the user boards a ride or asks again.
 Transitous keeps those requests and the IP address they came from in log files
 for up to 2 days, and they are subject to its privacy policy.
 
