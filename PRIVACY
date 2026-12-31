@@ -169,8 +169,9 @@ AI conversation histories and memory files may be stored on your phone.
 Faceclaw does not transmit voice-assistant prompts or responses to any party
 other than a user-selected AI model provider. The voice assistant is given
 tools with which it is able to access most things on the user's phone,
-including all content displayed on the glasses, location, notifications, and
-content accessible through the Terminal app.
+including content displayed on the glasses, location, notifications, and
+content accessible through the Terminal app. It is not given data from Apple
+Health.
 
 The AI assistant can take actions on the user's behalf, including sharing any
 information it has access to. The user is responsible for any instructions
@@ -202,9 +203,9 @@ heart rate, steps, sleep, vitals and workouts from Apple Health, if you allow
 it. Faceclaw only reads them; it never writes to Apple Health. It keeps a copy
 of the last 7 days on your phone, outside of backups, because Apple Health
 can't be read while the phone is locked, and shows it on your glasses.
-Faceclaw doesn't transmit it to anyone. As with everything displayed on the
-glasses, the AI assistant can see it while it is on the screen. You can turn
-the access off in the phone's Settings > Privacy & Security > Health.
+Faceclaw doesn't transmit it to anyone, and the AI assistant isn't given it.
+You can turn the access off in the phone's Settings > Privacy & Security >
+Health.
 
 
 ## Spotify
