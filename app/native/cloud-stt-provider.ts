@@ -72,12 +72,19 @@ function isConfigured(provider: CloudProvider, selection: VoiceProviderSelection
   return provider.configured ? provider.configured(selection) : Boolean(provider.apiKey(selection).trim());
 }
 
-/**
- * What a capture transcribes with: the provider and the language it is told
- * to expect. A running capture is shared only by holders asking for the same.
- */
-export function transcriptionKey(selection: Pick<VoiceProviderSelection, "provider" | "language">): string {
-  return `${selection.provider}:${(selection.language ?? "").trim().toLowerCase()}`;
+/** What a capture transcribes with, and the language it expects (as in VoiceProviderSelection). */
+export type Transcription = { provider: VoiceProviderKind; language: string };
+
+/** The transcription a capture with this selection gets: on-device where the provider chosen isn't set up. */
+export function transcriptionFor(selection: VoiceProviderSelection): Transcription {
+  const provider = CLOUD_PROVIDERS[selection.provider] && !usesCloudStt(selection) ? "onboard" : selection.provider;
+  return { provider, language: (selection.language ?? "").trim().toLowerCase() };
+}
+
+/** A running capture is shared only by holders whose selections transcribe alike. */
+export function transcriptionKey(selection: VoiceProviderSelection): string {
+  const { provider, language } = transcriptionFor(selection);
+  return `${provider}:${language}`;
 }
 
 /** Whether createCloudSttClient would return a cloud client for this selection. */

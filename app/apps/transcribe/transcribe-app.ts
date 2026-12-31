@@ -1,11 +1,15 @@
 import { imageFromAsciiArt, type GrayImage } from "../../graphics/image";
+import { phoneSpeechLanguages } from "../../native/phone-languages";
 import { voiceControlBridge } from "../../native/voice-control";
+import { cannotHear, chooseEngine, defaultEngine, onSettingsSettled } from "../../speech/engine";
+import { languageMenuItem } from "../../speech/language-menu";
+import { READABLE_LANGUAGE_CODES } from "../../speech/languages";
 import { enumSettingMenuItem, saveRecordingSetting, toggleSettingMenuItem } from "../../ui/dashboard-settings";
 import { type ContinuousCaptureOptions } from "../../ui/layers";
 import { withRecordingIcon } from "../../ui/listening-header";
 import { TimePickerLayer } from "./time-picker";
 import { TranscribeLayer, transcriptTimestamp } from "./transcribe";
-import { transcribeMicCount, transcribeMicsSetting } from "./transcribe-settings";
+import { DEFAULT_LANGUAGE, transcribeLanguageSetting, transcribeMicCount, transcribeMicsSetting } from "./transcribe-settings";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -56,16 +60,38 @@ export type TranscribeAppOptions = InProcessAppOptions & {
 /**
  * The Transcribe app: live speech-to-text in its own window. While open it
  * holds continuous mic capture (so push-to-talk can share the stream) and
- * shows a microphone tray icon in the top bar.
+ * shows a microphone tray icon in the top bar, unless nothing here can
+ * transcribe the language chosen.
  */
 export function createTranscribeAppWindow(options: TranscribeAppOptions): InProcessWindow {
   // One timestamp per session names both the audio recording and a saved transcript.
   const stamp = transcriptTimestamp();
   const layer = new TranscribeLayer(stamp);
-  // At launch, and again when the Microphones setting changes: a running
-  // capture moves over to the microphones now asked for.
-  const startCapture = () =>
-    options.startContinuousVoiceCapture({ recordAs: `transcribe-${stamp}`, mics: transcribeMicCount() });
+  let capturing = false;
+  // What the capture was last asked for, so that only a change moves it.
+  let applied = "";
+  const syncTrayIcon = () => shell.setTrayIcon(TRAY_ICON_ID, capturing ? micTrayIcon(voiceControlBridge.recording) : null);
+  // At launch, and again when a setting changes: a running capture moves over
+  // to the provider, language and microphones now asked for, or ends when
+  // nothing can transcribe the language any more. False when nothing changed.
+  const syncCapture = (): boolean => {
+    const chosen = transcribeLanguageSetting.get();
+    const language = chosen === DEFAULT_LANGUAGE ? null : chosen;
+    const engine = language ? chooseEngine(language) : defaultEngine();
+    const mics = transcribeMicCount();
+    const wanted = JSON.stringify([language, engine, mics]);
+    if (wanted === applied) return false;
+    applied = wanted;
+    capturing = engine !== null;
+    layer.setLanguage(language, language && !engine ? cannotHear(language) : "");
+    if (engine) {
+      options.startContinuousVoiceCapture({ recordAs: `transcribe-${stamp}`, mics, transcription: language ? engine : undefined });
+    } else {
+      options.stopContinuousVoiceCapture();
+    }
+    syncTrayIcon();
+    return true;
+  };
   const app = createInProcessWindow({
     appId: "transcribe",
     windowId: TRANSCRIBE_WINDOW_ID,
@@ -85,7 +111,19 @@ export function createTranscribeAppWindow(options: TranscribeAppOptions): InProc
       },
       // The controller starts and stops the recording as the setting changes.
       toggleSettingMenuItem(saveRecordingSetting),
-      enumSettingMenuItem(transcribeMicsSetting, { onChange: startCapture }),
+      enumSettingMenuItem(transcribeMicsSetting, { onChange: syncCapture }),
+      languageMenuItem({
+        label: transcribeLanguageSetting.label,
+        languages: READABLE_LANGUAGE_CODES,
+        current: () => transcribeLanguageSetting.get(),
+        other: { value: DEFAULT_LANGUAGE, label: transcribeLanguageSetting.displayValue(DEFAULT_LANGUAGE) },
+        understood: (language) => chooseEngine(language) !== null,
+        onPick: (language) => {
+          transcribeLanguageSetting.set(language);
+          layer.startParagraph();
+          syncCapture();
+        },
+      }),
     ],
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,
@@ -93,6 +131,7 @@ export function createTranscribeAppWindow(options: TranscribeAppOptions): InProc
     onClosed: () => {
       layer.onRemoved();
       unsubscribeRecording();
+      unsubscribeSettings();
       options.stopContinuousVoiceCapture();
       shell.setTrayIcon(TRAY_ICON_ID, null);
       options.onClosed();
@@ -102,11 +141,14 @@ export function createTranscribeAppWindow(options: TranscribeAppOptions): InProc
   // controller action from which the window-specific actions were derived.
   layer.start(app.requestRender, () => shell.isWindowVisible(TRANSCRIBE_WINDOW_ID));
   const unsubscribeRecording = voiceControlBridge.onRecordingChange(() => {
-    shell.setTrayIcon(TRAY_ICON_ID, micTrayIcon(voiceControlBridge.recording));
+    syncTrayIcon();
     app.requestRender();
   });
-  startCapture();
-  shell.setTrayIcon(TRAY_ICON_ID, micTrayIcon(voiceControlBridge.recording));
+  // The provider or a key may be another now, or the phone has said which languages it knows.
+  const unsubscribeSettings = onSettingsSettled(() => { if (syncCapture()) app.requestRender(); });
+  syncCapture();
+  // Asked now, the phone has answered by the time the list of languages opens.
+  phoneSpeechLanguages();
   return app;
 }
 

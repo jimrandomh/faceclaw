@@ -92,6 +92,14 @@ test('start lists models, picks the first id, and push-to-talk delivers one fina
   assert.deepEqual(h.events, [{ text: 'Remind me to call the bank.', isFinal: true, paragraphBreakAfter: false }]);
 });
 
+test('of several languages Whisper finds out which one it is', async () => {
+  const h = client({ language: 'sk,en' });
+  h.c.start(); await flush();
+  h.c.acceptPcm(speech(500));
+  h.c.finish();
+  assert.equal('language' in h.s.posts()[0].fields, false);
+});
+
 test('a configured model, language and key are sent as given', async () => {
   const h = client({ model: 'whisper-1', language: 'SK', apiKey: 'secret' });
   h.c.start(); await flush();

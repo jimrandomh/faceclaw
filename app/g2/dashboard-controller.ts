@@ -2195,6 +2195,8 @@ class DashboardController {
   // share one stream, which runs while any of them wants it: one window
   // letting go must not cut off another.
   private readonly continuousClients = new Map<string, ContinuousCaptureOptions>();
+  // The providers and languages those windows asked for, the last to ask at the end.
+  private readonly transcriptionChoices = new Map<string, TranscriptionChoice>();
   // The connection a continuous-capture start was last tried on (undefined:
   // none since the last teardown), so a window waiting on the glasses is
   // retried once per new session rather than on every frame.
@@ -2202,6 +2204,8 @@ class DashboardController {
 
   private startContinuousVoiceCapture(client: string, options: ContinuousCaptureOptions = {}): void {
     this.continuousClients.set(client, options);
+    this.transcriptionChoices.delete(client);
+    if (options.transcription) this.transcriptionChoices.set(client, options.transcription);
     this.syncContinuousRecording();
     this.retargetContinuousCapture();
     this.ensureContinuousCapture(true);
@@ -2209,6 +2213,7 @@ class DashboardController {
 
   private stopContinuousVoiceCapture(client: string): void {
     if (!this.continuousClients.delete(client)) return;
+    this.transcriptionChoices.delete(client);
     this.syncContinuousRecording();
     if (this.continuousClients.size > 0) {
       // The window that needed its own provider may be the one that left.
@@ -2270,12 +2275,9 @@ class DashboardController {
     voiceControlBridge.retargetContinuousCapture(this.voiceCaptureOptions(this.communicator));
   }
 
-  /** The provider and language a continuous-capture window needs (Translate's), if any. */
+  /** The provider and language a continuous-capture window needs (Translate's), if any: the last one asked for. */
   private transcriptionChoice(): TranscriptionChoice | undefined {
-    for (const options of this.continuousClients.values()) {
-      if (options.transcription) return options.transcription;
-    }
-    return undefined;
+    return Array.from(this.transcriptionChoices.values()).pop();
   }
 
   /**

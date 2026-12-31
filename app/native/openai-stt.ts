@@ -1,5 +1,6 @@
 import { CLOUD_STT_SAMPLE_RATE, CloudSttClient, CloudSttOptions, encodeBase64 } from "./cloud-stt";
 import { openSocket, type SocketConnection } from "./socket";
+import { onlyLanguage } from "../speech/languages";
 
 /**
  * OpenAI realtime speech-to-text over WebSocket (a transcription-only session
@@ -40,7 +41,7 @@ export class OpenAiRealtimeSttClient implements CloudSttClient {
       onOpen: () => {
         if (this.closed) return;
         this.open = true;
-        this.trySend(JSON.stringify(sessionConfig(this.options.language ?? "")));
+        this.trySend(JSON.stringify(sessionConfig(onlyLanguage(this.options.language))));
         for (const chunk of this.pendingChunks.splice(0)) {
           this.sendChunk(chunk);
         }

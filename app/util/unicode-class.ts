@@ -98,3 +98,8 @@ export const NON_WORD_RUN = new RegExp(
     "\\uFF00-\\uFF0F\\uFF1A-\\uFF20\\uFF3B-\\uFF40\\uFF5B-\\uFF65" + // Fullwidth punctuation
     "]+",
 );
+
+/** Whether there is anything to read in a text besides punctuation. */
+export function hasWords(text: string): boolean {
+  return text.split(NON_WORD_RUN).some(Boolean);
+}

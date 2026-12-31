@@ -1,4 +1,8 @@
+import { fromAppleLanguage, toAppleLanguage } from "./apple-languages";
 import { CLOUD_STT_SAMPLE_RATE, type CloudSttClient, type CloudSttOptions } from "./cloud-stt";
+import { joinLanguages, splitLanguages } from "../speech/languages";
+import { hasWords } from "../util/unicode-class";
+import { HeardLanguagePicker } from "./heard-language";
 import { ReconnectingSttClient } from "./reconnecting-stt";
 import { TRANSCRIPT_PAUSE_MS } from "./speech-pause";
 
@@ -18,6 +22,15 @@ export const SPEECH_ANALYZER_FINAL_TIMEOUT_MS = 10000;
  */
 const PARAGRAPH_TAIL_S = TRANSCRIPT_PAUSE_MS / 1000 + 0.25;
 
+/**
+ * DictationTranscriber sends the mark that closes a sentence as a final of its
+ * own right after the words, and once more in front of the next ones. How long
+ * a paragraph that is complete but for its mark waits for it.
+ */
+const CLOSING_MARK_WAIT_MS = 250;
+const LEADING_MARKS = /^(?:[.?!,;:…؟،؛۔]+(?=\s|$)|[。？！、，；：]+)\s*/;
+const ENDS_WITH_MARK = /[.?!…؟۔。？！]["'”’»)]*$/;
+
 type AnalyzerEvent = {
   kind: string;
   message?: string;
@@ -26,7 +39,10 @@ type AnalyzerEvent = {
   final?: boolean;
   start?: number | null;
   end?: number | null;
+  firstWordEnd?: number | null;
   speechEnd?: number | null;
+  language?: string;
+  confidence?: number | null;
 };
 
 /** Whether Apple's SpeechAnalyzer (iOS 26+, supported hardware) can run continuous capture. */
@@ -36,6 +52,14 @@ export function speechAnalyzerSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Ask the phone which languages it can transcribe by itself, by Apple's codes (apple-languages.ts). */
+export function loadSpeechAnalyzerLanguages(done: (languages: string[]) => void): void {
+  FaceclawSpeechAnalyzer.loadLanguagesWithCompletion(() => {
+    const list = FaceclawSpeechAnalyzer.languages;
+    done(Array.from({ length: Number(list.count) }, (_, index) => String(list.objectAtIndex(index))));
+  });
 }
 
 /**
@@ -79,8 +103,19 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
   private paragraph: string[] = [];
   private paragraphEnd: number | null = null;
   private volatile = "";
+  private readonly languages: readonly string[];
+  // Several languages listened for at once: phrases come settled, one language each.
+  private readonly picker: HeardLanguagePicker | null;
+  private undecided = false;
+  private closingMarkWait: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly options: CloudSttOptions) {}
+  constructor(private readonly options: CloudSttOptions) {
+    this.languages = splitLanguages(options.language).map(toAppleLanguage);
+    this.picker = this.languages.length < 2 ? null : new HeardLanguagePicker(this.languages, (text, language) => {
+      this.setUndecided(false);
+      if (text) this.options.onTranscript({ text, language: fromAppleLanguage(language), isFinal: true, paragraphBreakAfter: true });
+    });
+  }
 
   start(): void {
     if (this.native) return;
@@ -89,7 +124,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
       if (this.native === native) this.receive(JSON.parse(json));
     };
     this.native = native;
-    native.startWithLanguage(this.options.language ?? "");
+    native.startWithLanguage(joinLanguages(this.languages));
   }
 
   acceptPcm(pcm: Uint8Array): void {
@@ -101,7 +136,7 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
 
   /** A pause: it ends the paragraph once the words before it are final. */
   commitSegment(): void {
-    if (!this.native || this.finishing) return;
+    if (!this.native || this.finishing || this.picker) return;
     this.pauses.push(this.samples / CLOUD_STT_SAMPLE_RATE);
     if (this.endCompleteParagraph() && this.volatile) this.options.onTranscript({ text: this.liveText(), isFinal: false });
   }
@@ -115,6 +150,8 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
   stop(): void {
     const native = this.native;
     this.native = null;
+    this.picker?.stop();
+    this.stopWaitingForMark();
     native?.cancel();
   }
 
@@ -128,9 +165,12 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
         this.options.onReady?.();
         break;
       case "transcript":
-        this.transcript(event);
+        if (this.picker) this.heard(this.picker, event);
+        else this.transcript(event);
         break;
       case "finished": {
+        this.picker?.settle();
+        this.setUndecided(false);
         const text = this.liveText();
         this.paragraph = [];
         this.volatile = "";
@@ -145,8 +185,37 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
     }
   }
 
+  /** Something said in one of several languages: which one, only the finals tell. */
+  private heard(picker: HeardLanguagePicker, event: AnalyzerEvent): void {
+    const text = event.text ?? "";
+    if (event.final) {
+      const end = event.end ?? 0;
+      picker.accept({
+        // The mark that closed the sentence before comes again in front.
+        text: hasWords(text) ? text.trim().replace(LEADING_MARKS, "") : text,
+        firstWordEnd: event.firstWordEnd ?? 0, speechEnd: event.speechEnd ?? end, end,
+        language: event.language ?? "", confidence: event.confidence ?? 0,
+      });
+    } else if (hasWords(text)) this.setUndecided(true);
+  }
+
+  /** Show that words are being heard whose language isn't settled. */
+  private setUndecided(undecided: boolean): void {
+    if (undecided === this.undecided) return;
+    this.undecided = undecided;
+    this.options.onTranscript({ text: undecided ? "…" : "", isFinal: false });
+  }
+
   private transcript(event: AnalyzerEvent): void {
-    const text = (event.text ?? "").trim();
+    let text = (event.text ?? "").trim();
+    const mark = LEADING_MARKS.exec(text)?.[0] ?? "";
+    if (mark) {
+      text = text.slice(mark.length);
+      this.closeSentence(mark.trim());
+      if (!text) return;
+    }
+    // Something else came instead of the mark.
+    if (this.closingMarkWait !== null) this.endCompleteParagraph();
     let ended = false;
     if (!event.final) {
       this.volatile = text;
@@ -162,25 +231,48 @@ export class SpeechAnalyzerSttClient implements CloudSttClient {
         }
         this.paragraph.push(text);
         this.paragraphEnd = end;
-        ended = this.endCompleteParagraph();
+        if (ENDS_WITH_MARK.test(text)) ended = this.endCompleteParagraph();
+        else if (this.paragraphComplete()) this.waitForMark();
       }
     }
     // The paragraph's final already cleared the provisional text.
     if (!ended || this.volatile) this.options.onTranscript({ text: this.liveText(), isFinal: false });
   }
 
-  /** End the paragraph if its last word ends just before a pause. */
+  /** The words before the mark have theirs already when it is the one repeated. */
+  private closeSentence(mark: string): void {
+    const last = this.paragraph.length - 1;
+    if (last < 0 || ENDS_WITH_MARK.test(this.paragraph[last]!)) return;
+    this.paragraph[last] += mark;
+    if (!this.endCompleteParagraph()) this.options.onTranscript({ text: this.liveText(), isFinal: false });
+  }
+
+  private waitForMark(): void {
+    this.stopWaitingForMark();
+    this.closingMarkWait = setTimeout(() => this.endCompleteParagraph(), CLOSING_MARK_WAIT_MS);
+  }
+
+  private stopWaitingForMark(): void {
+    if (this.closingMarkWait !== null) clearTimeout(this.closingMarkWait);
+    this.closingMarkWait = null;
+  }
+
+  private readonly reached = (pause: number): boolean => this.paragraphEnd !== null && this.paragraphEnd >= pause - PARAGRAPH_TAIL_S;
+
+  /** Whether the paragraph's last word ends just before a pause. */
+  private paragraphComplete(): boolean {
+    return this.paragraph.length > 0 && this.pauses.some(this.reached);
+  }
+
   private endCompleteParagraph(): boolean {
-    const end = this.paragraphEnd;
-    if (!this.paragraph.length || end === null) return false;
-    const reached = (pause: number) => end >= pause - PARAGRAPH_TAIL_S;
-    if (!this.pauses.some(reached)) return false;
-    this.pauses = this.pauses.filter((pause) => !reached(pause));
+    if (!this.paragraphComplete()) return false;
+    this.pauses = this.pauses.filter((pause) => !this.reached(pause));
     this.endParagraph();
     return true;
   }
 
   private endParagraph(): void {
+    this.stopWaitingForMark();
     const text = this.paragraph.join(" ");
     this.paragraph = [];
     this.paragraphEnd = null;

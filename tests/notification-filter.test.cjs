@@ -89,9 +89,9 @@ function ui(fontSize = 12, iconSize = 25) {
   let active = [{ ...mail, key: 'key', title: 'Message', text: 'Hello', bigText: '', lines: [], actions: [], postTime: 0 }];
   let dismissals = 0;
   let closes = 0;
-  const textwrap = load('app/graphics/textwrap.ts');
+  const textwrap = require('../.test-build/app/graphics/textwrap.js');
   const graphics = require('../.test-build/app/graphics/image.js');
-  const { BdfFont } = load('app/graphics/bdffont.ts', () => ({}));
+  const { BdfFont } = require('./helpers/bdf-font.cjs');
   const font = BdfFont.parse(source(`app/fonts/terminus/ter-u${fontSize}n.bdf`));
   class RecordingImage extends graphics.GrayImage {
     texts = [];

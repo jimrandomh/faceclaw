@@ -31,7 +31,8 @@ function load() {
 }
 
 function client(language = '') {
-  const { SpeechAnalyzerSttClient } = load();
+  const { SpeechAnalyzerSttClient, timers } = load();
+  const fire = () => { for (const fn of [...timers]) { timers.delete(fn); fn(); } };
   const events = [], statuses = [], errors = [];
   let ready = 0;
   const c = new SpeechAnalyzerSttClient({
@@ -40,7 +41,7 @@ function client(language = '') {
   });
   c.start();
   const native = FakeAnalyzer.instances[0];
-  return { c, native, events, statuses, errors, ready: () => ready };
+  return { c, native, events, statuses, errors, ready: () => ready, fire };
 }
 
 /** `seconds` of 16 kHz PCM16LE silence. */
@@ -48,6 +49,16 @@ const pcm = seconds => new Uint8Array(Math.round(seconds * 16000) * 2);
 /** A result as FaceclawSpeechAnalyzer.swift reports it: its audio range and when its last word ends. */
 const result = (text, final, start, end, speechEnd = end) => ({ kind: 'transcript', text, final, start, end, speechEnd });
 const finals = h => h.events.filter(event => event.isFinal);
+
+test('languages go to and come from the phone by the codes Apple uses', () => {
+  assert.equal(client('no').native.language, 'nb');
+  const list = ['en', 'nb'];
+  FakeAnalyzer.loadLanguagesWithCompletion = done => done();
+  FakeAnalyzer.languages = { count: list.length, objectAtIndex: index => list[index] };
+  let found;
+  load().loadSpeechAnalyzerLanguages(languages => { found = languages; });
+  assert.deepEqual([...found], list);
+});
 
 test('starts in the requested language and reports readiness as a provider would', () => {
   const h = client('es');
@@ -85,6 +96,53 @@ test('real model output: the first paragraph ends as soon as its last words are 
   assert.equal(h.native.cancelled, 1, 'the finished session is released');
   h.native.emit(result('late', false, 9.2, 9.5));
   assert.equal(h.events.at(-1).text, 'And this is a second paragraph, which comes after the pause.', 'events after stop are ignored');
+});
+
+// Recorded from DictationTranscriber on macOS 27.2 (scripted speech, 2.5 s
+// quiet after each sentence): the mark that closes a sentence comes right
+// after its words as a final of its own, with the time the silence ended, and
+// once more in front of the next sentence.
+test('real dictation output: the closing mark stays with its sentence, once', () => {
+  const h = client();
+  const hear = (seconds, ...events) => { h.c.acceptPcm(pcm(seconds)); for (const event of events) h.native.emit(event); };
+  h.native.emit({ kind: 'ready', locale: 'en_US' });
+  hear(3.6, result('Good morning how are you today?', false, 0, 2.16));
+  h.c.commitSegment();
+  hear(0.4, result('Good morning how are you today', true, 0.15, 3.84, 1.98), result('?', true, 3.84, 3.84));
+  hear(3.9, result(' the', false, 3.84, 5.28), result('? The train leaves at 7:30.', false, 3.84, 6.48));
+  assert.deepEqual(h.events.at(-1), { text: 'The train leaves at 7:30.', isFinal: false });
+  h.c.commitSegment();
+  hear(0.4, result('? The train leaves at 7:30', true, 3.84, 8.16, 6.36), result('.', true, 8.16, 8.16));
+  hear(4.3, result(' no', false, 8.16, 9.36), result(". No I don't think so.", false, 8.16, 10.8));
+  h.c.commitSegment();
+  hear(0.4, result(". No I don't think so", true, 8.16, 12.48, 10.68), result('.', true, 12.48, 12.48));
+  h.c.finish();
+  h.native.emit(result('.', true, 12.48, 12.48));
+  h.native.emit({ kind: 'finished' });
+  assert.deepEqual(finals(h).map(({ text }) => text).filter(Boolean),
+    ['Good morning how are you today?', 'The train leaves at 7:30.', "No I don't think so."]);
+});
+
+test('a sentence whose mark does not come ends without it, before anything said after it', () => {
+  for (const next of [h => h.fire(), h => h.native.emit(result('Fine', false, 3.84, 5))]) {
+    const h = client();
+    h.native.emit({ kind: 'ready', locale: 'ar_SA' });
+    h.c.acceptPcm(pcm(3.6));
+    h.c.commitSegment();
+    h.native.emit(result('مرحبا', true, 0.15, 3.84, 1.98));
+    assert.equal(finals(h).length, 0);
+    next(h);
+    assert.deepEqual(finals(h), [{ text: 'مرحبا', isFinal: true, paragraphBreakAfter: true }]);
+  }
+});
+
+test('a mark inside a paragraph joins the words before it, and a number keeps its point', () => {
+  const h = client();
+  h.native.emit({ kind: 'ready', locale: 'ar_SA' });
+  h.native.emit(result('كيف حالك', true, 0, 1.5));
+  h.native.emit(result('؟', true, 1.5, 1.5));
+  h.native.emit(result('؟ .5 ليتر', false, 1.5, 3));
+  assert.equal(h.events.at(-1).text, 'كيف حالك؟ .5 ليتر');
 });
 
 test('a pause after words already final ends the paragraph at once, keeping later provisional text', () => {
@@ -159,4 +217,79 @@ test('the wrapped client holds audio until the model is ready, then streams it',
   assert.deepEqual(native.pcm, [[1, 0, 2, 0], [3, 0]]);
   wrapped.stop();
   assert.equal(native.cancelled, 1);
+});
+
+const spoken = (language, text, confidence, end) => ({ kind: 'transcript', text, final: true, start: 0, end, speechEnd: end, language, confidence });
+
+test('of two languages listened for, the one heard with more confidence is kept', () => {
+  const h = client('ru,en');
+  assert.equal(h.native.language, 'ru,en');
+  h.native.emit({ kind: 'transcript', text: 'Доброе', final: false, language: 'ru', confidence: null });
+  h.native.emit({ kind: 'transcript', text: 'Dob', final: false, language: 'en', confidence: null });
+  assert.deepEqual(h.events, [{ text: '…', isFinal: false }], 'only that something is being said, once');
+  h.native.emit(spoken('en', 'Dobroye utro', 0.34, 2.1));
+  h.native.emit(spoken('ru', 'Доброе утро', 0.85, 2));
+  h.native.emit(spoken('ru', 'Гуд морнинг', 0.27, 5));
+  h.native.emit(spoken('en', 'Good morning', 0.95, 5.1));
+  assert.deepEqual(h.events.slice(1), [
+    { text: '', isFinal: false },
+    { text: 'Доброе утро', language: 'ru', isFinal: true, paragraphBreakAfter: true },
+    { text: 'Good morning', language: 'en', isFinal: true, paragraphBreakAfter: true },
+  ]);
+});
+
+test('a sure one waits only so long for the other, whose late version is dropped', () => {
+  const { SpeechAnalyzerSttClient, timers } = load();
+  const events = [];
+  const c = new SpeechAnalyzerSttClient({ apiKey: '', language: 'fr,en', onTranscript: event => events.push(event.text), onStatus() {}, onError() {} });
+  c.start();
+  const native = FakeAnalyzer.instances[0];
+  native.emit(spoken('fr', 'Bonjour à tous', 0.9, 3));
+  assert.deepEqual(events, []);
+  for (const run of [...timers]) run();
+  assert.deepEqual(events, ['Bonjour à tous']);
+  native.emit(spoken('en', 'Bone jaw to', 0.4, 3.2));
+  assert.deepEqual(events, ['Bonjour à tous']);
+});
+
+test('phrases after one another are decided one by one', () => {
+  const h = client('es,en');
+  // Only one transcriber made anything of each, and the first one isn't sure of it.
+  h.native.emit({ ...spoken('es', 'Nos vemos mañana', 0.62, 3), firstWordEnd: 0.8 });
+  h.native.emit({ ...spoken('en', 'See you then', 0.93, 6), firstWordEnd: 4.4 });
+  h.fire();
+  assert.deepEqual(finals(h).map(({ text, language }) => [text, language]), [['Nos vemos mañana', 'es'], ['See you then', 'en']]);
+  // One phrase in pieces, all of which the other took for its own language.
+  h.native.emit({ ...spoken('en', 'We leave', 0.9, 9), firstWordEnd: 8 });
+  h.native.emit({ ...spoken('en', 'at noon', 0.9, 12), firstWordEnd: 11 });
+  h.native.emit({ ...spoken('es', 'Güi lif at nun', 0.3, 12), firstWordEnd: 8 });
+  assert.deepEqual(finals(h).slice(2).map(({ text }) => text), ['We leave at noon']);
+});
+
+test('one nobody is sure of is settled too, without waiting for the next phrase', () => {
+  const h = client('es,en');
+  h.native.emit({ ...spoken('es', 'Nos vemos mañana', 0.62, 3), firstWordEnd: 0.8 });
+  assert.deepEqual(finals(h), []);
+  h.fire();
+  assert.deepEqual(finals(h).map(({ text }) => text), ['Nos vemos mañana']);
+});
+
+test('of two languages too, the closing mark stays with its sentence', () => {
+  const h = client('ru,en');
+  h.native.emit(spoken('en', 'Where is the station', 0.9, 3));
+  h.native.emit(spoken('en', '?', 0.9, 3));
+  h.native.emit(spoken('ru', 'Вер из', 0.2, 3));
+  h.native.emit(spoken('ru', 'Там', 0.9, 6));
+  h.native.emit(spoken('en', '? Tam', 0.8, 6));
+  assert.deepEqual(finals(h).map(({ text }) => text), ['Where is the station?', 'Там']);
+});
+
+test('noise that no transcriber is confident of adds nothing, and the end leaves no dots behind', () => {
+  const h = client('ru,en');
+  h.native.emit({ kind: 'transcript', text: 'hm', final: false, language: 'en', confidence: null });
+  h.native.emit(spoken('en', '.', null, 1));
+  h.native.emit(spoken('ru', 'ну', 0.1, 1));
+  h.c.finish();
+  h.native.emit({ kind: 'finished' });
+  assert.deepEqual(h.events, [{ text: '…', isFinal: false }, { text: '', isFinal: false }, { text: '', isFinal: true }]);
 });

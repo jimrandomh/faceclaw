@@ -118,7 +118,8 @@ Faceclaw allows users to transcribe audio (for use with the voice assistant,
 the Transcribe app, typing into Terminal, and other apps). The default setting
 is that this is done using an on-device model running on your phone. If an
 on-device model is selected, audio never leaves your device, and is not stored
-after it is processed.
+after it is processed. The Transcribe and Translate apps can be an exception,
+as described below.
 
 Users can also provide their own API key for a third-party transcription
 service such as OpenAI Whisper, ElevenLabs, or Soniox, which may offer better
@@ -132,6 +133,25 @@ policies:
   OpenAI: https://openai.com/policies/row-privacy-policy/
   ElevenLabs: https://elevenlabs.io/privacy-policy
   Soniox: https://soniox.com/policies/privacy-policy
+
+The Transcribe app can be told which language to expect. If the on-device
+model doesn't know the language you choose there, the audio goes to a
+third-party service (or Whisper server) you have set up instead, even though
+an on-device model is selected, and Transcribe shows its name. Everything that
+listens while Transcribe is open shares its microphone, so this then also
+covers push-to-talk, the voice assistant, Calculator and Teleprompter. Without
+such a service, nothing is transcribed. On iPhones, which languages the
+on-device model knows is up to Apple; its model for a language is downloaded
+from Apple the first time it is used, and audio is not sent.
+
+On iPhones, Translate listens the same way when it is told which languages are
+spoken. Set to any language, and always on Android, it uses a third-party
+service (or Whisper server), with the same effect while it is open. The
+text of what was said goes to the language model set in Settings > Assistant,
+as described below. On iPhones, without one or when it fails, the phone
+translates by itself, with Apple's on-device translation or Apple
+Intelligence, and the text isn't sent. The languages for Apple's translation
+are downloaded from Apple when you choose Download in Translate's menu.
 
 Third party data retention and privacy policies may differ based on the API
 key provided. API keys are part of a relationship between the user and the API

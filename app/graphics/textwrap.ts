@@ -1,3 +1,9 @@
+import { containsRtl } from "./bidi";
+import { keepDirection } from "./rtl-text";
+
+// For callers that place the lines they wrap.
+export { lineLeft } from "./rtl-text";
+
 /**
  * What wrapping and truncation need from a font. BdfFont and TtfFont both
  * satisfy it structurally: getGlyph feeds per-codepoint advances for wrap
@@ -7,6 +13,8 @@
 export interface WrapFont {
   measureText(text: string): number;
   getGlyph(codePoint: number): { dwidthX: number } | undefined;
+  /** Each code point's advance in a text whose letters change width with their neighbours (Farsi, Arabic). */
+  shapedAdvances?(text: string): ArrayLike<number>;
 }
 
 export type WrapTextOptions = {
@@ -56,18 +64,32 @@ export function wrapText(font: WrapFont, text: string, targetWidth: number, opts
   const paragraphs = text.replace(/\r/g, "").split("\n");
   const lines: string[] = [];
   for (const paragraph of paragraphs) {
-    lines.push(...wrapParagraph(font, paragraph, targetWidth, opts));
+    lines.push(...keepDirection(paragraph, wrapParagraph(font, paragraph, targetWidth, opts)));
   }
   return lines.length ? lines : [""];
 }
 
 export function truncateText(font: WrapFont, text: string, maxWidth: number): string {
   if (font.measureText(text) <= maxWidth) return text;
+  if (containsRtl(text)) return truncateRtl(font, text, maxWidth);
   let out = text;
   while (out.length > 1 && font.measureText(`${out}...`) > maxWidth) {
     out = out.slice(0, -1);
   }
   return `${out}...`;
+}
+
+/** truncateText in fewer measurements: each lays the whole line out again, as its letters join anew. */
+function truncateRtl(font: WrapFont, text: string, maxWidth: number): string {
+  const characters = Array.from(text);
+  let fits = 1;
+  let over = characters.length;
+  while (over - fits > 1) {
+    const middle = (fits + over) >> 1;
+    if (font.measureText(`${characters.slice(0, middle).join("")}...`) <= maxWidth) fits = middle;
+    else over = middle;
+  }
+  return `${characters.slice(0, fits).join("").trimEnd()}...`;
 }
 
 export function truncateLeft(font: WrapFont, text: string, maxWidth: number): string {
@@ -128,13 +150,15 @@ function wrapParagraph(font: WrapFont, paragraph: string, targetWidth: number, o
 
 function measureOffsets(font: WrapFont, text: string): Map<number, number> {
   const widths = new Map<number, number>();
+  const shaped = containsRtl(text) ? font.shapedAdvances?.(text) : undefined;
   let total = 0;
+  let index = 0;
   widths.set(0, 0);
   for (let i = 0; i < text.length; ) {
     const codePoint = text.codePointAt(i) ?? 32;
     const char = String.fromCodePoint(codePoint);
     i += char.length;
-    total += font.getGlyph(codePoint)?.dwidthX ?? 0;
+    total += shaped ? shaped[index++]! : font.getGlyph(codePoint)?.dwidthX ?? 0;
     widths.set(i, total);
   }
   return widths;

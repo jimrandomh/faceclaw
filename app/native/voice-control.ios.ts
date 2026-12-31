@@ -1,7 +1,7 @@
 import type { VoiceControlState, VoiceTranscriptEvent } from './voice-control'
 import type { CloudSttTranscriptEvent } from './cloud-stt'
 import type { ReconnectingSttClient } from './reconnecting-stt'
-import { createCloudSttClient, usesCloudStt, type VoiceProviderSelection } from './cloud-stt-provider'
+import { createCloudSttClient, transcriptionFor, usesCloudStt, type Transcription, type VoiceProviderSelection } from './cloud-stt-provider'
 import { createSpeechAnalyzerClient, speechAnalyzerSupported } from './speech-analyzer-stt.ios'
 import { MicRecorder } from './mic-recorder.ios'
 import { pcmLevel } from '../util/audio-level'
@@ -69,6 +69,7 @@ export class IosVoiceControlBridge {
   // only supplies PCM. cloudEndStatus is set once the audio has ended and the
   // provider was asked to finalize; it is the status shown when it does.
   private cloud: ReconnectingSttClient | null = null
+  private transcribing: Transcription | null = null
   // What transcribes the current capture, for the log.
   private recognition = 'on-device'
   private cloudEndStatus: string | null = null
@@ -217,6 +218,7 @@ export class IosVoiceControlBridge {
   /** Starts the native capture for the chosen provider; returns an actionable error, or ''. */
   private startNative(voice: VoiceProviderSelection, endpointing: boolean, phone: boolean): string {
     const native = this.ensureNative()
+    this.transcribing = transcriptionFor(voice)
     const generation = this.generation
     const current = () => generation === this.generation
     const options = {
@@ -251,6 +253,8 @@ export class IosVoiceControlBridge {
    * on-device with SpeechAnalyzer (FaceclawSpeech's recognizer can't).
    */
   supportsContinuous(voice: VoiceProviderSelection): boolean { return usesCloudStt(voice) || speechAnalyzerSupported() }
+  /** What the running capture really transcribes with, whoever asked for it; null when none is listening. */
+  get transcription(): Transcription | null { return this.capturing ? this.transcribing : null }
   get continuousActive(): boolean { return this.continuous && (this.capturing || this.finalizing) }
   /** Whether any speech capture, continuous or not, is listening or still draining. */
   get captureActive(): boolean { return this.capturing || this.finalizing }

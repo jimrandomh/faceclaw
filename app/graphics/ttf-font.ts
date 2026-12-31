@@ -26,6 +26,9 @@ import { allocateFontFingerprintId, type Glyph } from "./bdffont";
 import { GrayImage, coverageToNibble, type GlyphFont } from "./image";
 import { toUint8Array } from "../util/array-util";
 import { fontRenderer } from "../native/font-renderer";
+import { containsRtl } from "./bidi";
+import { drawRtlText, ArabicFace, measureRtlText, rtlAdvances, type LineFont } from "./arabic-font";
+import { toCodePoints } from "./rtl-text";
 
 declare const global: any;
 
@@ -39,7 +42,7 @@ const DEFAULT_TTF_GAMMA = 1.0;
 
 const loadedFonts = new Map<string, TtfFont | null>();
 
-export class TtfFont implements GlyphFont {
+export class TtfFont implements GlyphFont, LineFont {
   readonly fingerprintId = allocateFontFingerprintId();
   /** Stable cross-context atlas identity: face + size + gamma. */
   readonly atlasKey: string;
@@ -48,6 +51,7 @@ export class TtfFont implements GlyphFont {
   readonly lineHeight: number;
   private readonly glyphCache = new Map<number, Glyph | null>();
   private readonly kernCache = new Map<number, number>();
+  private arabicFace: ArabicFace | null | undefined;
 
   private constructor(
     readonly path: string,
@@ -110,11 +114,26 @@ export class TtfFont implements GlyphFont {
     return this.getGlyph(codePoint) !== undefined;
   }
 
+  /** The face for Arabic-script words among this font's text. */
+  get arabic(): ArabicFace | null {
+    return (this.arabicFace ??= ArabicFace.forFont(this.path, this.sizePx));
+  }
+
+  advance(codePoint: number, next?: number): number {
+    return this.advanceOf(codePoint) + (next === undefined ? 0 : this.kernBetween(codePoint, next));
+  }
+
+  /** See WrapFont. */
+  shapedAdvances(text: string): Float64Array {
+    return rtlAdvances(this, text);
+  }
+
   /**
    * Pixel width of the widest line in `text` (fractional; kerning included),
    * for wrapping and truncation.
    */
   measureText(text: string): number {
+    if (containsRtl(text)) return measureRtlText(this, text);
     const cps = toCodePoints(text);
     let width = 0;
     let maxWidth = 0;
@@ -140,6 +159,7 @@ export class TtfFont implements GlyphFont {
    * line (baseline at y + ascent), matching GrayImage.drawText.
    */
   drawText(image: GrayImage, x: number, y: number, text: string, value: number): void {
+    if (containsRtl(text)) return drawRtlText(image, this, x, y, text, value);
     const cps = toCodePoints(text);
     let penX = x;
     let lineY = y;
@@ -252,14 +272,6 @@ export class TtfFont implements GlyphFont {
       coverage,
     };
   }
-}
-
-function toCodePoints(text: string): number[] {
-  const cps: number[] = [];
-  for (const char of text) {
-    cps.push(char.codePointAt(0)!);
-  }
-  return cps;
 }
 
 function fnv32(text: string): number {

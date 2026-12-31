@@ -18,9 +18,9 @@ const graphics = require('../.test-build/app/graphics/image.js');
 const metrics = require('../.test-build/app/ui/metrics.js');
 const menuCore = require('../.test-build/app/ui/menu-core.js');
 const bindings = require('../.test-build/app/g2/keyboard/bindings.js');
-const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} });
+const { BdfFont } = require('./helpers/bdf-font.cjs');
 const font = BdfFont.parse(fs.readFileSync(path.join(__dirname, '../app/fonts/terminus/ter-u12n.bdf'), 'utf8'));
-const textwrap = load('app/graphics/textwrap.ts', {});
+const textwrap = require('../.test-build/app/graphics/textwrap.js');
 const fonts = { getDefaultSmallFont: () => font };
 const menu = load('app/ui/menu.ts', {
   './menu-animation-pref': require('../.test-build/app/ui/menu-animation-pref.js'), './animation-speed': require('../.test-build/app/ui/animation-speed.js'), '../native/settings-store': { getStringSetting: (_key, fallback) => fallback }, '../graphics/screen-size': { screenWidth: () => 640, screenHeight: () => 480 },

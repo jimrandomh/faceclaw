@@ -17,11 +17,11 @@ function load(file, modules = {}, extra = '', globals = {}) {
   return context.exports;
 }
 
-const { BdfFont } = load('app/graphics/bdffont.ts', { '@nativescript/core': {} });
+const { BdfFont } = require('../helpers/bdf-font.cjs');
 const font = (size) => BdfFont.parse(fs.readFileSync(path.join(root, `app/fonts/terminus/ter-u${size}n.bdf`), 'utf8'));
 const fonts = { terminus24: font(24), terminus32: font(32) };
 const smallFont = font(18);
-const graphics = load('app/graphics/image.ts', { './textwrap': load('app/graphics/textwrap.ts') });
+const graphics = load('app/graphics/image.ts', { './textwrap': require('../../.test-build/app/graphics/textwrap.js') });
 
 module.exports = function worker() {
   let now = 10000;

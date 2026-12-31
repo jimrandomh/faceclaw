@@ -1,12 +1,27 @@
 import { TranslateLayer } from "./translate";
-import { resolveTranslationModel } from "./translate-llm";
 import {
-  resolveTranslateLanguage,
-  resolveTranslateProvider,
+  ANY_LANGUAGE,
+  cannotListen,
+  currentDirection,
+  directionEngine,
+  directionLabel,
+  directions,
+  nextDirection,
+  spokenRoutes,
+  translateDirectionSetting,
+  translateEngine,
   translateLanguageSetting,
   translateProviderSetting,
   translateShowOriginalSetting,
+  translateToSetting,
+  type Direction,
 } from "./translate-settings";
+import { cannotTranslate, translatorsFor } from "./translators";
+import { downloadPhoneTranslation, phoneTranslationStatus } from "../../native/phone-languages";
+import { onSettingsSettled } from "../../speech/engine";
+import { languageMenuItem } from "../../speech/language-menu";
+import { READABLE_LANGUAGE_CODES, SPOKEN_LANGUAGE_CODES } from "../../speech/languages";
+import type { MenuItem } from "../../ui/menu";
 import { micTrayIcon } from "../transcribe/transcribe-app";
 import { transcriptTimestamp } from "../transcribe/transcribe";
 import { voiceControlBridge } from "../../native/voice-control";
@@ -26,12 +41,6 @@ export const TRANSLATE_SURFACE_ID = "window:translate";
 
 const TRAY_ICON_ID = "translate";
 
-const NO_PROVIDER_PROBLEM =
-  "Translate needs a transcription provider that understands any language: add an ElevenLabs, OpenAI, or Soniox API key (Settings > API Keys), or choose Whisper server in Settings > Voice and set its URL.";
-const NO_MODEL_PROBLEM = global.isIOS
-  ? "Translate needs a language model: configure a cloud or OpenAI-compatible model in Settings > Assistant."
-  : "Translate needs a language model: configure one in Settings > Assistant, or download the on-phone model.";
-
 export type TranslateAppOptions = InProcessAppOptions & {
   /** Begin (or retarget) continuous mic capture, kept on while the window is open. */
   startContinuousVoiceCapture: (options: ContinuousCaptureOptions) => void;
@@ -39,10 +48,10 @@ export type TranslateAppOptions = InProcessAppOptions & {
 };
 
 /**
- * The Translate app: live speech in any language, translated into English by
- * the assistant's model, in its own window. Like Transcribe it holds
- * continuous mic capture while open, but always with a multilingual cloud
- * provider (Translate settings), which a shared capture switches to.
+ * The Translate app: live speech in one language, or any, put into another, or
+ * a conversation between two put into both, in its own window. Like Transcribe
+ * it holds continuous mic capture while open, with whatever transcribes the
+ * languages (speech/engine.ts), which a shared capture switches to.
  */
 export function createTranslateAppWindow(options: TranslateAppOptions): InProcessWindow {
   // One timestamp per session names both the audio recording and a saved transcript.
@@ -50,25 +59,64 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
   // Whether the mic tray icon is up (capture was asked for).
   let trayIconShown = false;
   const syncTrayIcon = () => shell.setTrayIcon(TRAY_ICON_ID, trayIconShown ? micTrayIcon(voiceControlBridge.recording) : null);
-  // Checks the setup and (re)starts capture with the chosen provider and
-  // language: at launch, when either setting changes, and on a tap after a
-  // problem.
-  const startCapture = () => {
-    const provider = resolveTranslateProvider();
-    const problem = !provider ? NO_PROVIDER_PROBLEM : !resolveTranslationModel() ? NO_MODEL_PROBLEM : null;
-    layer.setProblem(problem);
-    trayIconShown = Boolean(provider) && !problem;
-    if (provider && !problem) {
-      options.startContinuousVoiceCapture({
-        recordAs: `translate-${stamp}`,
-        transcription: { provider, language: resolveTranslateLanguage() },
-      });
-    } else {
-      options.stopContinuousVoiceCapture();
-    }
+  // What the capture was last set up for, so that only a change touches it.
+  let applied = "";
+  let closed = false;
+
+  /** Why a direction doesn't work, or null. */
+  const problemWith = (direction: Direction): string | null => {
+    const routes = spokenRoutes(direction);
+    if (routes[0]!.from === routes[0]!.to) return `${directionLabel(direction)} is the same language twice.\n\nChoose another one in the app menu.`;
+    if (!directionEngine(direction)) return cannotListen(direction);
+    const missing = routes.find((route) => !translatorsFor(route, setUp).length);
+    return missing ? cannotTranslate(missing, setUp) : null;
+  };
+
+  // At launch, on a tap, and when a setting or what the phone knows changes: a
+  // running capture moves over to the provider and languages now called for, or
+  // ends when nothing can transcribe or translate them any more.
+  const setUp = () => {
+    // What the phone knows can come in late.
+    if (closed) return;
+    const direction = currentDirection();
+    const problem = problemWith(direction);
+    const engine = problem ? null : directionEngine(direction);
+    const wanted = JSON.stringify([directionLabel(direction), problem, engine]);
+    if (wanted === applied) return;
+    applied = wanted;
+    const next = nextDirection();
+    layer.setDirection(direction, engine,
+      problem && `${problem}\n\nTap ${next === direction ? "to check again" : `for ${directionLabel(next)}`}.`);
+    trayIconShown = engine !== null;
+    if (engine) options.startContinuousVoiceCapture({ recordAs: `translate-${stamp}`, transcription: engine });
+    else options.stopContinuousVoiceCapture();
     syncTrayIcon();
   };
-  const layer = new TranslateLayer(stamp, startCapture);
+  const layer = new TranslateLayer(stamp, {
+    nextDirection: () => {
+      const next = nextDirection();
+      if (next !== currentDirection()) translateDirectionSetting.set(next);
+      setUp();
+    },
+    translatorsChanged: setUp,
+  });
+
+  /** The row to download both languages, where the phone could translate between them once it has them. */
+  const downloadItem = (): MenuItem[] => {
+    const they = translateLanguageSetting.get(), me = translateToSetting.get();
+    if (they === ANY_LANGUAGE || they === me || phoneTranslationStatus(they, me, setUp) !== "supported") return [];
+    return [{
+      label: `Download ${directionLabel("both")}`,
+      onSelect: (ctx) => {
+        ctx.stack.pop();
+        layer.setNotice("Confirm the download on the phone");
+        downloadPhoneTranslation(they, me, (problem) => {
+          layer.setNotice(problem && `Not downloaded: ${problem}`);
+          setUp();
+        });
+      },
+    }];
+  };
   const app = createInProcessWindow({
     appId: "translate",
     windowId: TRANSLATE_WINDOW_ID,
@@ -79,6 +127,29 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     actions: options.actions,
     baseLayer: new YieldAtRootLayer(layer),
     menuItems: () => [
+      languageMenuItem<typeof ANY_LANGUAGE>({
+        label: translateLanguageSetting.label,
+        languages: SPOKEN_LANGUAGE_CODES,
+        current: () => translateLanguageSetting.get(),
+        other: { value: ANY_LANGUAGE, label: translateLanguageSetting.displayValue(ANY_LANGUAGE) },
+        understood: (language) => translateEngine([language]) !== null,
+        onPick: (language) => {
+          translateLanguageSetting.set(language);
+          setUp();
+        },
+      }),
+      languageMenuItem({
+        label: translateToSetting.label,
+        languages: READABLE_LANGUAGE_CODES,
+        current: () => translateToSetting.get(),
+        understood: () => true,
+        onPick: (language) => {
+          translateToSetting.set(language);
+          setUp();
+        },
+      }),
+      ...(directions().length < 2 ? [] : [enumSettingMenuItem(translateDirectionSetting, { onChange: setUp })]),
+      ...downloadItem(),
       {
         label: "Save",
         onSelect: (ctx) => {
@@ -93,8 +164,7 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
         onSelect: (ctx) => {
           ctx.stack.pop();
           openSettingsSubMenu(ctx, "Translate settings", [
-            enumSettingMenuItem(translateLanguageSetting, { onChange: startCapture }),
-            enumSettingMenuItem(translateProviderSetting, { onChange: startCapture }),
+            enumSettingMenuItem(translateProviderSetting, { onChange: setUp }),
             toggleSettingMenuItem(translateShowOriginalSetting),
           ]);
         },
@@ -104,8 +174,10 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     setSurfaceVisible: options.setSurfaceVisible,
     removeSurface: options.removeSurface,
     onClosed: () => {
+      closed = true;
       layer.onRemoved();
       unsubscribeRecording();
+      unsubscribeSettings();
       options.stopContinuousVoiceCapture();
       shell.setTrayIcon(TRAY_ICON_ID, null);
       options.onClosed();
@@ -118,6 +190,7 @@ export function createTranslateAppWindow(options: TranslateAppOptions): InProces
     syncTrayIcon();
     app.requestRender();
   });
-  startCapture();
+  const unsubscribeSettings = onSettingsSettled(setUp);
+  setUp();
   return app;
 }

@@ -143,9 +143,9 @@ test('native controller gets defaults before start and records all session owner
 test('Music settings keeps toggles and selection when a new app arrives and supports back', async () => {
   const { prefs } = store();
   let refreshes = 0, closes = 0;
-  const textwrap = load('app/graphics/textwrap.ts');
+  const textwrap = require('../.test-build/app/graphics/textwrap.js');
   const graphics = require('../.test-build/app/graphics/image.js');
-  const { BdfFont } = load('app/graphics/bdffont.ts', () => ({}));
+  const { BdfFont } = require('./helpers/bdf-font.cjs');
   const font = BdfFont.parse(source('app/fonts/terminus/ter-u20n.bdf'));
   class RecordingImage extends graphics.GrayImage {
     texts = [];
