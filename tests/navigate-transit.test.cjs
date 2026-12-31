@@ -223,6 +223,15 @@ async function pass(h, fromMin, toMin, corner = null) {
   }
 }
 
+test('a cancelled ride is said, also when no other can be found, and is not boarded by the clock', async () => {
+  const h = journey({ planTransit: async () => { throw Object.assign(new Error('x')); }, fetchRide: async () => ({ departMs: ms(8), arriveMs: [10, 12, 14, 16].map(ms), live: true, cancelled: true }) });
+  h.go([0, 190], 4); const before = h.world.alerts;
+  h.subject.tick(); await flush(); await flush();
+  assert.equal(h.subject.guidance().title, '38 is cancelled'); assert.equal(h.world.alerts, before + 1);
+  await pass(h, 5, 10);
+  assert.equal(h.subject.guidance().title, '38 is cancelled'); assert.equal(h.subject.needsAttention(), false);
+});
+
 test('a bus without live times may just be late; one that is known to have left is missed', () => {
   const planned = trip(); planned.legs[1].live = false;
   const guide = new TransitGuide(planned);
@@ -242,4 +251,27 @@ test('underground it says what the stops are counted by, and asks for live times
   assert.deepEqual({ kind, byClock, stopsLeft, getOff }, { kind: 'ride', byClock: true, stopsLeft: 1, getOff: 'next' }, 'held up before the last stop');
   assert.ok(h.world.departures > 8);
   assert.equal(h.go([1700, 200], 18, 9).byClock, false);
+});
+
+test('after a ride without GPS the walk starts where the ride ended', async () => {
+  const from = [];
+  const h = journey({ findRoutes: async (start) => { from.push(start); throw new Error('no turns'); } });
+  h.go([0, 190], 5); await pass(h, 6, 17);
+  assert.equal(h.subject.guidance().kind, 'turn');
+  assert.equal(JSON.stringify(from.at(-1).map((x) => x.toFixed(5))), JSON.stringify(point([2000, 200]).map((x) => x.toFixed(5))));
+  assert.ok(h.subject.guidance().remainingMeters < 150);
+});
+
+test('a forgotten trip asks less and less, then stops until the wearer asks', async () => {
+  // Every plan is a bus five minutes from then; nobody gets on.
+  const soon = (nowMs) => { const next = trip(); next.legs.shift(); const [ride] = next.legs; const shift = nowMs + 5 * 60_000 - ride.departMs;
+    ride.departMs += shift; ride.arriveMs += shift; ride.stops.forEach((stop) => { stop.arriveMs += shift; }); return next; };
+  const idle = journey({ planTransit: async () => { idle.world.plans++; return [soon(idle.world.nowMs)]; } });
+  await pass(idle, 5, 600, [0, 200]);
+  assert.equal(idle.world.plans, 6); assert.ok(idle.world.departures < 80, `${idle.world.departures} requests`); assert.ok(idle.world.alerts < 25, `lit ${idle.world.alerts} times`);
+
+  const night = journey({ planTransit: async () => { night.world.plans++; throw new Error('none'); } });
+  await pass(night, 5, 600, [0, 200]);
+  assert.equal(night.world.plans, 6); assert.equal(night.subject.hasGivenUp, true); assert.equal(night.subject.guidance().hint, 'Click to look again');
+  night.subject.lookAgain(); await flush(); assert.equal(night.world.plans, 7); assert.equal(night.subject.hasGivenUp, false);
 });

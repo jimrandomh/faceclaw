@@ -309,3 +309,19 @@ test('stopping while a route is looked up calls it off', async (t) => {
   }
   assert.equal((await h.tool('start_route', { query: 'museum', profile: 'walking' })).ok, true);
 });
+
+test('a transit trip nobody follows stops looking, until the wearer asks for another', async (t) => {
+  let plans = 0; let gone;
+  const h = await waiting(t, { planTransit: async () => { if (plans++) throw new h.errors.NavigateError('no-transit'); return [gone]; } });
+  const departMs = Date.now() + 60_000; const arriveMs = departMs + 1_800_000;
+  const stop = (name, meters) => ({ name, stopId: name, point: point([0, meters]), arriveMs });
+  gone = { departMs, arriveMs, changes: 0, walkMeters: 0, legs: [{
+    kind: 'ride', vehicle: 'bus', line: '38', headsign: '', tripId: 't', fromName: 'First', fromStopId: 'First', from: point([0, 0]), track: '',
+    stops: [stop('Fifth', 2000)], stopMeters: [2000], coordinates: [point([0, 0]), point([0, 2000])],
+    departMs, plannedDepartMs: departMs, arriveMs, live: false }] };
+  await h.fix(START); await h.tool('start_route', { query: 'museum', profile: 'transit' });
+  assert.match(await h.status(), /^Waiting for bus 38/);
+  for (let minute = 0; minute < 120; minute++) { await h.later(60); await h.fix({ ...START, speedMps: 0 }); }
+  assert.equal(plans, 7, 'the first, and six more'); assert.match(await h.status(), /Click to look again/);
+  await h.press('click', 'click'); assert.equal(plans, 8);
+});

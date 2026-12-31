@@ -562,6 +562,7 @@ function tripPage(): ListView {
     if (trip instanceof TransitJourney) {
       const journey = trip;
       const { kind } = journey.guidance();
+      if (journey.hasGivenUp) rows.unshift({ id: "again", icon: "search", title: "Look again", run: () => { journey.lookAgain(); showTrip(); } });
       const title = kind === "wait" ? "I'm on board" : kind === "ride" ? "I got off" : kind === "turn" ? "I'm there" : null;
       if (title) rows.push({ id: "skip", icon: "check", title, run: () => { journey.skipStep(); showTrip(); } });
     }
