@@ -140,7 +140,8 @@ function halfway(extra) {
   const bridge = new h.FaceclawVoiceControlBridge(), finals = [];
   bridge.onTranscript(({ text, isFinal }) => { if (isFinal) finals.push(text); });
   const spanish = h.options({ provider: 'soniox', language: 'es', ...extra }), french = h.options({ provider: 'soniox', language: 'fr', ...extra });
-  const say = (text) => h.clients.at(-1).callbacks.onTranscript({ text, isFinal: false });
+  // A client says nothing more once it is stopped (reconnecting-stt.ts).
+  const say = (text) => { const client = h.clients.at(-1); if (!client.stopped) client.callbacks.onTranscript({ text, isFinal: false }); };
   return { h, bridge, finals, spanish, french, say };
 }
 
