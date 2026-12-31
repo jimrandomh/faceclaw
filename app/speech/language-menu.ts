@@ -1,11 +1,11 @@
 import { getDefaultSmallFont } from "../graphics/ui-fonts";
 import type { LayerContext } from "../ui/layers";
 import { drawRightValueMenuItem, openModalMenu, type MenuItem } from "../ui/menu";
-import { SPOKEN_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "./languages";
+import { READABLE_LANGUAGE_CODES, SPOKEN_LANGUAGES, type SpokenLanguage } from "./languages";
 
 /**
  * A menu row that shows a language and opens the list to change it: the one in
- * use and English first, then every one by the name its speakers give it, dim
+ * use and English first, then every one the glasses can write, by the name its speakers give it, dim
  * where nothing here understands it (picking it says what would).
  */
 export function languageMenuItem<T extends string>(options: {
@@ -17,7 +17,7 @@ export function languageMenuItem<T extends string>(options: {
   onPick: (language: SpokenLanguage | T) => void;
 }): MenuItem {
   const { label, current, other } = options;
-  const currentLanguage = () => SPOKEN_LANGUAGE_CODES.find((code) => code === current());
+  const currentLanguage = () => READABLE_LANGUAGE_CODES.find((code) => code === current());
   return {
     label,
     onSelect: (ctx) => openLanguages(ctx),
@@ -38,7 +38,7 @@ export function languageMenuItem<T extends string>(options: {
         drawRightValueMenuItem(image, getDefaultSmallFont(), x, y, width, own, name === own ? "" : name, !understood),
     });
     const first = new Set<SpokenLanguage>([currentLanguage() ?? "en", "en"]);
-    const codes = [...first, ...SPOKEN_LANGUAGE_CODES.filter((code) => !first.has(code))];
+    const codes = [...first, ...READABLE_LANGUAGE_CODES.filter((code) => !first.has(code))];
     const items = [
       row(other.value, other.label, other.label, true),
       ...codes.map((code) => row(code, SPOKEN_LANGUAGES[code].own, SPOKEN_LANGUAGES[code].name, options.understood(code))),

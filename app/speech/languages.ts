@@ -1,5 +1,6 @@
 /**
- * The languages Transcribe and Translate can be told to expect, by ISO 639-1
+ * The languages Transcribe and Translate can be told to expect (Transcribe
+ * only those in READABLE_LANGUAGE_CODES), by ISO 639-1
  * code (the form every provider accepts): those Soniox knows, the shortest list
  * among the cloud providers (docs.soniox.com/stt/concepts/supported-languages),
  * by English name. `own` is what its speakers call it.
@@ -73,6 +74,12 @@ export const SPOKEN_LANGUAGES = {
 export type SpokenLanguage = keyof typeof SPOKEN_LANGUAGES;
 
 export const SPOKEN_LANGUAGE_CODES = Object.keys(SPOKEN_LANGUAGES) as SpokenLanguage[];
+
+/** Written in scripts whose letters combine and move, which the text renderer can't do yet. */
+const NOT_DRAWN: ReadonlySet<string> = new Set<SpokenLanguage>(["bn", "gu", "hi", "kn", "ml", "mr", "pa", "ta", "te", "th"]);
+
+/** The languages whose transcript can be read on the glasses. */
+export const READABLE_LANGUAGE_CODES = SPOKEN_LANGUAGE_CODES.filter((code) => !NOT_DRAWN.has(code));
 
 export function isSpokenLanguage(code: string): code is SpokenLanguage {
   return Object.prototype.hasOwnProperty.call(SPOKEN_LANGUAGES, code);
